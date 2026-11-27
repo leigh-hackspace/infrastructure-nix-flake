@@ -12,16 +12,126 @@ hard-reboot:
     sync
     sudo bash -c "echo b > /proc/sysrq-trigger"
 
-# Both recipes chain `sudo nixos-confirm` in the same shell invocation: every
-# machine in the flake sets system.autoRollback.enable = true, so the auto-rollback
-# timer rolls back to the last confirmed generation within a minute or two of a
-# switch.  Confirming in a later session can land _after_ the rollback and mark
-# the old generation good, which defeats the point (see AGENTS.md, GOLDEN RULE).
+# --- switching a machine, and the confirm half ---------------------------------
+#
+# `boot` and `switch` both chain `sudo nixos-confirm` in the same shell invocation:
+# every machine in the flake sets system.autoRollback.enable = true, so the
+# auto-rollback timer rolls back to the last confirmed generation within a minute or
+# two of a switch.  Confirming in a later session can land _after_ the rollback and
+# mark the old generation good, which defeats the point (see AGENTS.md, GOLDEN RULE).
+#
+# `switch-unconfirmed` below is the deliberate exception, for a change whose success
+# is a question about the *network* rather than about whether the units started.  On
+# the ordinary path the confirm disarms the net within a second of activation
+# returning 0, so a switch that activated perfectly and then broke DNS keeps itself
+# — which is exactly the case the net was built for.  It is the one recipe here that
+# is not "switch and confirm in one breath"; its own block explains how to hold the
+# window open and how to close it either way.  `docs/nix-dev-workflow.md`, "The
+# rollback net is a five-minute window".
+
+# Deploy this box and confirm it in the same shell invocation.
 boot:
     sudo nixos-rebuild boot --flake . && sudo nixos-confirm
 
+# Apply a change to this box and confirm it in the same shell invocation.
 switch:
     sudo nixos-rebuild switch --flake . && sudo nixos-confirm
+
+# `just switch` with the rollback net left **armed** — activation without
+# `nixos-confirm` — for a change whose success is a question about the network
+# rather than about whether the units started.  The router's resolver and DHCP
+# server are the worked example (`docs/netd-2026-11-26.md`): `just switch` confirms
+# in the same breath as the activation, which stops the timer before anything has
+# asked the new service a single question.
+#
+# What you get is the window `system.autoRollback` was built to give:
+# `OnActiveSec=5 min`, `RemainAfterElapse=false`, and when it fires
+# `auto-rollback-start` walls, sleeps 30 s and ends in `sysrq-trigger b` — a **hard
+# reboot** into the last confirmed generation, whether or not anything was wrong.
+# So it is a window to validate *in*, not a net you can leave hanging.
+#
+# The timer is re-armed here, after the switch, so the five minutes start when the
+# switch finishes rather than wherever activation left them, and the recipe fails if
+# it is not actually active.  A switch that fails re-arms it and prints both exits.
+#
+# Switch, leave the five-minute rollback window armed and timed, and print the checks.
+switch-unconfirmed:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "=== $(hostname): switching, and deliberately NOT confirming"
+    if ! sudo nixos-rebuild switch --flake .; then
+        sudo systemctl restart auto-rollback.timer || true
+        echo >&2
+        echo "switch FAILED: nothing was confirmed, so the net is live." >&2
+        echo "  auto-rollback.timer reboots this box into the last confirmed" >&2
+        echo "  generation in five minutes. Decide inside that window:" >&2
+        echo "    just rollback                            # undo now, in seconds" >&2
+        echo "    sudo systemctl stop auto-rollback.timer  # hold the reboot, keep going" >&2
+        exit 1
+    fi
+    sudo systemctl restart auto-rollback.timer
+    if ! systemctl is-active --quiet auto-rollback.timer; then
+        echo >&2 "WARNING: auto-rollback.timer is NOT active — the rollback net is not armed."
+        echo >&2 "  This generation is unconfirmed and nothing will undo it. Fix or roll back by hand." >&2
+        exit 1
+    fi
+    echo
+    echo "=== rollback net ARMED — five minutes from now"
+    systemctl list-timers auto-rollback.timer --no-pager | head -2
+    echo
+    echo "Validate (the netd cutover's list is docs/netd-2026-11-26.md section 5), then pick one:"
+    echo "  dig @10.3.1.1 grafana.int.leighhack.org       # a name this box answers"
+    echo "  dig @10.3.2.1 services1.int.leighhack.org     # a VLAN that is not 225"
+    echo "  dig @10.3.1.1 example.com                     # forwarding / recursion"
+    echo "  just netd-probe interface=vlan226             # a whole DHCP lease cycle"
+    echo "  sudo systemctl start ra-watch                 # count the IPv6 RAs on the wire"
+    echo "  curl -fsS -m 3 http://10.3.1.1:8092/healthz   # netd's own API, once it is on"
+    echo
+    echo "  just confirm    # this generation is good: stops the timer, marks it good"
+    echo "  just rollback   # undo now, in seconds, instead of being rebooted into it"
+
+# Confirm the generation this box is running: `nixos-confirm` stops the
+# auto-rollback timer and points `system-good` at `/run/current-system`.  This then
+# *compares* the two paths rather than printing them for the operator to eyeball —
+# equal is the only evidence a box has decided to stay (AGENTS.md, Deploying) — and
+# refuses if the timer is somehow still running, so a confirm that did not take is a
+# failure here instead of a reboot five minutes later.
+#
+# Stop the rollback timer, mark this generation good, and prove both.
+confirm:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sudo nixos-confirm
+    cur=$(readlink -f /run/current-system)
+    good=$(readlink -f /nix/var/nix/profiles/system-good)
+    printf 'current: %s\ngood:    %s\n' "$cur" "$good"
+    if [ "$cur" != "$good" ]; then
+        echo "MISMATCH: the running generation is not the one marked good" >&2
+        exit 1
+    fi
+    if systemctl is-active --quiet auto-rollback.timer; then
+        echo "auto-rollback.timer is STILL ACTIVE — the net is not disarmed" >&2
+        exit 1
+    fi
+    echo "confirmed; timer stopped"
+
+# Undo an unconfirmed switch **now**: `nixos-rebuild switch --rollback` re-activates
+# the generation before the current one, which is the last one confirmed.  Seconds,
+# and no reboot — the alternative is waiting out the five-minute timer, which
+# hard-reboots the box (`sysrq-trigger b`) whether or not you were in the middle of
+# fixing it.  It confirms afterwards so the timer stops: left running, the box would
+# spend five minutes comparing two paths that are now equal, which is harmless but
+# arms a reboot for no reason.  `--rollback` is mutually exclusive with
+# `--flake`/`--file`/`--attr`, so this takes no flake argument on purpose.
+#
+# Re-activate the previous generation now, in seconds, instead of being rebooted into it.
+rollback:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sudo nixos-rebuild switch --rollback
+    sudo nixos-confirm
+    echo "=== now running:"
+    readlink -f /run/current-system
 
 # --- where builds may run ----------------------------------------------------
 #

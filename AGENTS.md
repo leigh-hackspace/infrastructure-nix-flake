@@ -91,7 +91,9 @@ or a post-capture refusal). Worked example, including that services2 has no RAM 
 3. **`just check` before you deploy**, `just check-build` when anything is built.
 4. **GOLDEN RULE: confirm in the same shell invocation as the switch/boot.** See
    [Deploying](#deploying). Non-negotiable, and it has rebooted machines out from
-   under agents that deferred it.
+   under agents that deferred it. `just switch-unconfirmed` is the one deliberate
+   exception and its docstring says why; reach for it only when the thing being
+   deployed is the network itself.
 5. **`git add` new files** — untracked files are invisible to the flake. Do not
    commit unless asked; staging is fine and often required.
 6. **Alejandra is the only formatter** (`just fmt`, checked by `just check`). No
@@ -623,6 +625,18 @@ or a post-capture refusal). Worked example, including that services2 has no RAM 
   ```bash
   readlink /run/current-system /nix/var/nix/profiles/system-good   # equal = confirmed
   ```
+
+  **The one deliberate exception is a change whose success is a question about the
+  network rather than about activation.** `just switch` confirms milliseconds after a
+  clean activation, which disarms the net *before* the new service has been asked
+  anything — so a switch that activated perfectly and then broke DNS keeps itself, and
+  the net built for exactly that case is already off. `just switch-unconfirmed` is that
+  switch without the confirm: it re-arms the timer *after* the activation, prints the
+  window and the checks, and leaves `just confirm` or `just rollback` (seconds, no
+  reboot) to close it. The timer is a **hard reboot** (`sysrq-trigger b`) that fires
+  whether or not you were still working, so it is not a licence to defer confirming on
+  ordinary changes — `docs/nix-dev-workflow.md`, "The rollback net is a five-minute
+  window". The cutover it was written for is `docs/netd-2026-11-26.md` §5.
 
   **A pipeline in that chain lies to the `&&`.** `nixos-rebuild switch … | tail -6 && sudo
   nixos-confirm` confirms whatever `tail` decided, and `tail` decides 0 — hit 2026-11-14 on

@@ -1016,6 +1016,52 @@ so the boot target follows the switch; that only needs the manual `nix-env
 --profile ... --set` fix when activating a closure by hand with
 `switch-to-configuration switch` — the shape `common/nixbld.nix`'s header describes.
 
+### The rollback net is a five-minute window, and `just switch-unconfirmed` is how to use one
+
+`just switch` and `just boot` end in `sudo nixos-confirm`, and that command is
+`systemctl stop auto-rollback.timer` followed by pointing `system-good` at
+`/run/current-system`. So on the standard path the net exists for the duration of the
+activation and is gone within a second of it returning 0. Read off the box rather than
+remembered: the timer is `OnActiveSec=5 min` with `RemainAfterElapse=false`, and
+`nixos-confirm` is 8 lines of shell that stops both the service and the timer.
+
+What that covers is a **failed activation**. `nixos-rebuild switch` exits nonzero, the
+confirm never runs, and `auto-rollback-start` walls, sleeps 30 s, runs
+`switch-to-configuration boot` and writes `b` to `/proc/sysrq-trigger` — a hard reboot
+into the last confirmed generation. What it does **not** cover is a switch that
+activates cleanly and leaves the service it started wrong, which is the whole shape of
+a resolver/DHCP cutover: by the time you can `dig` anything, the generation has already
+been marked good and the timer stopped.
+
+`just switch-unconfirmed` is for that case. It is three verbs, not one, because a
+window you cannot close is just a reboot on a delay:
+
+| verb | what it does |
+| --- | --- |
+| `just switch-unconfirmed` | `nixos-rebuild switch --flake .` with no confirm, then `systemctl restart auto-rollback.timer` so the five minutes start when the switch *finishes*; prints `list-timers` and the checks to run, and **fails** if the timer is not actually active |
+| `just confirm` | `nixos-confirm`, then compares the two `readlink -f` paths and refuses if they differ or the timer is still running |
+| `just rollback` | `nixos-rebuild switch --rollback` + confirm: the previous generation back in seconds, no reboot |
+
+Three things about it worth knowing before the first use:
+
+- **Restarting the timer is the point, not a detail.** Activation starts it (boot
+  does too), but *where* in an activation is not something to rely on, and a switch
+  that takes over five minutes outruns its own safety net either way (AGENTS.md,
+  Deploying). A restart makes "five minutes" mean five minutes from the end of the
+  switch.
+- **The window ends in a hard reboot, not a graceful one.** `sysrq-trigger b` fires
+  whether or not you were still typing, so it is a window to validate *in* — `just
+  rollback` is how you get the old generation back without being rebooted into it.
+- **`--rollback` takes no flake argument.** It is mutually exclusive with
+  `--flake`/`--file`/`--attr` (measured: `nixos-rebuild --help`), and it means "the
+  generation before the current one" — which is the last *confirmed* one, precisely
+  because you did not confirm.
+
+The cutover it was written for is `docs/netd-2026-11-26.md` §5, and the thing that
+makes it worth doing there is not SSH: the netd commit changes no interface, no
+firewall rule and no `sshd`, so the risk it defuses is "DNS stopped answering", not
+"the box became unreachable".
+
 ### The identity half of that hop is not the host half, and it was missing everywhere
 
 Rule 25's section above fixes what an ssh **checks** (the host keys). It never touched
