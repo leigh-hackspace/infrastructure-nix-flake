@@ -9,7 +9,10 @@ one fact is why this is a policy module and a Rust program instead of
 default route and the NFS path to the NAS away from boxes that are still drawing
 current.
 
-Nothing here has been through a real outage. §7 is the list of what that means.
+**Nothing here had been through a real outage until 2026-11-28**, and that one
+measured four things, three of them *against* what this file says. §7b is that
+afternoon end to end; §7 is still the list of what is unproven, with §7b's
+receipts folded into the items it answers.
 
 ---
 
@@ -142,6 +145,16 @@ The order is `services1` (postgres, the containers, the NAS's biggest NFS client
 then `services2`, then `aibox`, then the router. The **NAS is deliberately not in
 the list** (§7), and `services1`'s mounts are automounts (`common/nas.nix`), so
 services1 going down first is the ordering that does not hang anything.
+
+**Steps 2 and 4 are the two that did not survive the first outage that reached them**
+(§7b): every hop from `gw` — the notice's and the poweroff's — returned
+`Network is unreachable`, because `gw`'s route to the services block is the AAISP
+tunnel and the tunnel dies *with* the mains. So on 2026-11-28 nobody was walled and
+nobody was powered off in order: the boxes went down because the UPS dropped their
+outlets, and came back (three of four) because their own BIOS autostart fired when
+the mains did. **The graceful path above is what this design asks for and is not
+what happens when the network is the thing that is out** — read §7b before treating
+the 300 s and the wall as an intervention window that exists.
 
 ## 5. Getting the network back without anyone touching a button
 
@@ -305,16 +318,29 @@ Proven by activating it and reading the box:
 
 Still not verified, and none of it should be trusted until it is:
 
-1. **Whether this firmware *returns* the load after dropping it.** The cut is armed
-   (§5: `allow_killpower = yes`), so the sequence really does take the outlets down
-   at the end of a fleet shutdown. What has never been measured on this model is
-   `shutdown.return` behaviour — that it puts them back when input power is stable
-   rather than waiting for a hand on the front button. If it waits, the building
-   waits with it, which is one button instead of four and no worse than before this
-   line existed. **Do not** probe with instant commands on a UPS carrying the
-   router; the test is one controlled discharge **with a sacrificial box on the
-   UPS**, watching `journalctl -u ups-killpower` and then whether the outlets come
-   back on their own.
+1. ~~Whether this firmware *returns* the load after dropping it.~~ **Closed
+   2026-11-28 by an outage, not by a drill** (§7b): `ups-killpower.service` ran in
+   anger, the driver reported the `shutdown.reboot` request successful, and three
+   boxes booted themselves two minutes after the mains returned — so the load comes
+   back on its own and nobody went to the UPS's front button. What that still does
+   not prove is the *ordering* of the recovery (aibox, one hour seventy late, did
+   **not** autostart: item 2 below) and that the same holds when the fleet shutdown
+   has actually confirmed its hops (§7b says it cannot).
+2. **Autostart is stated, not measured.** Every box here powers on when AC is
+   supplied after an interruption — the operator's fact, and the premise §5's
+   mechanism rests on, so it is written down rather than re-derived. It is not a
+   per-box measurement from this side of the BIOS menu, and the ones that matter
+   most for an unattended recovery are the two this feature does not manage: the
+   NAS and `monster1`, whose sockets are still unconfirmed (§7.4).
+   **Measured for three of the four on 2026-11-28, and it fails on `aibox`** (§7b):
+   `services1` and `services2` booted at 12:46 and `gw` at 12:48, minutes after the
+   mains came back, having been put to bed by the UPS dropping their outlets rather
+   than by anything here. `aibox` was still in bed at 13:56 and came up only when
+   someone put a hand on it. So §5's premise is true of this network *except* for
+   `aibox`, and the thing that has to be read at `aibox`'s own BIOS menu — "on AC
+   loss, power on" — is an open item in `docs/follow-ups.md`, because the flake
+   cannot see a BIOS and a box that will not autostart is a box that needs a walk
+   after every long outage.
 2. **Autostart is stated, not measured.** Every box here powers on when AC is
    supplied after an interruption — the operator's fact, and the premise §5's
    mechanism rests on, so it is written down rather than re-derived. It is not a
@@ -324,7 +350,14 @@ Still not verified, and none of it should be trusted until it is:
 3. **The runtime arithmetic is a manufacturer's number, not a measurement.**
    `battery.runtime: 860` at `battery.charge: 100` — about fourteen minutes — with
    `battery.runtime.low: 120` and `battery.charge.low: 10`, so `LOWBATT` arrives
-   with roughly two minutes of runway. The 300 s grace is about half the claimed
+   with roughly two minutes of runway. **Measured on 2026-11-28, and it is nearer
+   six minutes than fourteen** (§7b: `on battery` at 12:13:03, driver reads going
+   `Data stale` and communications lost at 12:19:04, with nothing re-attaching them
+   until the box rebooted) — so the 300 s grace is not "about half the runway", it
+   is most of it, and the pack is the thing to replace, not the number. Re-measure
+   under discharge and probably replace the pack, before treating 860 s as real.
+   Re-measure with `journalctl -u upsmon | grep -E "on battery|Data stale"` across
+   an outage, not with an instant command. The 300 s grace is about half the claimed
    runtime, which is defensible; but `battery.mfr.date` is **2018-09-08** and
    `battery.date` is the nonsense `2001-09-25`, so this is an eight-year-old pack at
    a load we have never measured. Re-measure under discharge, and probably replace
@@ -338,11 +371,93 @@ Still not verified, and none of it should be trusted until it is:
    has now done it (§6), and the notice, the timer, the cancel and the dispatcher
    all behaved. Still open: a *real* `OB`/`LOWBATT` from the driver rather than a
    notification typed by hand, and a human confirming they saw the wall.
-6. **The shutdown half has still never run.** The drill unit prints the ordered argv
-   and exits 0; no box has ever been powered off by this code, and the 30 s notice
-   window, the 20 s per-hop limit and the 10 s settle are judgement against that
-   measured 860 s of claimed runtime. The one command that would prove it for real
-   is a controlled discharge with a sacrificial machine on the UPS (§7.1).
+6. **The shutdown half has still never run** *successfully*. It **ran to completion
+   on 2026-11-28** (§7b) — `outage-grace-expired`, the 30 s window, the three hops,
+   the flag, `gw` powering itself off, `ups-killpower.service` at shutdown — and all
+   three hops returned `Network is unreachable`, so it ran as a drill would have,
+   against boxes it could not see. `journalctl -u ups-fleet-shutdown` for that
+   afternoon is the record of which, and the 30 s notice window, the per-hop limit
+   and the 10 s settle are still judgement against a runway that §7.3 now measures at
+   about six minutes.
+
+## 7b. 2026-11-28: the first outage that got through, and the four things it measured
+
+At 12:13 the UPS went on battery, the 300 s grace expired at 12:18, and the sequence
+in §4 ran for the first time in anger. It completed. It did not do what §4 says it
+does. Read off `gw`, `services1`, `services2` and `aibox` the same afternoon:
+
+```
+12:12:53  gw dnsmasq: last RTR-ADVERT(vlan226) of the old boot   ← the LAN is alive 6 s earlier
+12:12:57  gw nginx:   connect() failed (113: No route to host) → 10.3.1.32:8080, :8083
+12:12:58.8 gw kernel: r8152 … enp0s29u1u2u1: carrier off          (the USB backup WAN)
+12:12:59.1 gw kernel: e1000e 0000:02:00.0 router-lan: NIC Link is Down
+12:12:59.3 gw kernel: e1000e 0000:03:00.0 router-uplink: NIC Link is Down
+12:12:59.8 gw networkd: router-lan: Lost carrier
+12:12:59.9 gw networkd: vlan222/vlan225/vlan226/vlan227/vlan1337: Lost carrier   ← every LAN device
+12:13:03  gw upsmon:  UPS apc@localhost on battery        (ups-watchdog logged status OB DISCHRG)
+12:13:04  ups-notice: `POWER OUTAGE DETECTED` → gw's terminals; and
+                       services1 / services2 / aibox  ssh: Network is unreachable (exit 255)
+12:18:04  ups-fleet-shutdown (reason outage-grace-expired): the shutdown notice, then 30 s
+12:18:34  services1 → 255 · 12:18:35 services2 → 255 · aibox → 255
+12:18:35  "3 of 3 hop(s) are unconfirmed"
+12:18:45  /run/killpower written, `gw` powering off            (wtmp: shutdown 12:20 → boot 12:48)
+12:19:04  gw upsmon:  Poll UPS failed - Data stale → Communications with UPS lost
+12:20:15  ups-killpower.service: shutdown.reboot (10.000000) → "was successful with 'shutdown.default'"
+          (router-lan does NOT come back in this boot: gw spends 7 min with no LAN and no WAN,
+           `wan-manager: none (no non-tunnel egress, tunnel down)` at 12:13:34)
+12:46     services1 boot · 12:46 services2 boot · 12:48 gw boot     ← mains back at about 12:45
+12:48:08  gw networkd: router-uplink: Gained carrier                 ← the LAN returns *with the mains*
+13:56:32  aibox boot                                              ← 70 min after the mains, by a hand
+```
+
+* **The router has no LAN during the outage, so the ssh half of the policy is not dark
+  because of a route — it is dark because the wire is.** Every hop — the wall's and the
+  poweroff's — was `Network is unreachable`, so nobody in the building was told and nobody
+  was ordered down; §3's "only intervention window there is" did not exist that afternoon.
+  **The diagnosis written here first blamed the AAISP tunnel and VLAN 225's NAT, and the
+  journal refutes it:** at `12:12:59` the kernel put `router-lan: NIC Link is Down` and
+  `networkd` took `vlan225`, `.226`, `.227`, `.222` and `1337` down with it, *four seconds
+  before* `upsmon` noticed the battery at all, and `router-uplink` and the USB backup WAN
+  lost link in the same two seconds. `Network is unreachable` for a directly-attached `/24`
+  is a link with no carrier, not a routing table; and since the uplinks went too, nothing
+  about the answer is tunnel-specific. What died with the mains is the thing between this
+  box and every server — the switch, or its supply — so **the switch is not on the UPS**,
+  and no Nix change reaches a switch that is off. The one thing that does follow for the
+  flake is the honest one: `ups-fleet-shutdown` will report `3 of 3 hop(s) are unconfirmed`
+  on every real outage, the servers will be power-cut rather than shut down (postgres, the
+  NAS mounts and the inference engines included), and `ups-notice.service` reading `failed`
+  on an outage boot is expected state, not a finding — `upsc apc` stays the proof of the
+  read side (§7a). The open item in `docs/follow-ups.md` carries the physical question and
+  the decision about shipping a shutdown path that cannot fire.
+* **§7.1 half closed**: the driver accepted the shutdown request — that is what the
+  `shutdown.reboot (10.000000)` above proves, and it is the thing §7.1 could not claim.
+  What it does **not** prove is §5's outlet return: the mains came back at about 12:45 and
+  `router-lan`'s carrier came back with it at 12:48:08, so on this afternoon the network was
+  restored by the electricity board, not by `delyload 30`, and `delyval`/the outlet return
+  remain unexercised. Three of four boxes booting within two minutes of the mains is BIOS
+  power-on, not the UPS. The residual is not the firmware, it is the per-box BIOS above.
+ the three boxes that autostart booted within about two minutes of mains
+  returning, and nobody went to the UPS's front button. The residual is not the
+  firmware, it is the per-box BIOS above.
+* **§7.2 measured, and refuted for one box.** Three of four recovered unattended on
+  the *same UPS in the same outage*; `aibox` did not. That is the difference between
+  "§5's mechanism works" and "§5's mechanism works except where you know it doesn't", and
+  it is what the user of the cold room sees: the one box that must be walked to.
+  Nothing in the flake can read a BIOS, so `aibox`'s "on AC loss" line is an open
+  item in `docs/follow-ups.md` with the re-verify, and until it is read, `aibox`
+  stays in `shutdownTargets` on paper and off in practice — it was never told to go
+  down that day, and whether it then lost power with a UPS outlet or with the mains is
+  no longer knowable from these logs — the switch died at 12:12:59 and everything came back
+  at the mains' return, which is exactly the ambiguity §5's outlet-return claim is in.
+* **§7.3 measured.** `on battery` at 12:13:03 and the driver reads going `Data stale`
+  at 12:19:04 is about six minutes of runway at the real load of a building, against
+  a claimed 860 s. The grace is therefore not half the runway; it is most of it, and
+  the difference between "the UPS is still deciding" and "the UPS is a dark room".
+
+What that afternoon still does not prove: that a human read a wall (there was none to
+read, above), that the hops work on a mains-out event that leaves the tunnel up, and
+that `aibox` recovers unattended by anything — its 13:56 boot was a hand, and no
+commit deployed `aibox` that day (`git log --since 2026-11-27`).
 
 ## 7a. 2026-11-22: the read the whole chapter depends on went dark, on the router
 
@@ -391,7 +506,48 @@ unrun, leaves `system-good` on the previous generation, and leaves `auto-rollbac
 not an empty `--failed` list, is the proof the read side is alive. `docs/follow-ups.md` owns
 the receipts and the re-verify.
 
-## 8. Read also
+## 8. The Servers tab: what a dashboard can answer, and the buttons it must not have
+
+**Decided 2026-11-28, on the day the first outage got through, from the receipts above.**
+A reader asked network-info — the router's own dashboard, `network-info.int.leighhack.org`,
+`crates/network-status` on `gw` — for a tab that says which servers are up and offers the
+buttons that start them. It can carry the first half honestly; the second half is not the
+dashboard's to have, and both halves are written here before any code is, because the
+table below is what makes the honesty checkable.
+
+The router is the one box that sees every other box, and it sees them through four
+channels. Each proves one thing and cannot prove the thing next to it:
+
+| It sees | It proves | It does **not** prove |
+| --- | --- | --- |
+| a DHCP **lease** row — `/var/lib/dnsmasq/dnsmasq.leases`, the file `machines/gw/lease-reader.nix` already grants this service | that the client last *asked* the router for that address: the handout time (`expiry - leaseTtl`) is that box's **last boot**, and a row whose expiry has passed, or whose age has passed the renewal half, is a client that **stopped asking** — which is what a powered-off box looks like from here, and is what `aibox` looked like for 43 minutes | that the box answered anything. A lease is a request, not a reply, and it stays in the file for a day after the client is gone (§6's frozen-lease lesson applies to the same file) |
+| conntrack tuples with that address (`flows.rs`, already local, `--local`) | that traffic crossed between this box and that one in the window: powered, with a working NIC and a VLAN, and *who* it talked to | what state it is in, or that it was dark between two pings |
+| that box's **status dashboard**, dialed over LAN (`crates/status-dashboard`, `GET /api/status` on `:8088`, vhosted at `<box>-status.int.leighhack.org` already) | that the box answers at all, and in what state its units are — including what an *upstream* watchdog found there, which nothing on the router can see | anything, when nothing answers. An unanswered dial and a dial nobody made are the same blank cell unless the row keeps the URL it tried and says it was tried |
+| the **UPS**, here | why the outage was decided: `powerdown 60` of that load, the `upssched` countdown in the process table, `/run/killpower` as a flag a boot cannot inherit | anything about a *different* box. The UPS's power drop is a fact about this box's own load (§5) |
+
+So the verdicts are five, and none of them is `alive`/`dead`: `answered` (the dial
+replied — the only verdict that says "and it is running that app"), `seen` (traffic in
+the window), `unreachable` (**this router has no route** to that address because its own
+WAN is out), `dark` (abandoned lease + no traffic + no dial answered), `quiet` (a lease
+it has not renewed, no traffic, no dial offered), and the honest fallback — a box that
+answers on a host binding rather than a lease, with no traffic and no dial, is
+**not distinguishable from switched off**, and the row must say that rather than guess.
+
+**Two rules came out of the table rather than out of taste.** First, `unreachable` is
+read **before** `dark`: §7b measured an outage that left every lease still in the table,
+kept each box's lease live to the end of its lease, and made every hop out of the router
+fail with `Network is unreachable`. A Tuesday night read as dark boxes is a list of dead
+servers, none of which is dead. Second, **the buttons are not this tab's to have**:
+`upsapc`'s own manual calls `load` and `poweroff` dangerous instant commands (`VITAL`),
+`machines/gw/ups.nix` holds `upFlag = 99` so `upsc apc` cannot print it, §5 is the fact
+that the UPS carries this box's own load so a load-drop takes the router down, §7b
+measured `shutdown.reboot (10.000000)` doing exactly that to the router, and §7b's
+`Network is unreachable` is the router saying it has no way into a box that is off. The
+wire-side answer is that box's BIOS (`§7b`'s UPS-vs-autostart line) and the state-side
+answer is the `POST /api/restart/<unit>` that box's own dashboard already has, which the
+row links to rather than re-invents.
+
+## 9. Read also
 
 * `machines/gw/ups.nix` — the deployed policy, and the comments on each choice.
 * `crates/ups-watchdog/README.md` — the CLI's trap list and exit codes.
