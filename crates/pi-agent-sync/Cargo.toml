@@ -17,6 +17,15 @@ path = "src/main.rs"
 # dependency tree is not justified by three GET requests an hour. `ups-watchdog` sets
 # the precedent (it shells out to `ssh`, `systemctl` and `upsc`, each of which the unit
 # puts on PATH); here the unit puts `curl` on PATH and `--curl` can name it absolutely.
+# `common-llm` is the reading of `/models` and `/props` — the two dialects, the
+# provenance fields, the "a 200 with an empty list is not an answer" rule. It lives
+# outside this crate because `crates/llm-hub` asks the same question of the same
+# engines, and a second copy of a dialect parser is how the fleet ended up with four
+# hand-written model lists that had all drifted (AGENTS.md rule 2, and
+# `docs/pi-agent-models.md` for the receipts). What stayed here is pi's policy: keep the
+# previous list when an ask is unusable, merge rather than overwrite, and never let a
+# dead socket erase a good answer (`src/sync.rs`).
 [dependencies]
 common-json = { path = "../common-rs/json" }
+common-llm = { path = "../common-rs/llm" }
 common-service = { path = "../common-rs/service" }

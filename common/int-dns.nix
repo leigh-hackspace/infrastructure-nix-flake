@@ -103,6 +103,7 @@
     "ha"
     "id"
     "jenkins"
+    "llm"
     "login"
     "mcp"
     "monster"

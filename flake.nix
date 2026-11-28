@@ -545,6 +545,15 @@
       # `common/radio-tables.nix`.
       radio-tables = asCheck "radio-tables" (import ./common/check-radio-tables.nix);
 
+      # The rows `llm-hub` asks (`common/llm-hub-endpoints.nix`) against the two tables that
+      # decide whether asking is possible: every row's name resolves at the front door
+      # (`common/int-dns.nix`), is served by a door row (`common/front-door.nix`), and has
+      # the engine key injected there — because the hub holds no credential of its own
+      # (rule 31), so a row without `strataBearer` reads as a dead engine rather than as a
+      # 401. Same implementation as the module assertion in
+      # `machines/services1/services/llm-hub.nix` and the `just check-eval` step.
+      llm-hub-endpoints = asCheck "llm-hub-endpoints" (import ./common/check-llm-hub-endpoints.nix);
+
       # The voice assistant's device boundary: the turn logic still knows nothing about what kind
       # of hardware it is bolted to, and the adapters in `crates/voice-assistant/src/drivers/`
       # still exist to know it on its behalf.  Guards an architecture, not a data table — the

@@ -359,6 +359,13 @@ name = "common-json"
 version = "0.1.0"
 
 [[package]]
+name = "common-llm"
+version = "0.1.0"
+dependencies = [
+ "common-json",
+]
+
+[[package]]
 name = "common-mcp"
 version = "0.1.0"
 dependencies = [
@@ -1325,6 +1332,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "llm-hub"
+version = "0.1.0"
+dependencies = [
+ "common-json",
+ "common-llm",
+ "common-service",
+ "common-web",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1615,6 +1632,7 @@ name = "pi-agent-sync"
 version = "0.1.0"
 dependencies = [
  "common-json",
+ "common-llm",
  "common-service",
 ]
 

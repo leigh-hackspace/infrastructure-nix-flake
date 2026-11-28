@@ -135,17 +135,21 @@ Both dialects are still parsed, even though only the first is still served:
   `aibox`'s displaced `llama-server` would answer again if it were started): `data[]` with
   `id`, `architecture`, **and** an Ollama-compatibility
   `models[]` list with `capabilities` — so a reader that walks the first array it finds can end
-  up with a model that has no id, and one that walks both can double-count. `probe.rs` prefers
+  up with a model that has no id, and one that walks both can double-count. The reader prefers
   `data[]` and falls back to `models[]` only if `data[]` produced nothing. The fixtures for
-  this dialect (`tests/fixtures/llama-services3-*.json`) are now the only copy of that answer
+  this dialect (`llama-services3-*.json`) are now the only copy of that answer
   the network holds, which is why they outlived the endpoint.
 
 Both engines also serve `GET /props` (not part of the OpenAI API), which is where the loaded
 model's `n_ctx`, `modalities` and `chat_template` live. The four bodies are checked-in fixtures
-in `crates/pi-agent-sync/tests/fixtures/`, captured from the live endpoints on 2026-11-14 —
-plus the front door's 502 page, which is what a stopped engine actually returns to a client.
-Only `chat_template` is trimmed (~40 KB of Jinja; the fixture keeps the tail that emits the
-thinking block, and says so in the value).
+in `crates/common-rs/llm/tests/fixtures/` — **they moved there on 2026-11-28, when the reader
+moved too** (`crates/pi-agent-sync/src/probe.rs` is now a thin delegation and
+`crates/llm-hub` reads the same code; see `docs/llm-hub.md` §2 for why two consumers made a
+shared crate, and `crates/common-rs/llm/tests/fixtures/README.md` for what each body is) —
+captured from the live endpoints on 2026-11-14, plus the front door's 502 page, which is what
+a stopped engine actually returns to a client. Only `chat_template` is trimmed (the fixture
+keeps the tail that emits the thinking block, and says so in the value; the templates the
+engines serve today measured 9993 characters each on 2026-11-28).
 
 ## What can go wrong, and what it looks like
 

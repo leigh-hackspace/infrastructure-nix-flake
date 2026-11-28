@@ -356,7 +356,13 @@ in {
         pname = "pi-agent-sync";
         version = "0.1.0";
         member = "pi-agent-sync";
-        sharedCrates = ["json" "service"];
+        # Transitive, and only the Nix build checks it: `probe.rs` reads `/models` and
+        # `/props` through `common-rs/llm` (AGENTS.md rule 2 — one dialect parser, shared
+        # with `crates/llm-hub`), and `llm` itself reads JSON, so `json` is load-bearing
+        # twice over. A name missing from this list is crane's manifest-only stub, and the
+        # failure is `cannot find function ... in crate common_llm` in a build that
+        # `cargo test` never sees.
+        sharedCrates = ["json" "llm" "service"];
       };
       defaultText = lib.literalExpression "CRANE.crate { pname = \"pi-agent-sync\"; ... }";
       description = "The discovery program (`crates/pi-agent-sync`).";

@@ -31,14 +31,14 @@ and writes nothing at all.
 | file | job |
 | --- | --- |
 | `src/config.rs` | read the generated document (a `pkgs.writeText` store path the unit is handed directly — there is no `/etc/pi-agent`): endpoints, `piPackages`, `webSearch`. Absent field → default; malformed field → **refuse the whole file, listing every finding**. The two new sections are optional so an old config still loads on a new binary mid-upgrade |
-| `src/probe.rs` | the two GETs, the two dialects, and what each engine said. Never fails: a dead endpoint is a `Report` with an `error` |
+| `src/probe.rs` | the URL pair for one declared endpoint (`baseUrl` → `/models`, `probeRoot` → `/props`) and the call into the shared reader. Thin on purpose: the reading is `../common-rs/llm`, because `crates/llm-hub` asks the same question of the same engines (AGENTS.md rule 2). Never fails: a dead endpoint is a `Report` with an `error` |
 | `src/render.rs` | the merge with the file that is already there (three files, three merge rules, one shared rule: *touch only what you can prove you wrote*), the fallback ladders, and the redaction |
 | `src/main.rs` | arguments, one line per endpoint, the status document, `--report` |
-| `tests/fixtures/` | the four live response bodies, captured 2026-11-14, plus the front door's 502 page |
+| *(not here)* | the four captured live bodies and the front door's 502 page moved to `../common-rs/llm/tests/fixtures/` on 2026-11-28, with the parser they describe |
 
 ## Traps
 
-* **`/v1/models` has two dialects, both live here.** Strata answers with `data[]` carrying
+* **`/v1/models` has two dialects, both live on this network.** Strata answers with `data[]` carrying
   `meta.n_ctx`; llama.cpp answers with `data[]` *and* an Ollama-compatibility `models[]`
   with `capabilities`. Read both and you double-count; read the wrong one and you get a
   model with no id. `data[]` first, `models[]` only if it produced nothing.
@@ -113,5 +113,8 @@ and writes nothing at all.
 
 ## Tests
 
-`cargo test -p pi-agent-sync` (30, no network: the live bodies are fixtures). `just test` and
-`just clippy` cover this crate with the rest of the workspace.
+`cargo test -p pi-agent-sync` (24) and `cargo test -p common-llm` (13, where the captured
+bodies are the tests now). Neither asks a live engine: the dialect tests read fixtures and the
+probe tests dial port 1, where nothing listens — which is what makes "a dead endpoint is a
+`Report`, not an absence" a test rather than a hope. `just test` and `just clippy` cover both
+crates with the rest of the workspace.

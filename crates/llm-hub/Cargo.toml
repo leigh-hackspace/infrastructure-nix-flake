@@ -1,0 +1,36 @@
+# A catalogue of the network's inference endpoints, and the page that answers "what
+# models do we have, and what is the largest context each one takes?".
+#
+# House style is zero external crates (`crates/ups-watchdog` keeps it stricter still);
+# the four in-tree ones are not external.
+#
+# * `common-rs/llm` is the whole point of this crate: the reader of `/models` and
+#   `/props`, shared with `crates/pi-agent-sync` (AGENTS.md rule 2 — one parser, two
+#   callers). It also owns the transport, which is `curl` on a child path: reaching an
+#   engine needs TLS to the front door, `common-rs/web` is *server* plumbing only, and a
+#   `reqwest`/`rustls` tree is not justified by two GETs every five minutes. **The unit
+#   names curl absolutely** (`--curl ${pkgs.curl}/bin/curl`), because a relative `curl`
+#   under a systemd unit's minimal PATH fails to start and reads as an endpoint running
+#   nothing.
+# * `common-rs/web` serves the page: `read_request` + `Reply` (`network-status`,
+#   `status-dashboard` and the voice gateway use the same), because the bind is
+#   loopback-only and a non-loopback bind must never reach a listener at all.
+# * `common-json` for the state file: what a page shows is a snapshot, and a snapshot has
+#   to survive a restart and a dead engine — which is exactly the three-value,
+#   hand-copied lie `docs/pi-agent-models.md` is about.
+# * `common-service` for argv and the loopback gate.
+
+[package]
+name = "llm-hub"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "llm-hub"
+path = "src/main.rs"
+
+[dependencies]
+common-json = { path = "../common-rs/json" }
+common-llm = { path = "../common-rs/llm" }
+common-service = { path = "../common-rs/service" }
+common-web = { path = "../common-rs/web" }

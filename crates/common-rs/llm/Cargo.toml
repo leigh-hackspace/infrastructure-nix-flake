@@ -1,0 +1,29 @@
+[package]
+name = "common-llm"
+version = "0.1.0"
+edition = "2021"
+
+# The reader of an inference endpoint's own account of itself: `GET <base>/models` and
+# `GET <origin>/props`, in the two dialects this network actually runs, with the source
+# field of every number attached.
+#
+# Two callers, one parser (AGENTS.md rule 2):
+#
+# * `crates/pi-agent-sync` — turns the answer into pi's `models.json`, and owns
+#   pi-specific policy (keep the previous list when an ask is unusable, never let an
+#   empty answer erase a good one, merge rather than overwrite the file).
+# * `crates/llm-hub` — turns the same answer into a page and a state file, and owns the
+#   presentation policy (what is stale, what is labelled, what a person is shown while an
+#   engine is loading).
+#
+# What is deliberately *not* here: the Slack bot's engine discovery
+# (`crates/slack-agent/src/engine.rs`). It ranks candidates for a chat turn and needs
+# only the model ids, so folding it in would make the shared reader carry a policy about
+# failover order that neither of the two callers above has any use for.
+#
+# `common-json` rather than `serde_json` is the house rule (rule 1's dependency
+# discipline, and the same emitter every status endpoint in this fleet writes through, so
+# a body and a generated file cannot disagree about what valid JSON is).
+
+[dependencies]
+common-json = { path = "../json" }

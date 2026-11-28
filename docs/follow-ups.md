@@ -4580,3 +4580,59 @@ are the items that keep it from being *finished* rather than *written*.
   again. That is correct and it means a client whose address is inside a pool can be
   NAK'd once if two devices ask for the same free-at-startup address. **Blocks:**
   nothing; watch `/v1/leases` for the first hour.
+
+## The inference inventory — `llm.int.leighhack.org` (built 2026-11-28, **not deployed**)
+
+`docs/llm-hub.md` is the design, the measured inventory and the receipts. These are the
+items that keep it from being *finished* rather than *written*.
+
+- **Nothing is switched on.** `infra.llmHub.enable = true` is in
+  `machines/services1/configuration.nix`, the units exist, and the crate, the table and the
+  guard are in the tree — but no generation carrying them has been deployed, so
+  `llm.int.leighhack.org` does not resolve. What *has* been done, by hand and as the
+  operator rather than as a unit, is the whole loop against the live engines with the
+  flake-rendered endpoint file: `docs/llm-hub.md` §7 is that receipt (3 of 3 answered, the
+  page and `/state` both served, a 404 on a wrong path). So the switch is proving the
+  **units** — account, `StateDirectory`, timer, vhost — and not the code. The order
+  matters in one place only: switch **services1 first** (so the `llm.int` origin vhost
+  exists), then `gw` (the DNS row and the door row land together in that box's activation,
+  which is what `machines/gw/int-dns.nix` and `machines/services1/int-dns.nix` assert). A
+  `gw` switch first gives a name that answers with a 502, which is harmless but reads as a
+  broken service. **Blocks:** the page, `/state`, and every item below.
+- **The gatus row is red until the switch happens** (`common/monitoring-endpoints.nix`,
+  `LLM inventory (services1, /state)`), and stays briefly red after each services1 boot by
+  design: `/state` answers **503 until the first probe pass completes** (the prober starts
+  30 s after boot), and "never probed" is a different sentence from "this fleet runs no
+  models" — which is the distinction the whole crate refuses to blur. If it is red for
+  more than a few minutes after a boot, `just llm-hub-probe` on services1 is the verb.
+- **Why the door answered 502 for `/props` while `/v1/models` answered 200, on the same
+  name, minutes apart** (observed 2026-11-28 19:44 UTC from services1, `strata.int`; it did
+  not reproduce at 19:46, when both answered 200). It is the exact fault
+  `crates/llm-hub/src/snapshot.rs`'s carry path exists for, and it is the only live evidence
+  so far that a card can be *half* right — the list fine, the fallback missing — while the
+  engine is healthy. **Needs:** `journalctl -u nginx` on `gw` around that minute to say
+  whether the door could not reach 10.3.1.21:8080 or the engine refused the path. If it is
+  the door, it belongs with `docs/router-front-door-migration.md`; if the engine, it is a
+  Strata-side fact worth a line in `machines/services2/STRATA.md`. **Blocks:** nothing
+  running; it blocks calling the carry path measured rather than only tested.
+- **Two tables hold the same three URLs** — `common/llm-endpoints.nix` (chat failover, with
+  pi's request vocabulary) and `common/llm-hub-endpoints.nix` (display name, one line of
+  provenance, URL). That is a decision with a receipt in `docs/llm-hub.md` §6, not an
+  oversight, and its only current guard is that a drifted address shows up as a red card.
+  The merge that would be safe is for the hub's renderer to read `llm-endpoints.nix` and add
+  only `name`/`note` — the way `common/pi-endpoints.nix` already imports it for `name` and
+  `baseUrl` rather than repeating them (rule 2). **Blocks:** nothing; it costs a re-render of
+  `/etc/llm-hub/endpoints.json`, which is a `restartTriggers`-style restart of one unit.
+- **`strata-zen3` is absent from the hub, and that is a decision.** `llm.ai.chrisdell.info`
+  is off-network by design and unreachable from several of these boxes, so a card for it
+  would be red because of a routing choice nobody is making — the same noise as
+  `firewall.int`'s deliberately-dead upstream (`common/front-door.nix`). If the R9700 is
+  ever wanted on the page it needs a row whose *expectation* is stated (red-until-off-network
+  is a check that trains people to ignore the board), not just a URL.
+- **No decode speed, no tokens-per-second, no "benchmark" button.** Refused on 2026-11-28,
+  recorded so the next person does not read it as an omission: the page is a *reader* of
+  `/v1/models` and `/props`, and the only way to measure generation is to run a generation,
+  which on these cards costs seconds of the engine that the Slack bot, pi and the voice turn
+  are already queuing behind (`common/llm-endpoints.nix`'s `agentOrder` and
+  `machines/services2/STRATA-TUNE-2026-11-14.md`'s noise floor). `just slack-agent-probe` is
+  the verb that already does this, deliberately, and costs a request per engine.

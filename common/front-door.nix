@@ -522,6 +522,15 @@ in {
     # (`machines/services1/services/voice-assistant.nix` sets 300 s there); the door's
     # defaults would cut a slow model off mid-turn and the page would report a network
     # error rather than a slow answer, which is a lie about which thing is slow.
+    # The inference inventory. `origin` because the socket it fronts is loopback-only
+    # by design (`machines/services1/services/llm-hub.nix` refuses any other bind), and
+    # LAN by the `*.int` default, which is the whole ACL question for this page: it
+    # publishes nothing the engines do not publish to any LAN client that can dial them,
+    # but it is a *list* of what to dial, and the model ids on it come from
+    # `/v1/models` rather than from anything written here (rule 31).
+    "llm.int.leighhack.org" = {
+      upstream = "origin";
+    };
     "voice.int.leighhack.org" = {
       upstream = "origin";
       timeouts = "300s";

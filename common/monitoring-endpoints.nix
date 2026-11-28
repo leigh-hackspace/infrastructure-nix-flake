@@ -294,6 +294,20 @@
       name = "Voice assistant (services1)";
       url = "https://voice.int.leighhack.org/health";
     })
+    # The inference inventory's **feed**, not its page: `/state` is the same facts as JSON
+    # and is what a machine reads, so this is the row that catches the failure a green page
+    # hides — a hub that renders a stale snapshot happily forever because its prober died.
+    # It answers **503 until the first pass completes** (`crates/llm-hub/src/main.rs`), so
+    # the expected green means "a probe has run since boot", and the 5-min timer's own
+    # accuracy plus a 60 s check interval leaves a fresh boot a couple of minutes of red.
+    # `extraConditions` pins the shape, because a state file whose `cards` array vanished
+    # would still be a 200 and an empty page would look like a fleet that runs nothing.
+    (mkHttp {
+      name = "LLM inventory (services1, /state)";
+      url = "https://llm.int.leighhack.org/state";
+      group = "Inference";
+      extraConditions = [''"[BODY] =~ \"cards\""''];
+    })
 
     # --- Top-level ---------------------------------------------------
     (mkHttp {

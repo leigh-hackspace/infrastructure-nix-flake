@@ -46,6 +46,22 @@ Two things keep the *per-crate* build times anyway:
   on the source tree. Changing a dependency anywhere invalidates the shared dep
   build for everyone — the price of a workspace, and the same price cargo charges
   locally.
+- **Adding a workspace member pays that same price, and no dependency moved**
+  (measured 2026-11-28, landing `crates/llm-hub` + `crates/common-rs/llm`). A new
+  member adds a `[[package]]` block to `crates/Cargo.lock` and nothing else — the diff
+  was **18 added lines, zero dependency versions changed** — and that is enough to move
+  the shared derivation's path: `nix build` of the two affected packages then ran
+  **410 derivations in ≈11 min** on services1 (two of which were the small crates
+  themselves; the rest were `crates-workspace-deps` recompiling the whole release-mode
+  dependency tree, `ravif`/`rav1e` included, at `max-jobs = 4` and a load average of 17).
+  It is paid **once per box**, because it is one derivation for the fleet — so the cost
+  lands on every box's first switch after the lock change, and there is no box to push it
+  to (rule 22: nothing delegates, and a `--target-host` push needs daemon trust nobody
+  grants any more). The cheap ordering is therefore: **land the lock change, then let the
+  next routine change ride along with it** rather than booking a switch for the lock alone.
+  Re-verify with `nix build --no-link --print-out-paths
+  .#nixosConfigurations.services1.config.infra.llmHub.package 2>&1 | grep -c "^building "`
+  on a box that has not seen the lock — `0` means your store already paid it.
 
 `sharedCrates = ["<name>"]` names the `crates/common-rs/<name>` crates the member
 reads: they are already in the tree as stubs (enough for cargo to *resolve* them)
@@ -64,6 +80,37 @@ out of `workspaceSrc` and nothing else, and `lib.cleanSourceFilter` does not rea
 `.gitignore` — so an evaluation that reaches `crates/` as a *path literal* copies
 `crates/target/` (3.1 GB) into the store. See the path-literal rule in
 `docs/nix-dev-workflow.md` and the item in `docs/follow-ups.md`.
+
+### Adding a workspace member changes `Cargo.lock`, and that invalidates the shared dep build
+
+Measured 2026-11-28, landing `crates/llm-hub` and the shared reader `crates/common-rs/llm`. A
+new member adds a `[[package]]` block to `crates/Cargo.lock` and nothing else — the whole diff
+was **18 added lines, zero dependency versions touched** — and because `CRANE.lockFile` is keyed
+on the lock's **contents**, that is enough to move the shared derivation's path. Building the
+two affected packages on services1 then ran **410 derivations in ≈12 min** at `max-jobs = 4`
+(load average 17): two small crates, and the rest `crates-workspace-deps` recompiling the whole
+release-mode dependency tree, `ravif`/`rav1e` included.
+
+And it is not only the native crates: `nixos-rebuild build --flake .#services1` after the
+same change ran **414 derivations in ≈18 min** on the same box, including the five
+`*-web-deps` derivations — an SPA's dependency tree is the workspace-wide one too
+(`common/crane.nix`, "`spaApp`… the dependency derivation is the workspace-wide one"), so a
+lock change cascades into the wasm bundles as well.
+
+Two consequences worth ordering deploys around:
+
+* It is **once per box**. The derivation is shared, so a box that has built the new lock is
+  cheap forever after — but nothing here shares a store (rule 22: no delegated builds, no
+  `--target-host` push, and the only substituter is `cache.nixos.org`), so "once" happens on
+  five machines. Land a lock change with something that needs switching anyway rather than
+  booking a switch for the lock alone.
+* It is **not** the same cost as a `.rs` edit, and the difference is the whole point of the
+  stub sources above. If a one-file change starts recompiling dependencies, something has
+  made the lock or a manifest an input of a build that should not have read it.
+
+Re-verify with: `nix build --no-link --print-out-paths
+.#nixosConfigurations.services1.config.infra.llmHub.package 2>&1 | grep -c "^building "` — a
+store that has already seen this lock answers `0`.
 
 ### Never splice a subpath of a source root: `${workspaceRoot}/x` drags the whole tree in
 

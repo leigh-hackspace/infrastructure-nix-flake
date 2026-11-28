@@ -1,0 +1,607 @@
+//! Asking an inference endpoint what it is running, and reading the answer.
+//!
+//! Two requests per endpoint, both plain GETs:
+//!
+//! * `<base>/models` — the OpenAI model list. Every engine here answers it, in two
+//!   dialects that are both real on this network (measured 2026-11-14, and both are test
+//!   fixtures under `tests/fixtures/`):
+//!   - **Strata** (services2, aibox) answers with `data[]` carrying `meta.n_ctx`,
+//!     `status.value` and `architecture.input_modalities` — the context window, which is
+//!     the number this crate exists to stop hardcoding;
+//!   - **llama.cpp** (services3, until 2026-11-21) answered with `data[]` carrying
+//!     `architecture` **and** a `models[]` Ollama-compatibility list carrying
+//!     `capabilities`. Same data, different key, so a reader that only looks at one of
+//!     them sees nothing.
+//! * `<origin>/props` — not part of the OpenAI API, but both engines serve it and it is
+//!   the only place the *loaded* model's context window, modality table and chat template
+//!   live. It is the fallback for everything `/models` does not carry, and
+//!   `modalities.vision` is a better answer than a name that happens to contain "vision".
+//!
+//! ## Why a crate and not a module of the first caller
+//!
+//! This file was `pi-agent-sync`'s until the hub needed the same reading
+//! (`crates/llm-hub`), and a second copy of a dialect parser is how the fleet ended up
+//! with four hand-written model lists that had all drifted (`docs/pi-agent-models.md`).
+//! The parser is the shared part; **what to do with an unusable answer is the callers'** —
+//! pi keeps the previous list, the hub keeps it *and labels its age* — so nothing in here
+//! has a policy about staleness, only about provenance.
+//!
+//! ## Every fact carries the field it came out of
+//!
+//! Each field has three possible sources — the engine said so, the config declared it, or
+//! a previous run said it — and when a box does something surprising at 3 a.m. the
+//! question is which of those a value was. `*_source` is the answer, and it is why
+//! `llm-hub` can print a source line under every number instead of a footnote about trust.
+//!
+//! Nothing here is a secret and nothing is logged beyond URLs, status codes and model ids:
+//! the request path is a GET with no body, so a transcript of this crate's output cannot
+//! leak a key (`common/llm-endpoints.nix`'s header owns who does authenticate, and why it
+//! is the front door rather than this program or its callers).
+
+use common_json::parse;
+use std::process::Command;
+use std::time::Instant;
+
+/// One model an endpoint reported, with **where each field came from** attached.
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub id: String,
+    pub context_window: Option<u64>,
+    pub ctx_source: String,
+    pub input: Vec<String>,
+    pub input_source: String,
+    /// `None` = unknown; the caller decides between the declared default and the
+    /// previous run's answer.
+    pub reasoning: Option<bool>,
+    pub reasoning_source: String,
+    /// `status.value == "loaded"`. `None` = the dialect does not say (the Ollama list
+    /// has no status), which is *not* the same as "not loaded".
+    pub loaded: Option<bool>,
+}
+
+/// What `/props` said about the loaded model. A missing key is `None`, not a default: an
+/// engine with no `modalities` object is not an engine with no vision.
+#[derive(Debug, Clone)]
+pub struct Props {
+    pub n_ctx: Option<u64>,
+    pub vision: Option<bool>,
+    pub template_thinks: Option<bool>,
+}
+
+/// One endpoint's answer: both URLs, both HTTP codes, the models, and whether the probe
+/// may be used at all. The URLs and codes ride in the answer rather than being looked up
+/// from the caller's config, so a status line, a page and a journal entry can name the
+/// endpoint *and* its address without a second table — which is the lesson of
+/// `docs/follow-ups.md`'s "a journal naming a box that no longer answers it".
+#[derive(Debug)]
+pub struct Report {
+    /// The caller's label for this endpoint: pi's provider id, or the hub's card id.
+    pub endpoint_id: String,
+    pub models_url: String,
+    pub props_url: String,
+    pub models_http: String,
+    pub props_http: String,
+    pub models: Vec<Model>,
+    /// Whether `/props` saw a thinking block, kept apart from any model's `reasoning`
+    /// because a server that reports no model still answers `/props`, and that is the
+    /// difference between "this engine never thinks" (a fact about the model) and "this
+    /// engine is down".
+    pub template_thinks: Option<bool>,
+    pub error: Option<String>,
+    pub elapsed_ms: u128,
+}
+
+impl Report {
+    /// A usable answer is "at least one model". A 200 with an empty list is a real HTTP
+    /// success and a useless result, and treating it as success is how an engine that has
+    /// not finished loading deletes every model from every box — and, on the hub, empties
+    /// the page a person is looking at.
+    pub fn usable(&self) -> bool {
+        !self.models.is_empty()
+    }
+}
+
+/// The model-list URL for an endpoint whose `base` is a *prefix* (`…/v1`), which is how
+/// both dialects serve it and what the hub tells people to dial.
+pub fn model_list_url(base: &str) -> String {
+    format!("{}/models", base.trim_end_matches('/'))
+}
+
+/// The `/props` URL: the origin, not the model-list prefix. Both engines answer at the
+/// origin and 404 at `…/v1/props` (measured 2026-11-28), and `common/pi-endpoints.nix`
+/// names a probe root for exactly the case where the two differ — so the derivation is
+/// here once, and a caller that declares a root passes it in.
+pub fn props_url(root: &str) -> String {
+    format!("{}/props", root.trim_end_matches('/'))
+}
+
+/// What one GET returned: the body, the status code as the server sent it, and why the
+/// request failed when it did.
+#[derive(Debug)]
+pub struct Fetched {
+    pub body: String,
+    /// `"200"`, `"502"`, `"000"` when curl could not start.
+    pub code: String,
+    /// `None` only when the request succeeded *and* the status was 2xx: a caller that
+    /// asked "was it ok" and then separately asked what went wrong is how a failed probe
+    /// becomes an empty answer.
+    pub error: Option<String>,
+}
+
+/// GET one URL with the shared flag set. The status code rides on the end of stdout
+/// (`-w '\n%{http_code}'`) rather than being asked for separately, because `--fail` would
+/// throw away the body of a 502 from the front door — and that body is the one thing that
+/// says *which* upstream died.
+pub fn fetch(curl: &str, url: &str, timeout_s: u64) -> Fetched {
+    let out = Command::new(curl)
+        .args([
+            "-sS",
+            "-m",
+            &timeout_s.to_string(),
+            "-w",
+            "\n%{http_code}",
+            url,
+        ])
+        .output();
+    match out {
+        Err(e) => Fetched {
+            body: String::new(),
+            code: "000".into(),
+            error: Some(format!("{curl} could not start: {e}")),
+        },
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+            let (body, code) = match stdout.rsplit_once('\n') {
+                Some((b, c)) => (b.to_string(), c.trim().to_string()),
+                None => (String::new(), stdout.trim().to_string()),
+            };
+            let status = o.status.code().unwrap_or(-1);
+            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            // curl exits 22 on `--fail` only, which is not passed; a 4xx/5xx still exits 0
+            // and carries its body. So "ok" is the code, not the exit status, and the
+            // exit status only decides whether stderr is worth showing.
+            let numeric: u16 = code.parse().unwrap_or(0);
+            let code_text = code.clone();
+            let ok = status == 0 && (200..300).contains(&numeric);
+            Fetched {
+                body,
+                code: code_text,
+                error: if ok {
+                    None
+                } else if !stderr.is_empty() {
+                    Some(stderr)
+                } else if status != 0 {
+                    Some(format!("curl exited {status}"))
+                } else {
+                    Some(format!("HTTP {code}"))
+                },
+            }
+        }
+    }
+}
+
+/// Probe one endpoint: the list, then `/props`, then the fill.
+///
+/// Never fails, because both callers run this from a timer or from a page and a box with
+/// one dead engine still has the others to ask.
+pub fn probe(
+    endpoint_id: &str,
+    models_url: &str,
+    props_url: &str,
+    curl: &str,
+    timeout_s: u64,
+) -> Report {
+    let started = Instant::now();
+    let models = fetch(curl, models_url, timeout_s);
+    let props = fetch(curl, props_url, timeout_s);
+
+    let mut found = match &models.error {
+        Some(_) => Vec::new(),
+        None => models_from(&models.body),
+    };
+    // A failed `/props` is "it said nothing", which reads as an all-`None` `Props`:
+    // applying that changes nothing, so there is no branch here that can forget the
+    // fallback half.
+    let pinfo = match &props.error {
+        Some(_) => Props { n_ctx: None, vision: None, template_thinks: None },
+        None => props_from(&props.body),
+    };
+    // Read before the fill: `apply_props` takes the `Props` by value, and the
+    // endpoint-level `template_thinks` below is the same fact one of its fields carries.
+    // Keeping it out first is what lets a server that reports no model still answer "does
+    // this engine think" — the difference between "never" and "down" (see `Report`).
+    let template_thinks = pinfo.template_thinks;
+    apply_props(&mut found, pinfo);
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let error = match (&models.error, found.is_empty()) {
+        (Some(e), _) => Some(format!("GET {models_url}: {e}")),
+        // The shape that must not be mistaken for "this endpoint has no models": a 200
+        // with an empty list, usually an engine that has not finished loading. The
+        // `/props` status is quoted because it is the one hint at whether the process is
+        // up at all.
+        (None, true) => Some(format!(
+            "GET {models_url} returned HTTP {} with no models (/props answered {}; a loading engine, not an empty one)",
+            models.code, props.code
+        )),
+        (None, false) => None,
+    };
+
+    Report {
+        endpoint_id: endpoint_id.into(),
+        models_url: models_url.into(),
+        props_url: props_url.into(),
+        models_http: models.code,
+        props_http: props.code,
+        models: found,
+        template_thinks,
+        error,
+        elapsed_ms: started.elapsed().as_millis(),
+    }
+}
+
+/// Fill what `/models` did not say, from `/props` — **one direction only**.
+///
+/// A `/props` context window is the *loaded* model's, so it may complete a model the list
+/// gave no number for (an older llama.cpp whose `/models` carries no `meta` at all) but it
+/// must never overwrite one the list carried: that is the difference between "this engine
+/// reports 262144" and "this engine happens to have something loaded at 8192". The
+/// modality and reasoning fills are guarded the same way, by the source field they left
+/// as `"none"`.
+pub fn apply_props(models: &mut [Model], props: Props) {
+    if let Some(n_ctx) = props.n_ctx {
+        for m in models.iter_mut() {
+            if m.context_window.is_none() {
+                m.context_window = Some(n_ctx);
+                m.ctx_source = "/props default_generation_settings.n_ctx".into();
+            }
+        }
+    }
+    if let Some(vision) = props.vision {
+        for m in models.iter_mut() {
+            if m.input_source == "none" {
+                m.input = if vision {
+                    vec!["text".into(), "image".into()]
+                } else {
+                    vec!["text".into()]
+                };
+                m.input_source = "/props modalities.vision".into();
+            }
+        }
+    }
+    if let Some(thinks) = props.template_thinks {
+        for m in models.iter_mut() {
+            if m.reasoning.is_none() {
+                m.reasoning = Some(thinks);
+                m.reasoning_source = "/props chat_template <think>".into();
+            }
+        }
+    }
+}
+
+/// What `/props` means. `chat_template` is the largest string on this network that nobody
+/// reads — the full Jinja of the loaded model, tens of KB — and it is the only reliable
+/// statement of whether the model is expected to emit a thinking block, so it is read
+/// here as a substring and never echoed.
+///
+/// `reasoning_format` is deliberately ignored: on these engines it is a
+/// request-parsing knob ("how do I read the client's text"), not a capability.
+pub fn props_from(body: &str) -> Props {
+    let doc = match parse(body) {
+        Ok(d) => d,
+        Err(_) => return Props { n_ctx: None, vision: None, template_thinks: None },
+    };
+    Props {
+        n_ctx: doc
+            .at(&["default_generation_settings", "n_ctx"])
+            .and_then(|j| j.as_u64()),
+        vision: doc
+            .get("modalities")
+            .and_then(|m| m.get("vision"))
+            .and_then(|j| j.as_bool()),
+        template_thinks: doc
+            .get("chat_template")
+            .and_then(|j| j.as_str())
+            .map(|t| t.contains("<think>")),
+    }
+}
+
+/// Both dialects, one pass: `data[]` if it is there (OpenAI), then `models[]` (the Ollama
+/// compatibility list llama.cpp also serves). The second is only consulted when the first
+/// found nothing, because a body with both lists is one model reported twice.
+pub fn models_from(body: &str) -> Vec<Model> {
+    let doc = match parse(body) {
+        Ok(d) => d,
+        // The front door's 502 page, a proxy's plain-text error, an empty body: all of
+        // them land here, and all of them mean "this endpoint said nothing", not "panic".
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+
+    if let Some(items) = doc.get("data").and_then(|j| j.as_array()) {
+        for item in items {
+            let Some(id) = item.get("id").and_then(|j| j.as_str()) else {
+                continue;
+            };
+            let ctx = item.at(&["meta", "n_ctx"]).and_then(|j| j.as_u64());
+            let modalities = item
+                .at(&["architecture", "input_modalities"])
+                .and_then(|j| j.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|j| j.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                });
+            let (input, input_source) = match modalities {
+                // `input` is text|image only: `video` is real on services3's old Ternary
+                // and neither caller has a field to declare it, so it is dropped rather
+                // than translated into an image claim that is not the same thing.
+                Some(m) => {
+                    let mut v = vec!["text".to_string()];
+                    if m.iter().any(|x| x == "image") {
+                        v.push("image".into());
+                    }
+                    (v, "v1/models architecture.input_modalities".to_string())
+                }
+                None => (Vec::new(), "none".to_string()),
+            };
+            out.push(Model {
+                id: id.to_string(),
+                context_window: ctx,
+                ctx_source: if ctx.is_some() {
+                    "v1/models meta.n_ctx".into()
+                } else {
+                    "none".into()
+                },
+                input,
+                input_source,
+                reasoning: None,
+                reasoning_source: "none".into(),
+                loaded: item
+                    .at(&["status", "value"])
+                    .and_then(|j| j.as_str())
+                    .map(|s| s == "loaded"),
+            });
+        }
+    }
+
+    if out.is_empty() {
+        if let Some(items) = doc.get("models").and_then(|j| j.as_array()) {
+            for item in items {
+                let Some(id) = item.get("name").and_then(|j| j.as_str()) else {
+                    continue;
+                };
+                let caps = item
+                    .get("capabilities")
+                    .and_then(|j| j.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|j| j.as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let mut input = vec!["text".to_string()];
+                if caps.iter().any(|c| c == "multimodal" || c == "vision") {
+                    input.push("image".into());
+                }
+                out.push(Model {
+                    id: id.to_string(),
+                    context_window: None,
+                    ctx_source: "none".into(),
+                    input_source: if caps.is_empty() {
+                        "none".into()
+                    } else {
+                        "v1/models capabilities".into()
+                    },
+                    input,
+                    reasoning: None,
+                    reasoning_source: "none".into(),
+                    // The Ollama list has no status. `None`, not `Some(false)`: this
+                    // dialect does not say, which is a different claim about the engine.
+                    loaded: None,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The captured bodies are verbatim from the live engines (`strata2.int.leighhack.org`
+    /// and `llama.int.leighhack.org`, both through the front door) with one exception
+    /// stated in the fixture itself: `/props`' `chat_template` is ~40 KB of Jinja and only
+    /// its tail — the part that emits the thinking block — is kept. They are the reason the
+    /// two dialects above are a test and not a guess, and the reason a future engine update
+    /// that renames `meta.n_ctx` is caught here rather than in four people's
+    /// `models.json` and on one page. See `tests/fixtures/README.md`.
+    fn fixture(name: &str) -> String {
+        let path = format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!("{path}: fixture missing ({e}) — it is a tracked file, see tests/fixtures/")
+        })
+    }
+
+    fn report(models: Vec<Model>) -> Report {
+        Report {
+            endpoint_id: "x".into(),
+            models_url: String::new(),
+            props_url: String::new(),
+            models_http: "200".into(),
+            props_http: "200".into(),
+            models,
+            template_thinks: None,
+            error: None,
+            elapsed_ms: 0,
+        }
+    }
+
+    #[test]
+    fn reads_stratas_meta_context_and_modalities() {
+        // The real body, from strata2.int.leighhack.org/v1/models on 2026-11-14.
+        let body = r#"{"object":"list","data":[{"id":"qwen3.8-flash-next-iq2xs","object":"model",
+            "status":{"value":"loaded"},"meta":{"n_ctx":262144},
+            "architecture":{"input_modalities":["text"],"output_modalities":["text"]}}]}"#;
+        let m = models_from(body);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].id, "qwen3.8-flash-next-iq2xs");
+        assert_eq!(m[0].context_window, Some(262144));
+        assert_eq!(m[0].ctx_source, "v1/models meta.n_ctx");
+        assert_eq!(m[0].input, vec!["text".to_string()]);
+        assert_eq!(m[0].loaded, Some(true));
+    }
+
+    #[test]
+    fn reads_llamas_data_list_and_drops_video_as_unrepresentable() {
+        let body = r#"{"object":"list","data":[{"id":"Ternary-Bonsai-2-9B-Q2_0",
+            "architecture":{"input_modalities":["text","image","video"],"output_modalities":["text"]}}]}"#;
+        let m = models_from(body);
+        assert_eq!(m[0].input, vec!["text".to_string(), "image".to_string()]);
+        assert_eq!(m[0].context_window, None, "llama.cpp puts n_ctx in /props, not here");
+        assert_eq!(m[0].loaded, None, "no status in this dialect means unknown, not unloaded");
+    }
+
+    #[test]
+    fn falls_back_to_the_ollama_list_and_its_capabilities() {
+        let body = r#"{"models":[{"name":"Ternary-Bonsai-2-9B-Q2_0","capabilities":["completion","multimodal"]}],
+            "object":"list","data":[]}"#;
+        let m = models_from(body);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].input, vec!["text".to_string(), "image".to_string()]);
+        assert_eq!(m[0].input_source, "v1/models capabilities");
+    }
+
+    #[test]
+    fn a_body_with_both_lists_is_read_once() {
+        // llama.cpp serves `data[]` and `models[]` for the same model, and the fallback is
+        // gated on the first being empty. Counting both would show one engine twice.
+        let body = r#"{"data":[{"id":"m","meta":{"n_ctx":8192}}],"models":[{"name":"m","capabilities":["completion"]}]}"#;
+        assert_eq!(models_from(body).len(), 1);
+    }
+
+    #[test]
+    fn props_gives_context_vision_and_the_thinking_block() {
+        let body = r#"{"model_alias":"a","modalities":{"vision":true,"audio":false},
+            "default_generation_settings":{"n_ctx":131072,"params":{"reasoning_format":"none"}},
+            "chat_template":"{{ '<|im_start|>assistant\n<think>\n' }}" }"#;
+        let p = props_from(body);
+        assert_eq!(p.n_ctx, Some(131072));
+        assert_eq!(p.vision, Some(true));
+        assert_eq!(
+            p.template_thinks,
+            Some(true),
+            "reasoning_format is a request-parsing knob, not a capability",
+        );
+    }
+
+    #[test]
+    fn a_template_without_a_think_block_is_not_reasoning() {
+        let p = props_from(r#"{"chat_template":"{{- '<|im_start|>' + message.role -}}" }"#);
+        assert_eq!(p.template_thinks, Some(false));
+        assert_eq!(p.n_ctx, None);
+        assert_eq!(p.vision, None);
+    }
+
+    #[test]
+    fn props_completes_a_model_the_list_left_blank_and_never_overwrites_one_it_filled() {
+        // The one-direction rule, on the two shapes that matter: llama.cpp's `data[]`
+        // entry with no `meta` (the `/props` number is the only one there is) and Strata's
+        // with `meta.n_ctx` (the `/props` number is about whatever happens to be loaded).
+        let mut list = models_from(
+            r#"{"data":[{"id":"a","meta":{"n_ctx":262144}},{"id":"b"}]}"#,
+        );
+        apply_props(
+            &mut list,
+            Props { n_ctx: Some(8192), vision: Some(false), template_thinks: Some(false) },
+        );
+        let a = list.iter().find(|m| m.id == "a").expect("a");
+        let b = list.iter().find(|m| m.id == "b").expect("b");
+        assert_eq!(a.context_window, Some(262144), "the list wins");
+        assert_eq!(a.ctx_source, "v1/models meta.n_ctx");
+        assert_eq!(b.context_window, Some(8192), "and props fills the gap");
+        assert_eq!(b.ctx_source, "/props default_generation_settings.n_ctx");
+        assert_eq!(b.input, vec!["text".to_string()]);
+        assert_eq!(b.input_source, "/props modalities.vision");
+        assert_eq!(b.reasoning, Some(false));
+        assert_eq!(b.reasoning_source, "/props chat_template <think>");
+    }
+
+    #[test]
+    fn an_empty_list_is_not_a_usable_answer() {
+        assert!(!report(Vec::new()).usable(), "a 200 with no models must not erase the previous answer");
+        assert!(report(models_from(r#"{"data":[{"id":"m"}]}"#)).usable());
+    }
+
+    #[test]
+    fn the_captured_live_bodies_produce_the_measured_answers() {
+        let strata = models_from(&fixture("strata2-v1-models.json"));
+        assert_eq!(strata.len(), 1);
+        assert_eq!(strata[0].id, "qwen3.8-flash-next-iq2xs");
+        assert_eq!(strata[0].context_window, Some(262144), "the number the checked-in config said was 131072");
+        assert_eq!(strata[0].input, vec!["text".to_string()]);
+        let sp = props_from(&fixture("strata2-props.json"));
+        assert_eq!(sp.n_ctx, Some(262144));
+        assert_eq!(sp.vision, Some(false));
+        assert_eq!(sp.template_thinks, Some(true));
+
+        let llama = models_from(&fixture("llama-services3-v1-models.json"));
+        assert_eq!(llama.len(), 1, "the data list is used, and the Ollama `models` list is not double-counted");
+        assert_eq!(llama[0].id, "Ternary-Bonsai-2-9B-Q2_0");
+        assert_eq!(llama[0].input, vec!["text".to_string(), "image".to_string()]);
+        // Measured: llama.cpp on services3 *does* carry meta.n_ctx; the /props path above
+        // is the fallback for one that does not, not the other engine's quirk.
+        assert_eq!(llama[0].context_window, Some(262144));
+        let lp = props_from(&fixture("llama-services3-props.json"));
+        assert_eq!(lp.n_ctx, Some(262144));
+        assert_eq!(lp.vision, Some(true));
+        assert_eq!(lp.template_thinks, Some(true));
+    }
+
+    #[test]
+    fn a_front_door_502_is_an_empty_answer_with_its_body_unread() {
+        // services2's engine was stopped when this was captured; the door's HTML page is
+        // what arrives, and the OpenAI parse must find nothing rather than panic.
+        let body = fixture("front-door-502-body.txt");
+        assert!(models_from(&body).is_empty());
+        let p = props_from(&body);
+        assert_eq!(p.n_ctx, None);
+        assert_eq!(p.template_thinks, None);
+    }
+
+    #[test]
+    fn unparseable_json_is_an_empty_answer_not_a_panic() {
+        assert!(models_from("<html>502 Bad Gateway</html>").is_empty());
+        let p = props_from("not json");
+        assert_eq!(p.n_ctx, None);
+        assert_eq!(p.template_thinks, None);
+    }
+
+    #[test]
+    fn urls_are_derived_the_way_the_engines_serve_them() {
+        // `/v1/models` answers, `/v1/props` 404s: the props path is a sibling of the
+        // model-list prefix, not under it (measured 2026-11-28 on all three engines).
+        assert_eq!(
+            model_list_url("https://strata.int.leighhack.org/v1"),
+            "https://strata.int.leighhack.org/v1/models",
+        );
+        assert_eq!(model_list_url("https://strata.int.leighhack.org/v1/"), "https://strata.int.leighhack.org/v1/models");
+        assert_eq!(props_url("https://strata.int.leighhack.org"), "https://strata.int.leighhack.org/props");
+    }
+
+    #[test]
+    fn a_dead_endpoint_is_a_report_about_the_failure_not_an_absence() {
+        // Nothing listens on port 1. The caller must get a `Report` naming the URL and
+        // saying what happened — never a panic, and never `None`, because a caller that
+        // branches on "did it answer" and forgets to say what went wrong is how a dead
+        // engine becomes an empty page (`Report::error` exists for that).
+        let r = probe("nowhere", "http://127.0.0.1:1/v1/models", "http://127.0.0.1:1/props", "curl", 2);
+        assert!(!r.usable());
+        assert!(r.error.is_some(), "{:?}", r.error);
+        assert_eq!(r.models_url, "http://127.0.0.1:1/v1/models");
+        assert_eq!(r.props_url, "http://127.0.0.1:1/props");
+        assert!(!r.models_http.is_empty(), "the code field always carries something: {:?}", r.models_http);
+    }
+}

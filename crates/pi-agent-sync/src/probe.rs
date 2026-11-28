@@ -1,456 +1,114 @@
-//! Asking an endpoint what it is running, and reading the answer.
+//! Asking an endpoint what it is running — through the shared reader.
 //!
-//! Two requests per endpoint, both plain GETs:
+//! The reading itself is `common-rs/llm`: the two dialects (`data[]` and the Ollama
+//! `models[]` list), `/props`, the provenance field every number rides with, and the rule
+//! that a 200 with an empty model list is a real HTTP success and a useless answer. It
+//! lives there because `crates/llm-hub` asks the same question of the same engines, and
+//! two copies of a dialect parser is how the fleet ended up with four hand-written model
+//! lists that had all drifted (AGENTS.md rule 2, `docs/pi-agent-models.md`).
 //!
-//! * `<baseUrl>/models` — the OpenAI model list. Every engine here answers it, in two
-//!   dialects that are both real on this network (measured 2026-11-14, and both are
-//!   test fixtures under `tests/fixtures/`):
-//!   - **Strata** (aibox, services2) answers with `data[]` carrying `meta.n_ctx`,
-//!     `status.value` and `architecture.input_modalities` — the context window, which
-//!     is the number this program exists to stop hardcoding;
-//!   - **llama.cpp** (services3) answers with `data[]` carrying `architecture` and an
-//!     **`models[]` Ollama-compatibility list** carrying `capabilities`. Same data,
-//!     different key, so a reader that only looks at one of them sees nothing.
-//! * `<origin>/props` — not part of the OpenAI API, but both engines serve it and it
-//!   is the only place the *loaded* model's context window, modality table and chat
-//!   template live. It is the fallback for everything `/models` does not carry, and
-//!   `modalities.vision` is a better answer than a name that happens to contain
-//!   "vision".
+//! What is left here is pi's two contributions, and they are both small on purpose:
 //!
-//! Nothing here is a secret and nothing is logged beyond URLs, status codes and model
-//! ids: the request path is a GET with no body, so a transcript of this program's
-//! output cannot leak a key (see the header of `common/pi-endpoints.nix` for who does
-//! authenticate, and why it is not this program).
+//! * **the URL pair for one declared endpoint** — `baseUrl` is the model-list prefix and
+//!   `probeRoot` is where `/props` lives, which `common/pi-endpoints.nix` states
+//!   separately because a proxy in front of one route and not the other is a real case.
+//! * **the shape of the answer `main.rs` consumes**: a `Report` that always exists, even
+//!   for a socket that refused — because the caller's job is to decide what a failure
+//!   means, and it cannot decide that about an absence.
+//!
+//! The policy that makes pi *pi* — keep the previous model list when an ask is unusable,
+//! never let an empty answer erase a good one, merge rather than overwrite pi's file — is
+//! in `src/main.rs` (which reads the last run's status file and says how many endpoints
+//! were unusable) and `src/render.rs` (which merges into what is already on disk), not
+//! here and not in the shared crate: it is about pi's file, and the hub has a different
+//! answer to the same fault — it keeps the list too, and labels its age.
+//!
+//! Nothing here is a secret and nothing is logged beyond URLs, status codes and model ids:
+//! the request path is a GET with no body, so a transcript of this program's output cannot
+//! leak a key (`common/llm-endpoints.nix`'s header owns who does authenticate, and why it
+//! is the front door rather than this program).
+
+pub use common_llm::Model;
+pub use common_llm::Report;
 
 use crate::config::Endpoint;
-use common_json::parse;
-use std::process::Command;
-use std::time::Instant;
+use common_llm::model_list_url;
+use common_llm::probe as probe_shared;
+use common_llm::props_url;
 
-/// One model an endpoint reported, with **where each field came from** attached.
-///
-/// The provenance is not decoration. Every field has three possible sources — the
-/// engine said so, the config declared it, or the previous run said it — and when pi
-/// does something surprising at 3 a.m. the question is which of those a value was.
-/// It is also the only way to tell "this engine has no context to report" from "this
-/// engine is down and the number on screen is a week old".
-#[derive(Debug, Clone)]
-pub struct Model {
-    pub id: String,
-    pub context_window: Option<u64>,
-    pub ctx_source: String,
-    pub input: Vec<String>,
-    pub input_source: String,
-    /// `None` = unknown; the caller decides between the declared default and the
-    /// previous run's answer.
-    pub reasoning: Option<bool>,
-    pub reasoning_source: String,
-    pub loaded: Option<bool>,
-}
-
-/// What one endpoint said, and how it failed when it did not.
-#[derive(Debug, Clone)]
-pub struct Report {
-    pub endpoint_id: String,
-    pub models_url: String,
-    pub props_url: String,
-    pub models_http: String,
-    pub props_http: String,
-    pub models: Vec<Model>,
-    /// `/props` said the model emits a thinking block (its chat template contains
-    /// `<think>`). `None` means `/props` was unavailable or had no template.
-    pub template_thinks: Option<bool>,
-    pub error: Option<String>,
-    pub elapsed_ms: u128,
-}
-
-impl Report {
-    /// A usable answer is "at least one model". A 200 with an empty list is a real
-    /// HTTP success and a useless result, and treating it as success is how an
-    /// engine that has not finished loading deletes every model from every box.
-    pub fn usable(&self) -> bool {
-        !self.models.is_empty()
-    }
-}
-
-struct Fetched {
-    body: String,
-    code: String,
-    /// `None` only when the request succeeded: the caller never asks "was it ok" and
-    /// then separately asks what went wrong, because forgetting the second half is how
-    /// a failed probe becomes an empty answer.
-    error: Option<String>,
-}
-
-fn fetch(curl: &str, url: &str, timeout_s: u64) -> Fetched {
-    let out = Command::new(curl)
-        .args([
-            "-sS",
-            "-m",
-            &timeout_s.to_string(),
-            // The status code goes on the end of stdout rather than being asked for
-            // separately: `--fail` would throw the body away, and the body of a 502
-            // from the front door is the one thing that says *which* upstream died.
-            "-w",
-            "\n%{http_code}",
-            url,
-        ])
-        .output();
-    match out {
-        Err(e) => Fetched {
-            body: String::new(),
-            code: "000".into(),
-            error: Some(format!("{curl} could not start: {e}")),
-        },
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
-            let (body, code) = match stdout.rsplit_once('\n') {
-                Some((b, c)) => (b.to_string(), c.trim().to_string()),
-                None => (String::new(), stdout.trim().to_string()),
-            };
-            let status = o.status.code().unwrap_or(-1);
-            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            // curl exits 22 on `--fail` only, which is not passed; a 4xx/5xx still
-            // exits 0 and carries its body. So "ok" is the code, not the exit status,
-            // and the exit status only decides whether stderr is worth showing.
-            let numeric: u16 = code.parse().unwrap_or(0);
-            let code_text = code.clone();
-            let ok = status == 0 && (200..300).contains(&numeric);
-            Fetched {
-                body,
-                code: code_text,
-                error: if ok {
-                    None
-                } else if !stderr.is_empty() {
-                    Some(stderr)
-                } else if status != 0 {
-                    Some(format!("curl exited {status}"))
-                } else {
-                    Some(format!("HTTP {code}"))
-                },
-            }
-        }
-    }
-}
-
-/// Probe one endpoint. Never fails: the caller decides what a failure means, and a
-/// box with one dead engine still has to have the others written.
+/// Probe one endpoint. Never fails, and never returns "no answer": a box with one dead
+/// engine still has the others to write, and a caller that has to handle `None` is a
+/// caller that will eventually handle it by writing nothing.
 pub fn probe(ep: &Endpoint, curl: &str, timeout_s: u64) -> Report {
-    let started = Instant::now();
-    let base = ep.base_url.trim_end_matches('/');
-    let models_url = format!("{base}/models");
-    let props_url = format!("{}/props", ep.probe_root.trim_end_matches('/'));
-
-    let models = fetch(curl, &models_url, timeout_s);
-    let props = fetch(curl, &props_url, timeout_s);
-
-    let mut found = match &models.error {
-        Some(_) => Vec::new(),
-        None => models_from(&models.body),
-    };
-    let props_info = match &props.error {
-        Some(_) => None,
-        None => Some(props_from(&props.body)),
-    };
-
-    // `/props` is about the *loaded* model, so its context window is only a fallback
-    // for a model `/models` did not give one — never an override. (It is also the
-    // whole answer for a server whose /models has no meta at all, which is what an
-    // older llama.cpp is.)
-    if let Some(info) = &props_info {
-        if let Some(n_ctx) = info.n_ctx {
-            for m in found.iter_mut() {
-                if m.context_window.is_none() {
-                    m.context_window = Some(n_ctx);
-                    m.ctx_source = "/props default_generation_settings.n_ctx".into();
-                }
-            }
-        }
-        if let Some(vision) = info.vision {
-            for m in found.iter_mut() {
-                if m.input_source == "none" {
-                    m.input = if vision {
-                        vec!["text".into(), "image".into()]
-                    } else {
-                        vec!["text".into()]
-                    };
-                    m.input_source = "/props modalities.vision".into();
-                }
-            }
-        }
-    }
-
-    found.sort_by(|a, b| a.id.cmp(&b.id));
-    found.iter_mut().for_each(|m| {
-        if m.reasoning.is_none() {
-            if let Some(thinks) = props_info.as_ref().and_then(|i| i.template_thinks) {
-                m.reasoning = Some(thinks);
-                m.reasoning_source = "/props chat_template <think>".into();
-            }
-        }
-    });
-
-    let error = match (&models.error, found.is_empty()) {
-        (Some(e), _) => Some(format!("GET {models_url}: {e}")),
-        // The shape that must not be mistaken for "this endpoint has no models": a
-        // 200 with an empty list, usually an engine that has not finished loading. The
-        // `/props` status is quoted because it is the one hint at whether the process
-        // is up at all.
-        (None, true) => Some(format!(
-            "GET {models_url} returned HTTP {} with no models (/props answered {}; a loading engine, not an empty one — keeping the previous list)",
-            models.code, props.code
-        )),
-        (None, false) => None,
-    };
-
-    Report {
-        endpoint_id: ep.id.clone(),
-        models_url,
-        props_url,
-        models_http: models.code,
-        props_http: props.code,
-        models: found,
-        template_thinks: props_info.and_then(|i| i.template_thinks),
-        error,
-        elapsed_ms: started.elapsed().as_millis(),
-    }
-}
-
-struct Props {
-    n_ctx: Option<u64>,
-    vision: Option<bool>,
-    template_thinks: Option<bool>,
-}
-
-fn props_from(body: &str) -> Props {
-    let doc = match parse(body) {
-        Ok(d) => d,
-        Err(_) => return Props { n_ctx: None, vision: None, template_thinks: None },
-    };
-    // `chat_template` is the largest string on this network that nobody reads: the
-    // full Jinja of the loaded model, tens of KB. It is the only reliable statement
-    // of whether the model is expected to emit a thinking block, so it is read here
-    // as a substring and never echoed.
-    Props {
-        n_ctx: doc.at(&["default_generation_settings", "n_ctx"]).and_then(|j| j.as_u64()),
-        vision: doc.get("modalities").and_then(|m| m.get("vision")).and_then(|j| j.as_bool()),
-        template_thinks: doc
-            .get("chat_template")
-            .and_then(|j| j.as_str())
-            .map(|t| t.contains("<think>")),
-    }
-}
-
-/// Both dialects, one pass: `data[]` if it is there (OpenAI), then `models[]` (the
-/// Ollama compatibility list llama.cpp also serves).
-fn models_from(body: &str) -> Vec<Model> {
-    let doc = match parse(body) {
-        Ok(d) => d,
-        Err(_) => return Vec::new(),
-    };
-    let mut out = Vec::new();
-
-    if let Some(items) = doc.get("data").and_then(|j| j.as_array()) {
-        for item in items {
-            let Some(id) = item.get("id").and_then(|j| j.as_str()) else { continue };
-            let ctx = item.at(&["meta", "n_ctx"]).and_then(|j| j.as_u64());
-            let modalities = item
-                .at(&["architecture", "input_modalities"])
-                .and_then(|j| j.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|j| j.as_str().map(str::to_string))
-                        .collect::<Vec<_>>()
-                });
-            let (input, input_source) = match modalities {
-                // pi's `input` is text|image only: `video` is real on services3's
-                // Ternary and pi has no field to declare it, so it is dropped rather
-                // than translated into an image claim that is not the same thing.
-                Some(m) => {
-                    let mut v = vec!["text".to_string()];
-                    if m.iter().any(|x| x == "image") {
-                        v.push("image".into());
-                    }
-                    (v, "v1/models architecture.input_modalities".to_string())
-                }
-                None => (Vec::new(), "none".to_string()),
-            };
-            out.push(Model {
-                id: id.to_string(),
-                context_window: ctx,
-                ctx_source: if ctx.is_some() { "v1/models meta.n_ctx".into() } else { "none".into() },
-                input,
-                input_source,
-                reasoning: None,
-                reasoning_source: "none".into(),
-                loaded: item
-                    .at(&["status", "value"])
-                    .and_then(|j| j.as_str())
-                    .map(|s| s == "loaded"),
-            });
-        }
-    }
-
-    if out.is_empty() {
-        if let Some(items) = doc.get("models").and_then(|j| j.as_array()) {
-            for item in items {
-                let Some(id) = item.get("name").and_then(|j| j.as_str()) else { continue };
-                let caps = item
-                    .get("capabilities")
-                    .and_then(|j| j.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|j| j.as_str().map(str::to_string))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let mut input = vec!["text".to_string()];
-                if caps.iter().any(|c| c == "multimodal" || c == "vision") {
-                    input.push("image".into());
-                }
-                out.push(Model {
-                    id: id.to_string(),
-                    context_window: None,
-                    ctx_source: "none".into(),
-                    input_source: if caps.is_empty() { "none".into() } else { "v1/models capabilities".into() },
-                    input,
-                    reasoning: None,
-                    reasoning_source: "none".into(),
-                    loaded: None,
-                });
-            }
-        }
-    }
-
-    out
+    probe_shared(
+        &ep.id,
+        &model_list_url(&ep.base_url),
+        &props_url(&ep.probe_root),
+        curl,
+        timeout_s,
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::Endpoint;
+    use crate::config::load;
 
-    #[test]
-    fn reads_stratas_meta_context_and_modalities() {
-        // The real body, from strata2.int.leighhack.org/v1/models on 2026-11-14.
-        let body = r#"{"object":"list","data":[{"id":"qwen3.8-flash-next-iq2xs","object":"model",
-            "status":{"value":"loaded"},"meta":{"n_ctx":262144},
-            "architecture":{"input_modalities":["text"],"output_modalities":["text"]}}]}"#;
-        let m = models_from(body);
-        assert_eq!(m.len(), 1);
-        assert_eq!(m[0].id, "qwen3.8-flash-next-iq2xs");
-        assert_eq!(m[0].context_window, Some(262144));
-        assert_eq!(m[0].input, vec!["text".to_string()]);
-        assert_eq!(m[0].loaded, Some(true));
+    /// One endpoint, through the reader of the real file format rather than a struct
+    /// literal: which URLs get asked is decided by what a declaration says *and* by
+    /// `config.rs`'s defaults, and a test that hand-built an `Endpoint` would not see a
+    /// default change under it.
+    fn ep(name: &str, row: &str) -> Endpoint {
+        let json = format!(r#"{{"endpoints":[{{{row}}}]}}"#);
+        let dir = std::env::temp_dir().join(format!("pi-agent-sync-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{name}.json"));
+        std::fs::write(&p, json).unwrap();
+        let mut cfg = load(&p).unwrap_or_else(|e| panic!("{name}: {}", e.join("; ")));
+        cfg.endpoints.remove(0)
     }
 
     #[test]
-    fn reads_llamas_data_list_and_drops_video_as_unrepresentable() {
-        let body = r#"{"object":"list","data":[{"id":"Ternary-Bonsai-2-9B-Q2_0",
-            "architecture":{"input_modalities":["text","image","video"],"output_modalities":["text"]}}]}"#;
-        let m = models_from(body);
-        assert_eq!(m[0].input, vec!["text".to_string(), "image".to_string()]);
-        assert_eq!(m[0].context_window, None, "llama.cpp puts n_ctx in /props, not here");
-        assert_eq!(m[0].loaded, None);
+    fn a_declared_probe_root_is_asked_instead_of_the_derived_one() {
+        // The reason `probeRoot` exists as a field at all: a proxy in front of the model
+        // list that does not front the props route is a real deployment
+        // (`common/pi-endpoints.nix` names it for exactly that reason), and a probe that
+        // derived the second URL from the first would report a source line for a request
+        // that never ran. Nothing listens on either port, so the two URLs the `Report`
+        // carries back are the whole observable — and they are carried back precisely so a
+        // status line can name them without a second table.
+        let e = ep(
+            "split",
+            r#""id":"split","name":"split","baseUrl":"http://127.0.0.1:1/v1","probeRoot":"http://127.0.0.1:2""#,
+        );
+        let r = super::probe(&e, "curl", 1);
+        assert_eq!(r.endpoint_id, "split");
+        assert_eq!(r.models_url, "http://127.0.0.1:1/v1/models");
+        assert_eq!(r.props_url, "http://127.0.0.1:2/props");
     }
 
     #[test]
-    fn falls_back_to_the_ollama_list_and_its_capabilities() {
-        let body = r#"{"models":[{"name":"Ternary-Bonsai-2-9B-Q2_0","capabilities":["completion","multimodal"]}],
-            "object":"list","data":[]}"#;
-        let m = models_from(body);
-        assert_eq!(m.len(), 1);
-        assert_eq!(m[0].input, vec!["text".to_string(), "image".to_string()]);
-        assert_eq!(m[0].input_source, "v1/models capabilities");
+    fn a_row_that_declares_no_probe_root_asks_the_origin_of_its_own_url() {
+        // The default, asserted on the way through the config reader: `/props` is a
+        // sibling of the `/v1` prefix, never nested under it — which is what the live
+        // engines do (`/v1/props` answers 404 on both dialects, measured 2026-11-28).
+        let e = ep("defaulted", r#""id":"defaulted","name":"defaulted","baseUrl":"http://127.0.0.1:1/v1""#);
+        let r = super::probe(&e, "curl", 1);
+        assert_eq!(r.props_url, "http://127.0.0.1:1/props");
     }
 
     #[test]
-    fn props_gives_context_vision_and_the_thinking_block() {
-        let body = r#"{"model_alias":"a","modalities":{"vision":true,"audio":false},
-            "default_generation_settings":{"n_ctx":131072,"params":{"reasoning_format":"none"}},
-            "chat_template":"{{ '<|im_start|>assistant\n<think>\n' }}" }"#;
-        let p = props_from(body);
-        assert_eq!(p.n_ctx, Some(131072));
-        assert_eq!(p.vision, Some(true));
-        assert_eq!(p.template_thinks, Some(true), "reasoning_format is a request-parsing knob, not a capability");
-    }
-
-    #[test]
-    fn a_template_without_a_think_block_is_not_reasoning() {
-        let p = props_from(r#"{"chat_template":"{{- '<|im_start|>' + message.role -}}" }"#);
-        assert_eq!(p.template_thinks, Some(false));
-        assert_eq!(p.n_ctx, None);
-        assert_eq!(p.vision, None);
-    }
-
-    /// The four bodies below are captured verbatim from the live engines on 2026-11-14
-    /// (`strata2.int.leighhack.org` and `llama.int.leighhack.org`, both through the
-    /// front door), with one exception stated in the fixture itself: `/props`'
-    /// `chat_template` is ~40 KB of Jinja and only its tail — the part that emits the
-    /// thinking block — is kept. They are the reason the two dialects below are a test
-    /// and not a guess, and the reason a future engine update that renames `meta.n_ctx`
-    /// is caught here rather than in four people's `models.json`.
-    fn fixture(name: &str) -> String {
-        let path = format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name);
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: fixture missing ({e}) — it is a tracked file, see tests/fixtures/"))
-    }
-
-    #[test]
-    fn the_captured_live_bodies_produce_the_measured_answers() {
-        let strata = models_from(&fixture("strata2-v1-models.json"));
-        assert_eq!(strata.len(), 1);
-        assert_eq!(strata[0].id, "qwen3.8-flash-next-iq2xs");
-        assert_eq!(strata[0].context_window, Some(262144), "the number the checked-in config said was 131072");
-        assert_eq!(strata[0].input, vec!["text".to_string()]);
-        let sp = props_from(&fixture("strata2-props.json"));
-        assert_eq!(sp.n_ctx, Some(262144));
-        assert_eq!(sp.vision, Some(false));
-        assert_eq!(sp.template_thinks, Some(true));
-
-        let llama = models_from(&fixture("llama-services3-v1-models.json"));
-        assert_eq!(llama.len(), 1, "the data list is used, and the Ollama `models` list is not double-counted");
-        assert_eq!(llama[0].id, "Ternary-Bonsai-2-9B-Q2_0");
-        assert_eq!(llama[0].input, vec!["text".to_string(), "image".to_string()]);
-        // Measured: llama.cpp on services3 *does* carry meta.n_ctx; the /props path
-        // below is the fallback for one that does not, not the other engine's quirk.
-        assert_eq!(llama[0].context_window, Some(262144));
-        let lp = props_from(&fixture("llama-services3-props.json"));
-        assert_eq!(lp.n_ctx, Some(262144));
-        assert_eq!(lp.vision, Some(true));
-        assert_eq!(lp.template_thinks, Some(true));
-    }
-
-    #[test]
-    fn a_front_door_502_is_an_empty_answer_with_its_body_unread() {
-        // services2's engine was stopped when this was captured; the door's HTML page
-        // is what arrives, and the OpenAI parse must find nothing rather than panic.
-        let body = fixture("front-door-502-body.txt");
-        assert!(models_from(&body).is_empty());
-        let p = props_from(&body);
-        assert_eq!(p.n_ctx, None);
-        assert_eq!(p.template_thinks, None);
-    }
-
-    #[test]
-    fn unparseable_json_is_an_empty_answer_not_a_panic() {
-        assert!(models_from("<html>502 Bad Gateway</html>").is_empty());
-        let p = props_from("not json");
-        assert_eq!(p.n_ctx, None);
-        assert_eq!(p.template_thinks, None);
-    }
-
-    #[test]
-    fn an_empty_list_is_not_a_usable_answer() {
-        let r = Report {
-            endpoint_id: "x".into(),
-            models_url: String::new(),
-            props_url: String::new(),
-            models_http: "200".into(),
-            props_http: "200".into(),
-            models: Vec::new(),
-            template_thinks: None,
-            error: None,
-            elapsed_ms: 0,
-        };
-        assert!(!r.usable(), "a 200 with no models must not erase the previous answer");
+    fn a_dead_endpoint_is_a_report_and_not_an_absence() {
+        // `main.rs` decides what a failure means — keep the previous list, say which —
+        // precisely because this function always answers. If it could return nothing,
+        // "engine down" and "engine has no models" would arrive at the same place, and
+        // that pair is the one distinction `docs/pi-agent-models.md` says the fleet got
+        // wrong once already.
+        let e = ep("dead", r#""id":"dead","name":"dead","baseUrl":"http://127.0.0.1:1/v1""#);
+        let r = super::probe(&e, "curl", 1);
+        assert!(r.models.is_empty());
+        assert!(!r.usable());
+        assert!(r.error.is_some(), "a dead socket must say so: {:?}", r.error);
+        assert_eq!(r.models_http, "000", "curl could not connect at all");
     }
 }
