@@ -170,6 +170,41 @@
       alerts = [alert];
     };
 
+  # --- the grammar gatus accepts, asserted here rather than hoped for ----------
+  #
+  # Every condition the three helpers above emit has to be a string gatus's own parser
+  # accepts, and nothing in this repo can see that parser: a condition gatus dislikes is
+  # not a warning, it is gatus exiting 2 at activation, which fails the whole `switch` on
+  # the one box that decides whether anything is *reported* as broken.  Measured 2026-11-28
+  # on services1 with the box's own binary (`gatus --config` over scratch configs, `web.port`
+  # moved off 8999): `[BODY] == pat(*"cards"*)`, `[BODY] =~ "cards"`, `[BODY] =~ cards`,
+  # `[STATUS] >= 200 && [STATUS] < 300` and `[RESPONSE_TIME] < 1000` all parse.  What did not
+  # was the string `''"[BODY] =~ \"cards\""''` renders to — `"[BODY] =~ \"cards\""`, a scalar
+  # that *begins with a quote character* and carries literal backslashes — and that one cost a
+  # failed activation on the monitor, with every eval gate green.
+  #
+  # So the rule is the shape of the fault, spelled without a regex on purpose: the first
+  # space-separated token is a bracketed key, the second is a comparator gatus has, a third
+  # token exists, and no backslash is anywhere in the string.  `builtins.match` is not used
+  # because this pinned Nix refuses `\]` as an invalid regular expression (measured the same
+  # day, while writing this) and a guard whose own syntax is the surprise is a bad trade.
+  #
+  # WHAT IT DOES NOT PROVE: that the *value* means anything to gatus, that the endpoint's URL
+  # answers, or that `cards` is the substring worth pinning.  It is a grammar check; the run
+  # time facts stay in gatus's own log.
+  comparators = ["==" "!=" "=~" "!~" ">=" "<=" ">" "<"];
+  goodCondition = c: let
+    parts = lib.strings.splitString " " c;
+  in
+    builtins.length parts
+    >= 3
+    && lib.strings.hasPrefix "[" (builtins.head parts)
+    && lib.strings.hasSuffix "]" (builtins.head parts)
+    && builtins.elem (builtins.elemAt parts 1) comparators
+    && !lib.strings.hasInfix "\\" c;
+  conditionProblems = builtins.concatMap (e: map (c: "${e.name}: `${c}`") (bad e)) list;
+  bad = e: builtins.filter (c: !goodCondition c) e.conditions;
+
   list = [
     # --- Infrastructure ----------------------------------------------
     # The machines themselves.  gatus now runs on services1, so the check that is
@@ -302,11 +337,18 @@
     # accuracy plus a 60 s check interval leaves a fresh boot a couple of minutes of red.
     # `extraConditions` pins the shape, because a state file whose `cards` array vanished
     # would still be a 200 and an empty page would look like a fleet that runs nothing.
+    # The value is **unquoted** on purpose: the first version of this line was
+    # `''"[BODY] =~ \"cards\""''`, which Nix rendered to the YAML scalar
+    # `'"[BODY] =~ \"cards\""'` — a string that *begins with a quote character* — and
+    # gatus 5.38.0 refused to start over it (`invalid condition format: does not match
+    # '<VALUE> <COMPARATOR> <VALUE>'`), which failed the whole `switch` at activation on
+    # 2026-11-28: every eval gate passed and the monitor was the only thing that read the
+    # grammar. `common/check-gatus-conditions.nix` is that guard now.
     (mkHttp {
       name = "LLM inventory (services1, /state)";
       url = "https://llm.int.leighhack.org/state";
       group = "Inference";
-      extraConditions = [''"[BODY] =~ \"cards\""''];
+      extraConditions = ["[BODY] =~ cards"];
     })
 
     # --- Top-level ---------------------------------------------------
@@ -500,7 +542,18 @@
       group = "Network Switches";
     })
   ];
-in {
-  inherit httpsHost;
-  inherit list;
-}
+in
+  # The gate itself: a condition gatus would refuse is refused here, at *eval*, on every box
+  # that reads this table (services1's gatus module and its monitoring module both import it,
+  # and so does `nix flake check`), instead of at activation on the one box whose job is to
+  # say when something is broken.
+  assert conditionProblems == []; {
+    inherit httpsHost;
+    inherit list;
+    # The grammar above, exported so a caller can print the problems instead of taking the
+    # throw, and so the predicate can be tested against a string directly.
+    inherit bad;
+    inherit comparators;
+    inherit conditionProblems;
+    inherit goodCondition;
+  }
