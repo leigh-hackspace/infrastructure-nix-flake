@@ -59,7 +59,15 @@ llm-hub-door:
     # evaluation of somebody else's machine. The IP is the fact; which box answers it is
     # `common/int-dns.nix`'s business, and a wrong answer there shows up one line below.
     host=$(getent hosts llm.int.leighhack.org | awk '{print $1; exit}')
-    echo "    resolves to ${host:-NOTHING (the router's DNS table has no llm row? common/int-dns.nix)}"
+    # Spelled as an if because a `${host:-…}` default cannot say this: bash refuses a `(`
+    # inside a parameter expansion, so the one-line form was a *bash syntax error at recipe
+    # run time* — the recipe could never have run, and no gate parses the bash inside a
+    # recipe (`just check` checks names, paths and doc pointers, not shells).
+    if [ -n "${host:-}" ]; then
+        echo "    resolves to $host"
+    else
+        echo "    resolves to NOTHING — the router's DNS table has no llm row (common/int-dns.nix)"
+    fi
     # SSE-style tolerance is not needed here, but the timeout is: the door answers slowly
     # when an engine is mid-generation, and "it is slow" and "it is down" are different
     # incidents.
