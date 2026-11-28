@@ -161,20 +161,33 @@
       another VLAN's block and be routed as LAN traffic.
     '';
   }
-  {
-    id = 1337;
-    ipv4 = "192.168.2.1";
-    net = "192.168.2.0/24";
-    dynFrom = "192.168.2.150";
-    dynTo = "192.168.2.250";
-    ipv6 = []; # the CS network's own addressing: IPv4 only, as on its router
-    ra = [];
-    purpose = ''
-      CS_VLAN: the other network's traffic, arriving on this box's LAN with
-      its own VLAN tag (the same id the other router's config calls
-      `CS_VLAN`, and the block common/config.nix's LOCAL_NETWORK ACL labels
-      "CS_VLAN Internal").  The router routes it but does not own any of its
-      addresses.
-    '';
-  }
+  # --- VLAN 1337 (`CS_VLAN`, 192.168.2.0/24) is REMOVED, 2026-11-28 -------
+  #
+  # It was in this table from the router's first commit, inherited from the
+  # OPNsense box: "the other network's traffic", a tag the old box only ever
+  # *saw* arrive from the other network's router (its id is above the 1023 the
+  # old box could even create).  This table then gave it the other network's
+  # own gateway address and a DHCP pool — so the router both answered as
+  # 192.168.2.1 and leased 192.168.2.150-250, which the row's own `purpose`
+  # text said it must not do ("does not own any of its addresses").
+  #
+  # On 2026-11-28 that became a fault rather than a curiosity: the CS segment
+  # is layer-2 merged with VLAN 226 (the only path into it other than the
+  # router trunk is switch2 port 21, native 1337, the one port up in that bank),
+  # so our own wireless devices took 192.168.2.x leases instead of 10.3.2.x.
+  # Measured: cam5 held 10.3.2.10 (ACK on vlan226, 12:49) and 192.168.2.230
+  # (ACK on vlan1337, 14:03) on the same day; `ip neigh dev vlan226` held
+  # 192.168.2.x hosts and `dev vlan1337` held 10.3.2.x ones; cam1/cam5/cam7/
+  # cam9, `brother` and the SLZB-06M coordinator all went dark at their
+  # reserved addresses.  With no range on this box, a 226 device's DISCOVER is
+  # answered only by the 226 range, which is the bleed stopped; the merge
+  # itself is still there and is the thing to fix next (what is patched into
+  # switch2 port 21).
+  #
+  # Restore from `git show 66b33be:common/vlans.nix` once the merge is gone and
+  # something actually needs 192.168.2.0/24 routed.  Nothing else in the flake
+  # moved: `common/config.nix`'s LOCAL_NETWORK, ./firewall.nix's markLocalV4,
+  # ./uplink.nix's `--advertise-routes` and ./wan-backup.nix's LAN prefixes all
+  # still name 192.168.2.0/24, which is about recognising that traffic if it
+  # arrives, not about owning it, and they are harmless with no interface.
 ]

@@ -389,7 +389,10 @@ From `common/vlans.nix` (the table dnsmasq, the firewall and the reservations al
 | 226 | `10.3.2.0/24` | Wi-Fi: cameras, lights, workshop wireless | **the natural home for a Wi-Fi satellite** — and the crowded one |
 | 227 | `10.3.14.0/24` | workshop wired: Pi Room, printers, doors, aibox | best choice if there is a cable run |
 | 222 | `10.3.22.0/24` | phones; **no dynamic range at all** | no — a device arriving there gets no lease |
-| 1337 | `192.168.2.0/24` | the other network's traffic | not ours to place things on |
+
+(VLAN 1337, `192.168.2.0/24`, used to be a fifth row and is not ours to place things on; it
+left `common/vlans.nix` on 2026-11-28 — see `docs/follow-ups.md`, "VLAN 1337 is off the
+router".)
 
 Two facts make any of 225/226/227 work without a firewall change:
 

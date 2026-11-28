@@ -224,8 +224,9 @@
   # --- router advertisements ----------------------------------------------
   #
   # One advertisement per VLAN that has an `ra` range, carrying that range's
-  # /64s. A VLAN with `ipv6` but no `ra` is not advertised (VLAN 222 and 1337
-  # have neither), which is the same thing the generated `ra-param` lines said.
+  # /64s. A VLAN with `ipv6` but no `ra` is not advertised (VLAN 222 has neither,
+  # and 1337 had neither before it left `common/vlans.nix` on 2026-11-28), which
+  # is the same thing the generated `ra-param` lines said.
   raInterfaces =
     map (v: {
       interface = tables.vlanDevice v;

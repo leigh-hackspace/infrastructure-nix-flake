@@ -118,8 +118,13 @@ IPv6 at all** (the RAs are still advertised, so clients keep their addresses and
 route — `machines/gw/README.md`, the RA-timer section).
 
 IPv6 is offered by RA on the VLANs that own addressing: 225, 226 and 227 each advertise a
-public `/64` (225 and 227 also a ULA). VLAN 222 has no range at all and VLAN 1337 is the
-CS network's block, IPv4-only on purpose — `common/vlans.nix` is the table.
+public `/64` (225 and 227 also a ULA). VLAN 222 has no range at all — `common/vlans.nix` is
+the table, and since 2026-11-28 it holds **four** VLANs, not five: the fifth, 1337
+(`CS_VLAN`, `192.168.2.0/24`), was the other network's block that this box had been giving
+itself an address and a DHCP pool on, and it is removed rather than parked
+(`docs/follow-ups.md`, "VLAN 1337 is off the router"; the `192.168.2.0/24` *prefix* is still
+recognised by the ACL, the firewall mark and the tunnel's advertised routes, which is about
+traffic that arrives, not about owning it).
 
 **RA only: the network advertises IPv6 and leases none of it, so a record's `ipv6` list is
 a promise the *device* has to keep.** `machines/gw/dns.nix` sends `option6:23,[::]` —

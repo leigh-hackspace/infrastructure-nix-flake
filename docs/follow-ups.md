@@ -1665,6 +1665,37 @@ thing to do with either is to date it (`journalctl -u … | grep "Failed with re
 
 ## Router (gw)
 
+- **VLAN 1337 is off the router; the layer-2 merge that made it a fault is still in the
+  switch** (found and patched 2026-11-28). `common/vlans.nix` had carried a fifth VLAN since
+  this box's first commit — 1337, `192.168.2.0/24`, inherited from the OPNsense appliance,
+  whose `purpose` text said this router "routes it but does not own any of its addresses"
+  while the row itself gave it `192.168.2.1` **and** a `.150`–`.250` pool. It stayed a
+  curiosity until the CS segment turned out to be **layer-2 merged with VLAN 226**: the only
+  path into that bank other than the router trunk is switch2 port 21, native 1337, and it is
+  the only port up in that bank. Measured the same day: `cam5` held `10.3.2.10` (DHCP ACK on
+  `vlan226`, 12:49) **and** `192.168.2.230` (ACK on `vlan1337`, 14:03); `ip neigh dev
+  vlan226` held `192.168.2.x` hosts and `dev vlan1337` held `10.3.2.x` ones; `cam1`, `cam5`,
+  `cam7`, `cam9`, `brother` and the SLZB-06M coordinator all went dark at their reserved
+  addresses. With no range on this box a 226 device's DISCOVER is answered only by the 226
+  range, so the bleed is stopped — that is the whole of the fix, and it is deployed: gw
+  generation 97 (2026-11-28 16:54) has no `vlan1337` netdev and
+  `grep -c 1337 /etc/dnsmasq.d/network.conf` is `0`.
+
+  **What is still open is the merge, not the table.** The patch is a removal of *our* half of
+  the fault; whatever is patched into switch2 port 21 (and what the CS network's own router is
+  doing with `192.168.2.0/24` on the same wire) is the thing to find next, and rule 16 means
+  reading it is free while changing it is not: `crates/switch-gui` can print `show port
+  21`-equivalent VLAN membership from `acl show vlan`/`show vlan-port 21` and **nothing saves
+  it**. Two follow-on checks, both of which a `just cam-check`/`just paper-printers` pass
+  should confirm before this is closed: that every dark device is answering at its *reserved*
+  address again (the cameras' reservations are MAC-pinned in `common/dns-records.nix`, so they
+  come back on their own once nothing offers them 192.168.2.x), and that no device kept a
+  `192.168.2.x` lease it is still trying to renew. Re-verify with: `ip -br link show | grep -c
+  vlan1337` → `0`, `sudo grep -c 1337 /etc/dnsmasq.d/network.conf` → `0`, and `just
+  netd-render` (the same table netd would read at a cutover, so the removal has to be in both
+  halves). Restore the row from `git show 66b33be:common/vlans.nix` only once the merge is
+  gone **and** something actually needs that block routed.
+
 - **The AAISP uplink was dead on 2026-11-07, and the network ran on a hotspot; the
   fallback is now declarative, the primary is still AAISP's to fix** (opened
   2026-11-07). Measured on `gw`: `ping 192.168.20.1` answered while
