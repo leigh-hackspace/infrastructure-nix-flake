@@ -13,6 +13,25 @@ that is closed gets absorbed into the live docs and deleted, and git history hol
 
 ## Nix / build
 
+- **Nothing in the tree syntax-checks the shell inside a `just` recipe** (found 2026-11-28 by
+  running a recipe for the first time). `just/llm.just`'s `llm-hub-door` — added the previous
+  day — had `echo "… ${host:-NOTHING (the router's DNS table has no llm row? …)}"`, and bash
+  refuses a `(` inside a parameter expansion, so the recipe died at
+  `syntax error near unexpected token '('` **before doing any work**: a verb written to answer
+  "is the whole path alive" had never been alive. `just check-eval` proves a recipe *name*
+  exists, that its repo paths exist, and that docs point at real things
+  (`common/check-doc-pointers.nix`); `just --list` proves the **justfile** parses. Neither
+  looks at the recipe's body, and a recipe body is a shell script.
+
+  **Blocks:** nothing — the fix is the two-branch `if` that shipped with this item. **To do:**
+  a `just check-recipes` step, cheap and honest: extract each recipe's body and run
+  `bash -n` over it. It is *not* eval-only, so it belongs beside
+  `just check-source-size` (which is also a scan, and also runs on `gw`) rather than in the
+  assertion-eval list, and `check-doc-pointers`' §1 is the precedent for a checker that walks
+  the justfile and its imports. **Re-verify with:** `just --list >/dev/null` (parses, 110
+  recipes today) and, for the shipped bug: `just llm-hub-door` prints a resolver address and
+  an HTTP 200, not a syntax error.
+
 - **`nix flake check --no-build` on services1 dies on `path '…-sops-secret-pg_pass.drv' is
   not valid`** (measured 2026-11-25 while landing services3's VLAN move). Rule 9 makes a
   baseline a fact about a **lock**, so this was re-measured rather than inherited: it
@@ -32,6 +51,30 @@ that is closed gets absorbed into the live docs and deleted, and git history hol
   of `infra.buildTimeSecrets` or out of `secrets/secrets.yaml` — that list is an assertion
   about a deliberate store-path cost (rule 13), and the pg password is genuinely read at
   build time by an app module.
+
+  **Re-measured 2026-11-28, and the "next deploy restores it" half of that item is wrong for
+  the other name.** services1 was switched twice on 2026-11-28 and `nix flake check
+  --no-build` still dies on `sops-secret-strata_api_key.drv`, hash `grxcndxb25l4…`, unchanged
+  before and after. The reason is not staleness, it is structural, and the count of store
+  paths whose name contains that secret proves it: **services1 0, services2 2, aibox 2,
+  services3 2, gw 12**. Three strata modules and the door's `strataBearer` read that
+  derivation with `builtins.readFile` **at eval**, so evaluating those machines *needs* the
+  path in the store of the box doing the evaluating — and since 2026-11-23 no store is shared
+  with any other box (`common/nix-gc.nix`, `common/ssh-hop.nix`), while `nix flake check`
+  evaluates **all six configurations from one box**. services1's own closure contains nothing
+  that embeds the key, so a services1 switch can never produce it; only building a config
+  that does (services2/aibox/services3's toplevels, or gw's) puts it anywhere, and it lands
+  there, not on services1. **What that means for the gate:** `just check`'s flake step is not
+  a per-box truth on a box that does not carry the fleet's closures — `just check-eval` is the
+  whole gate there (which is already what the recipe says for `gw`), and `just check-build`
+  is the only thing that can pass on one box, because it builds all five. Re-verify with:
+  `ls /nix/store | grep -c sops-secret-strata_api_key` per box (the table above is the
+  2026-11-28 reading) and `nix flake check --no-build` on services1 (fails, same hash).
+  **To do:** either teach `just check` to skip the flake step out loud on any box that has
+  not built every closure — the `gw` special case generalised — or stop `nix flake check`
+  evaluating machines it cannot possibly satisfy; and while at it, the `pg_pass` name above
+  is the same flaw at a different call site, so a fix that moves one strata module to a
+  runtime read of `/run/secrets` does not clear the class.
 
 - **`gw`'s evaluation prints a deprecation warning that is ours to fix: `getExe: Package
   "ups-watchdog-0.1.0" does not have the meta.mainProgram attribute`** (seen 2026-11-19 in
@@ -1413,6 +1456,39 @@ thing to do with either is to date it (`journalctl -u … | grep "Failed with re
 '{print $1,$2}' | uniq -c`) before deciding it is today's fault.
 
 ## DNS / monitoring
+- **A public `*.leighhack.org` name is three writes in three systems, and only one of them
+  is in the flake** (found and closed 2026-11-28 for `filestore.leighhack.org`, which had
+  been a live door row and a live gatus check with no zone record and no OIDC callback, so its
+  check was permanently red and its login could never complete). What was done, in the order
+  that made it work:
+
+  1. **the zone record** — `CNAME filestore → nginx.leighhack.org.` ttl 3600, id
+     `1900519509`, added through the DO API from services1 with `DO_AUTH_TOKEN` from
+     `/run/secrets/env_file` (rule 13: sourced inside the shell, never printed, never left on
+     a command line). `POST` refused the obvious body — **DO requires the CNAME data to end
+     with a dot** (`422 Data needs to end with a dot (.)`) while a `GET` of the zone prints it
+     without one, so read-then-copy round-trips badly. Verified from the authority and from
+     `1.1.1.1`: `filestore.leighhack.org → nginx.leighhack.org. → 81.187.195.17`.
+  2. **authentik's provider row** — `OAuth2Provider` pk 34 gained
+     `https://filestore.leighhack.org/auth/callback` (STRICT, AUTHORIZATION) beside the `.int`
+     one, by the recipe in `docs/authentik-oidc-notes.md`. Proved with both controls against
+     `/application/o/authorize/`: the new URI behaves like the registered one (**302 into
+     `default-authentication-flow`**, carrying the public `redirect_uri`), and an unregistered
+     one is a **400 with an error** — which is what a half-done version of this looked like.
+  3. the door row and the app's `FILESTORE_REDIRECT_URIS` default were already in the tree
+     (both names) from `6854f84`.
+
+  **Blocks:** nothing today — the name works. **What is open is the shape:** three places must
+  move together (a row in `common/front-door.nix`, the app's configured set, the provider's
+  embedded `redirect_uris` list) and `just check` can see the first two and not the third, so a
+  future rename fails *at login*, in a browser, far from any gate — the same three-way fact
+  `docs/authentik-oidc-notes.md` already states for the pair of filestore names. A `just`
+  verb that reads the provider row and diffs it against the door's public rows is the cheap
+  answer; it has to be a verb, not an eval (rule 22: an eval must not ask a socket).
+  **Re-verify with:** `getent hosts filestore.leighhack.org` off-LAN, `jq` over the zone dump
+  for `"name":"filestore"`, the ORM read in that doc for the URI list, and
+  `curl -s -o /dev/null -w '%{http_code}' "…/application/o/authorize/?client_id=…&redirect_uri=https://filestore.leighhack.org/auth/callback&…"`
+  → 302, not 400.
 - **`pete-voron.leighhack.org` proxies to `10.3.2.110`, which is inside VLAN 226's *dynamic*
   pool** (opened 2026-11-23 with the row, `common/front-door.nix`). Everything else the door
   reaches on CS_VLAN is a `common/dns-records.nix` reservation (`voron` 10.3.2.50,

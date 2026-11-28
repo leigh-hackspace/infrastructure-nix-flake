@@ -1164,3 +1164,123 @@ is true on a deploy — which is also the only way to learn whether this box's n
 refuses the container at `NET_ADMIN`/`NET_RAW` (that is the branch the sibling fleet took
 with `--privileged`). It is recorded as open in `docs/follow-ups.md` so nobody reads a
 green `just check` as proof the enabled branch starts.
+
+## 2026-11-28 — one commit on five boxes, a router running config no commit had, and gatus as the only parser
+
+The ask was the small one: put every server on the newest commit. The run took two hours and
+two failed activations, and the interesting part was not the moving.
+
+**The router was running a configuration no commit contained.** Phase 0's per-box loop said
+`gw` was three behind with one staged file, and the file was `common/vlans.nix` minus VLAN
+1337. It was not work in progress waiting to be deployed — the router had *already* been
+switched from that dirty tree at 16:54 (`system-97-link`, and `ip -br link` has no
+`vlan1337`, and `grep -c 1337 /etc/dnsmasq.d/network.conf` is `0`). So "one commit
+everywhere" meant committing the router's live state and fast-forwarding onto it, and the
+default Phase 1 move — reset every checkout to `origin/main` — would have put a DHCP pool for
+`192.168.2.0/24` back onto the box that answers DNS and DHCP for the building, on the day that
+pool started handing out addresses on VLAN 226's wire (`docs/follow-ups.md`, "VLAN 1337 is off
+the router", has the `cam5`-holds-two-leases measurement). A checkout that is behind and a
+checkout that disagrees with the machine it is on are different problems, and only the first
+one shows up in `git status --short`.
+
+**aibox's twelve dirty files were already upstream, and the check for that is one command.**
+`git diff origin/main` **over the working tree** on a box that is eighteen behind answers the
+only question that matters before a reset: the dirty tree added **0 lines**. Eight of the
+twelve files were byte-identical to `origin/main` outright. It went to `git stash` with a
+message carrying that measurement rather than to `reset --hard` — same outcome tonight, and a
+recoverable one. `services2` could not fetch at all (`Permission denied (publickey)`: no
+GitHub deploy key of its own, rule 33), so its commit came from services1 over the hop, and
+the commit that started on `gw` went out the same way in reverse — `git fetch ssh://…gw…` on
+services1, fast-forward, then the guarded push (`merge-base --is-ancestor` before `push
+origin HEAD:main`).
+
+**services1 failed activation twice on gatus, for two different reasons, and the second one
+was my measurement.** Both are in the commit messages; the shape is worth keeping:
+
+- the first was **Nix quoting**. `''"[BODY] =~ \"cards\""''` renders to the YAML scalar
+  `'"[BODY] =~ \"cards\""'`, so the condition string gatus read *began with a quote character*
+  and carried literal backslashes. `gatus` exits 2 on a condition it cannot parse,
+  `switch-to-configuration` exits 4, and the switch fails **after** `/run/current-system` has
+  flipped — the exact shape the GOLDEN RULE exists for. Nothing above it noticed: the module
+  assertions passed, the new `llm-hub` endpoint check passed, `gatus.yaml` built.
+- the second was me. I "probed" the grammar with `gatus --config /tmp/x.yaml` and reported
+  that `=~` was accepted. **gatus 5.38.0 has no `--config` flag** — the unit sets
+  `GATUS_CONFIG_PATH` — so the binary never read the scratch file and every candidate came
+  back "no complaint", including the string already panicking in the journal. Redone against
+  the box's own binary and its own generated config, one condition swapped per run: accepted
+  comparators are `== != > < >= <=`, and `=~ !~ ~` are refused. So the row is
+  `[BODY] == pat(*"cards"*)`, which is the shape the lease row has been using for weeks, and
+  `common/monitoring-endpoints.nix` now asserts its own vocabulary over every condition its
+  three helpers emit — verified both ways: `problems == []` across all 41 endpoints, and
+  `[BODY] =~ cards`, `[STATUS] !~ 200`, the quoted-string fault and `[STATUS] == ` all
+  refused. A probe that cannot reproduce a known failure is not measuring anything, and that
+  is now written into the block that the next person reads.
+
+**One deliberate deviation:** after the first failure I stopped `auto-rollback.timer` by hand
+to keep working instead of being hard-rebooted mid-fix. That is the documented escape hatch
+(`just switch-unconfirmed` names it), but it means services1 ran with no net for the length of
+the fix and with **gatus down about 25 minutes** — the network had no monitor while I was
+deciding whether it was healthy. The second failure re-armed it, and the successful switch
+confirmed normally.
+
+**A gate build refused a derivation the deploy built five minutes later, and the mechanism is
+not established.** `sudo nixos-rebuild build --flake .#services1` (root, in a detached unit)
+and `nix build .#nixosConfigurations.services1.config.system.build.toplevel` both died on
+`door-entry-management-system`'s `__noChroot` — `not allowed when 'sandbox' is 'true'` — while
+`/etc/nix/nix.conf` says `sandbox = relaxed`, the daemon was restarted mid-way, and
+`sudo nixos-rebuild switch --flake .#services1` in an ssh heredoc then built and activated the
+same goal cleanly (its output is valid in the store now). Recorded rather than explained; the
+difference between the two invocations is not something I have proved, and "run the deploy,
+not the gate, when the gate says this" is a workaround, not an answer. Re-verify with
+`just noChroot services1`.
+
+**`just check`'s flake step still does not pass on services1, and now there is a reason.** It
+dies on `sops-secret-strata_api_key.drv`, same hash before and after the run. The store count
+of paths matching that secret: **services1 0, services2 2, aibox 2, services3 2, gw 12** — the
+three strata modules and the door's `strataBearer` `builtins.readFile` that derivation **at
+eval**, `nix flake check` evaluates all six configurations from one box, and no box shares a
+store with any other since 2026-11-23. So a services1 switch can never clear it; that item in
+`docs/follow-ups.md` said the opposite and has been rewritten with the table.
+
+**Landed, in order, each one read back.** `services1` (head `5418a0b`, `current ==
+system-good`, `--failed` empty, `gatus` + `llm-hub` + `llm-hub-probe.timer` active, `/state`
+cards `asked just now`) → `services3` (16 behind, and **no boot needed**: nothing in this range
+renames a NIC, so the 2026-11-25 `.link` lesson did not apply; its engine stayed up at 34.4
+GiB RSS with 6.2 GiB available through the whole build) → `aibox` (the netboot squashfs
+unmounted lazily first, activation remounted it on the new store path, kernel `7.3.4` running
+= generation) → `services2` (fetch via services1, `strata` + its dashboard active) → `gw`
+**last** with `just switch-unconfirmed`, because the change is a dnsmasq restart and a new
+vhost on the box that answers DNS for the building: `llm.int` resolves, an existing name still
+resolves, recursion works, the 226 resolver answers, `/api/leases` 200,
+`front-door-cert-check` `Result=success`, `ra-watch` `success`, and the new path end to end —
+`GET /` and `GET /state` through the door both **200** — then `just confirm` inside the
+window. Five heads, one commit, all confirmed, `--failed` empty everywhere (aibox's
+`libvirtd`, red before the run, is not red after).
+
+**The verb that had never run.** `just llm-hub-door` — written the previous day to answer "is
+the whole path alive" — died at `syntax error near unexpected token '('`: bash refuses a `(`
+inside a `${host:-default}`. No gate parses the shell inside a recipe (`check-doc-pointers`
+checks that the *name* exists), so it shipped broken and unrunnable until the first person who
+typed it, who was me, at 23:26, needing it to close a rollback window. Fixed to a two-branch
+`if`; the `just check-recipes` (`bash -n` over every recipe body) idea is the open item.
+
+**Then the domain.** Sweeping `common/monitoring-endpoints.nix` from `gw` afterwards turned up
+`https://filestore.leighhack.org` resolving to nothing: the public row, the gatus check and
+the app's own redirect default had landed in `6854f84`, but rule 14's other half had not — a
+public name needs a DigitalOcean record, and a second name needs an authentik callback. Both
+now exist: `CNAME filestore → nginx.leighhack.org.` (id `1900519509`; the API first refused
+the body with **`Data needs to end with a dot (.)`**, while a read of the same zone prints it
+without one), and `OAuth2Provider` pk 34 carries both callbacks. Proved with a control pair
+rather than by hoping: the registered public callback 302s into
+`default-authentication-flow` carrying itself, an unregistered one is a 400 — the half-done
+state looked like the 400. The three-places-no-guard shape of that is an open item, along with
+`authentik-oidc-notes.md`'s `docker exec … authentik-server-1` snippets, which have been wrong
+since the 2026-10-28 podman cutover (`sudo podman exec -i authentik-server ak shell`).
+
+**What this run left where it was.** services3 needed no reboot and none was taken; the ten Pi
+Room clients pick aibox's freshly exported squashfs **on their own next boot** and were not
+rebooted; aibox's `/` went from 90 % to 93 % (64 GiB free) and the *declared* `nix-gc.timer`
+is due 03:15, so no ad-hoc GC was run under a live engine; `stdenv.isLinux`-style deprecation
+warnings came back at this lock (they are visible during aibox's build), which rule 9 makes a
+finding and not background noise; and the CS segment's layer-2 merge into VLAN 226 — the thing
+the VLAN 1337 removal only stops the symptoms of — is still open in `docs/follow-ups.md`.

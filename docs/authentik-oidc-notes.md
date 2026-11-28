@@ -12,7 +12,12 @@ The default `akadmin` user is disabled; real admins are in the superuser groups
 `Infra` (or `pgina`), e.g. `cjdell`.
 
 ```bash
-docker exec -i authentik-server-1 ak shell <<'PY'
+# Since the 2026-10-28 migration the IdP is the **podman** stack on services1 and the
+# container is `authentik-server` (no `-1`: that suffix was the docker-compose appliance's
+# naming, and it is what the snippets here used to say). Measured again 2026-11-28:
+# `sudo podman ps` answers authentik-server / authentik-postgres / authentik-redis, and
+# `ak shell` inside it prints `authentik shell (2026.8.1)`.
+sudo podman exec -i authentik-server ak shell <<'PY'
 from authentik.core.models import Token, User
 t = Token(identifier="setup", user=User.objects.get(username="cjdell"),
           intent="api", expiring=False)
@@ -26,7 +31,7 @@ everything through the ORM shell above. `ak shell` prints a banner and swallows
 tracebacks unless you keep stderr and filter the log noise:
 
 ```bash
-docker exec -i authentik-server-1 ak shell 2>&1 <<'PY' | grep -viE "imported related module" | grep -vE '"level": "(debug|info)"'
+sudo podman exec -i authentik-server ak shell 2>&1 <<'PY' | grep -viE "imported related module" | grep -vE '"level": "(debug|info)"'
 ```
 
 ## Creating an OIDC provider that actually works
@@ -77,7 +82,7 @@ groups scope mapping, not a user profile attribute.
 
 ## Debugging
 
-`docker logs authentik-server-1` is JSON; `system_exception` events carry full
+`sudo podman logs authentik-server` is JSON; `system_exception` events carry full
 tracebacks, `authentik.asgi` lines carry request + status. OIDC endpoints:
 `/application/o/authorize/` (browser GET), `/application/o/token/` (client POST).
 A POST to `/application/o/authorize/` with an API token 403s on CSRF — expected,
@@ -151,7 +156,14 @@ print([(r.url, str(r.matching_mode), str(r.redirect_uri_type)) for r in p.redire
 ```
 
 (measured 2026-11-28: `[('https://filestore.int.leighhack.org/auth/callback',
-'strict', 'authorization')]`). `Application.objects.get(slug="filestore").provider`
+'strict', 'authorization')]` — and **both names are registered now**, after the public name
+was landed the same day: the list is now the `.int` callback plus
+`https://filestore.leighhack.org/auth/callback`, both `strict`/`authorization`. The proof that
+distinguishes "registered" from "the provider happens to be lenient" is the pair of requests
+against `/application/o/authorize/`: a registered callback 302s into
+`default-authentication-flow` carrying that exact `redirect_uri`, and a callback the provider
+does not know is a **400 with an error** — so run the unregistered one as the control, or the
+302 proves nothing. `Application.objects.get(slug="filestore").provider`
 is **not** the way in: `.provider` is the base `Provider` row and has no
 `redirect_uris` — go through `OAuth2Provider` by pk.
 
