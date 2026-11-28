@@ -1,10 +1,14 @@
 //! filestore: a web file browser for /mnt/filestore.
 //!
 //! A Rust binary (axum) that serves a Dioxus SPA (frontend/, wasm-built by
-//! the flake and embedded by build.rs) on 127.0.0.1:8096, fronted by nginx
-//! as filestore.int.leighhack.org (LAN-only).  Login is OIDC against
-//! authentik restricted to the `Infra` group — the same recipe as
-//! gocardless-dashboard.
+//! the flake and embedded by build.rs) on 127.0.0.1:8096, fronted by nginx as
+//! filestore.int.leighhack.org (LAN) **and** filestore.leighhack.org (public).
+//! Login is OIDC against authentik restricted to the `Infra` group — the same
+//! recipe as gocardless-dashboard.  Because it answers to two names, the login
+//! presents the callback URI of the name the client used (see `redirect_uris`
+//! below and `crates/common-rs/oidc`): the app's own OIDC gate is what protects
+//! the public name, and it only works if the browser comes back to the host it
+//! left from.
 //!
 //! Testing: `--no-auth` serves the API without any session check, but only on a
 //! loopback bind (see `is_loopback`), so it can never expose the store.  This is
@@ -39,8 +43,14 @@ pub struct Config {
     pub oidc_token: String,
     /// https://id.leighhack.org/application/o/introspect/
     pub oidc_introspect: String,
-    /// https://filestore.int.leighhack.org/auth/callback
+    /// https://filestore.int.leighhack.org/auth/callback — the URI presented
+    /// when the request's host matches none of `redirect_uris`.
     pub redirect_uri: String,
+    /// Every callback URI filestore may present, one per name it is served
+    /// under.  Each of these must also be registered on authentik's provider
+    /// (`docs/authentik-oidc-notes.md`): the pair is one fact in two places,
+    /// which is why both lists are named in that doc's filestore row.
+    pub redirect_uris: Vec<String>,
     /// authentik group required for login.
     pub required_group: String,
     /// When set (testing only — never passed in production), GET
@@ -128,6 +138,34 @@ async fn main() {
     let opt = |key: &str, d: String| -> String { env.get(key).cloned().unwrap_or(d) };
 
     let id = "https://id.leighhack.org";
+
+    // One callback URI per name filestore answers, and both are registered on
+    // authentik's provider.  A login that always presented one name's URI is a
+    // login a client on the other cannot finish — the `.int` name resolves to a
+    // private address off the LAN, so a public client would be sent to a host it
+    // cannot reach.  `FILESTORE_REDIRECT_URIS` overrides the whole list (comma-
+    // or space-separated); `FILESTORE_REDIRECT_URI` overrides only the fallback.
+    let default_redirect_uris = || {
+        vec![
+            "https://filestore.int.leighhack.org/auth/callback".to_string(),
+            "https://filestore.leighhack.org/auth/callback".to_string(),
+        ]
+    };
+    let mut redirect_uris: Vec<String> = env
+        .get("FILESTORE_REDIRECT_URIS")
+        .map(|raw| {
+            raw.split([',', ' ', '\t', '\n'])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_else(default_redirect_uris);
+    if redirect_uris.is_empty() {
+        // An empty override is a typo, not a statement that no name may log in.
+        redirect_uris = default_redirect_uris();
+    }
+    let redirect_uri = opt("FILESTORE_REDIRECT_URI", redirect_uris[0].clone());
+
     let cfg = Arc::new(Config {
         root: PathBuf::from(arg(&args, "--root", Some("/mnt/filestore"))),
         bind: arg(&args, "--bind", Some("127.0.0.1")),
@@ -143,10 +181,8 @@ async fn main() {
             "FILESTORE_OIDC_INTROSPECT",
             format!("{id}/application/o/introspect/"),
         ),
-        redirect_uri: opt(
-            "FILESTORE_REDIRECT_URI",
-            "https://filestore.int.leighhack.org/auth/callback".into(),
-        ),
+        redirect_uri: redirect_uri.clone(),
+        redirect_uris: redirect_uris.clone(),
         required_group: opt("FILESTORE_REQUIRED_GROUP", "Infra".into()),
         dev_user: arg_opt(&args, "--dev-user"),
         no_auth,
@@ -196,6 +232,7 @@ async fn main() {
             token_url: cfg.oidc_token.clone(),
             introspect_url: cfg.oidc_introspect.clone(),
             redirect_uri: cfg.redirect_uri.clone(),
+            redirect_uris: cfg.redirect_uris.clone(),
             required_group: cfg.required_group.clone(),
         },
         reqwest::Client::new(),
@@ -212,6 +249,18 @@ async fn main() {
             ""
         }
     );
+    // The names this build can log in on, printed once at startup because the
+    // question a broken login asks is exactly this one — and the answer is in the
+    // binary, not in a config file (`journalctl -u filestore -b | head`).  Every URI
+    // listed here must also be registered on authentik's provider, or that name
+    // reaches /authorize/ and comes back with `invalid_request`.
+    if !shared.cfg.no_auth {
+        eprintln!(
+            "filestore login: {} callback URI(s): {}",
+            shared.cfg.redirect_uris.len(),
+            shared.cfg.redirect_uris.join(" ")
+        );
+    }
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .unwrap_or_else(|e| {

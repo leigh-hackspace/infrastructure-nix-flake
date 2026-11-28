@@ -278,6 +278,8 @@ fn run() -> R<()> {
                 client_id: id,
                 client_secret: secret,
                 redirect_uri: "https://switch.int.leighhack.org/auth/callback".to_string(),
+                // One name, so one URI: nothing to choose between.
+                redirect_uris: Vec::new(),
                 required_group: "Infra".to_string(),
                 cookie_name: "switch_session".to_string(),
             },

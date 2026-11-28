@@ -445,6 +445,38 @@ in {
       upstream = "origin";
       bodySize = filestoreBodySize;
     };
+    # The same file browser from outside the LAN (added 2026-11-28).  A **row of its
+    # own rather than a `serverAliases` entry on the `*.int` row above**, because the
+    # ACL is per server block and the two names need different ones: `.int` takes the
+    # `lan` default (only the building may have it), this one takes the public default
+    # and nothing else.  One row each is also what makes that visible — an alias
+    # inherits its row's `acl` and would have opened the internal name too.
+    #
+    # **No `sso = true`, and that is deliberate rather than an oversight** — the gate
+    # is the convention on every other public name here (`frigate`, `ai`,
+    # `zigbee2mqtt`, the two Vorons).  filestore runs its own authentik login, and the
+    # door's gate rewrites a 401: `sso` installs `error_page 401 = @error401`, which
+    # turns the app's "no session yet" JSON answer into a 302 to
+    # `login.leighhack.org`.  The SPA decides to log in by watching for that 401
+    # (`frontend/src/api.rs`, and `ui.rs` redirects to `/auth/login` on it), so behind
+    # the gate the SPA never sees the signal, gets a redirect chain on a `fetch`, and
+    # the app cannot start its own login.  The gate is also the *wider* of the two:
+    # its rules are by host and source address (`common/nginx-sso-config.nix`), so it
+    # asks only that a client has an account, while the app's gate is the `Infra`
+    # group.  What protects the public name is the app's OIDC, and the app is bound to
+    # loopback with `CONFIG.ROUTER_ONLY` on its vhost, so nothing reaches it except
+    # through this box.
+    #
+    # Two halves this row cannot state, and both have to be true or login 400s:
+    # the app must know this name's callback URI (`FILESTORE_REDIRECT_URIS` in
+    # `crates/filestore/src/main.rs`, whose default carries both names), and
+    # authentik's provider must have it registered as a **strict** redirect URI
+    # (`docs/authentik-oidc-notes.md`, the filestore row).
+    "filestore.leighhack.org" = {
+      upstream = "origin";
+      bodySize = filestoreBodySize;
+      note = "public twin of filestore.int: same origin, no LAN ACL, and gated by the app's own authentik login rather than by `sso` — see the block above";
+    };
     "gocardless.int.leighhack.org" = {
       upstream = "origin";
     };

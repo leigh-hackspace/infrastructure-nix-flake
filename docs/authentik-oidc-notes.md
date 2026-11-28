@@ -122,6 +122,59 @@ empty-named rows already exist. Reusing an existing `groups` ScopeMapping row is
 fine (providers already share the OpenID default mappings), so that is what
 `switch-gui` does. Creating one properly means the web UI or the real API.
 
+## An app served under two names: the redirect URI is per-name
+
+`filestore` is the one client app here with two names — `filestore.int.leighhack.org`
+(LAN) and `filestore.leighhack.org` (public, added 2026-11-28). The provider has
+one client id/secret pair for both, but **one redirect URI is not enough**: the
+browser has to come back to the name it left from, and a public client sent to
+`filestore.int…` is sent to a private address (the LAN's resolver answers it that
+way, and the tailnet's split DNS does too). So the app presents the URI belonging
+to the request's `Host` (`redirect_uri_for` in `crates/common-rs/oidc`, chosen at
+`/authorize/` time and replayed at the token exchange, where a mismatch is an
+`invalid_grant`), and the provider must list **both**.
+
+Two things make that safe rather than a host-header trap: only a URI in the app's
+configured set can ever be presented — a spoofed `Host` selects the default, which
+is registered — and authentik's `STRICT` matching is the second gate, so the worst
+case is a failed login, never a bypass.
+
+`redirect_uris` is an **embedded list on the provider row**, not a relation: there
+is no `RedirectURI` table to `create()` into and no `.all()` on the attribute (a
+list, so `p.redirect_uris.all()` raises `AttributeError`). Read it:
+
+```python
+from authentik.providers.oauth2.models import (
+    OAuth2Provider, RedirectURI, RedirectURIMatchingMode, RedirectURIType)
+p = OAuth2Provider.objects.get(pk=34)
+print([(r.url, str(r.matching_mode), str(r.redirect_uri_type)) for r in p.redirect_uris])
+```
+
+(measured 2026-11-28: `[('https://filestore.int.leighhack.org/auth/callback',
+'strict', 'authorization')]`). `Application.objects.get(slug="filestore").provider`
+is **not** the way in: `.provider` is the base `Provider` row and has no
+`redirect_uris` — go through `OAuth2Provider` by pk.
+
+Append by rebuilding the list and saving the provider; mutating the list in place
+saves nothing:
+
+```python
+p.redirect_uris = list(p.redirect_uris) + [RedirectURI(
+    url="https://filestore.leighhack.org/auth/callback",
+    matching_mode=RedirectURIMatchingMode.STRICT,
+    redirect_uri_type=RedirectURIType.AUTHORIZATION,
+)]
+p.save()
+```
+
+The same list is in the app (`FILESTORE_REDIRECT_URIS`, whose default carries
+both names — `crates/filestore/src/main.rs`) and both names are rows in
+`common/front-door.nix`. Three places, no guard: `just check` can see the rows and
+the app's default, cannot see the provider, and a name missing from the provider
+fails *at login*, far from any of them. When a name is added or removed, all three
+move together, and `journalctl -u filestore -b | head` prints what the running
+binary knows.
+
 ## Debugging RADIUS (the switch/AP logins, not the web UI)
 
 The outpost is its own container: `docker logs ak-outpost-radius-outpost`. It
@@ -153,7 +206,7 @@ key names are.
 | --- | --- | --- | --- | --- |
 | Grafana (services1) | 3 | `8TMM2mYHBV2YQCovNbgGKbuEp0LJcxo2TjpqNN9s` | sops: `grafana_oidc_client_secret` (runtime secret on services1) | role mapping: `Infra` → GrafanaAdmin, else Viewer |
 | gocardless-dashboard | 33 (name "gocardless-dashboard", slug `gocardless-dashboard`) | `UonE3N21HsJH5ia12zxUSqo8wzoG19Hk6LQbOfBw` | shared env-file secret: `GOCARDLESS_DASHBOARD_OIDC_CLIENT_SECRET` | `Infra` group, from the `groups` scope claim |
-| filestore | 34 (slug `filestore`) | in the shared env-file secret as `FILESTORE_OIDC_CLIENT_ID` | shared env-file secret: `FILESTORE_OIDC_CLIENT_SECRET` | `Infra` |
+| filestore | 34 (slug `filestore`) | in the shared env-file secret as `FILESTORE_OIDC_CLIENT_ID` | shared env-file secret: `FILESTORE_OIDC_CLIENT_SECRET` | `Infra` — **two names, two strict redirect URIs: see "An app served under two names" above** |
 | switch-gui | 35 | in `switch_gui_env_file` as `SWITCH_GUI_OIDC_CLIENT_ID` | `switch_gui_env_file`: `SWITCH_GUI_OIDC_CLIENT_SECRET` | `Infra` |
 | Switches (RADIUS) | `RadiusProvider` pk 7 | — | — | see "Debugging RADIUS" above |
 

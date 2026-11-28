@@ -200,6 +200,8 @@ async fn main() {
             token_url: cfg.oidc_token.clone(),
             introspect_url: cfg.oidc_introspect.clone(),
             redirect_uri: cfg.redirect_uri.clone(),
+            // One name, so one URI: nothing to choose between.
+            redirect_uris: Vec::new(),
             required_group: cfg.required_group.clone(),
         },
         reqwest::Client::builder()

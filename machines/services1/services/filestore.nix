@@ -13,9 +13,15 @@
 #
 # Login is OIDC against authentik restricted to the `Infra` group (same
 # recipe as gocardless-dashboard); the client id/secret live in the shared
-# env-file sops secret.  LAN-only, fronted by nginx as
-# filestore.int.leighhack.org, answered by the router from common/int-dns.nix
-# (it replaces the old commented-out vhost in http.nix).
+# env-file sops secret.  nginx fronts it under **two** names —
+# `filestore.int.leighhack.org` (LAN) and `filestore.leighhack.org` (public) —
+# both answered by the router from `common/int-dns.nix` / served from
+# `common/front-door.nix`, and both `origin` rows, which is what
+# `machines/services1/int-dns.nix` requires a vhost for.  Two names mean two
+# OIDC callback URIs: the app presents the one belonging to the `Host` it was
+# dialled by (`FILESTORE_REDIRECT_URIS`, whose default is the pair here, and
+# whose provider-side twin is authentik's strict redirect-URI list —
+# `docs/authentik-oidc-notes.md`).
 {
   config,
   lib,
@@ -52,6 +58,24 @@
       spaSharedCrates = ["preview"];
       sharedCrates = ["oidc" "service" "build-spa" "preview"];
     }).binary;
+
+  # Two names, one vhost.  The `.int` name is LAN-only because the *door* applies
+  # `LOCAL_NETWORK` to it; the public one takes the door's public default and is
+  # protected by the app's own authentik login.  They are two rows in
+  # `common/front-door.nix` rather than one row with a `serverAliases` entry because
+  # an alias inherits its row's ACL and would have opened the internal name as well;
+  # here they differ only in the name, so the vhost is defined once and given twice
+  # (both rows are `upstream = "origin"`, so `machines/services1/int-dns.nix` wants a
+  # vhost for each — rule 24).
+  filestoreVhost = mkOriginVhost {
+    proxyPass = "http://127.0.0.1:8096";
+    # Uploads are raw request bodies, so the vhost's client_max_body_size must
+    # match the --max-upload above: nginx's default here is 10m, which 413'd
+    # every drag-in upload bigger than that (the popup the UI shows is nginx's
+    # error page, not the app's).  The door applies the same limit on the way in
+    # (`filestoreBodySize` in common/front-door.nix), and it refuses first.
+    bodySize = "${toString (maxUploadBytes / (1024 * 1024))}M";
+  };
 in {
   # The backing store is the /mnt/filestore NFS share on the NAS, so the
   # service must wait for the NAS (common/nas.nix) and keep restarting forever
@@ -84,13 +108,8 @@ in {
     };
   };
 
-  # LAN-only vhost (the binary only listens on 127.0.0.1).
-  services.nginx.virtualHosts."filestore.int.leighhack.org" = mkOriginVhost {
-    proxyPass = "http://127.0.0.1:8096";
-    # Uploads are raw request bodies, so the vhost's client_max_body_size must
-    # match the --max-upload above: nginx's default here is 10m, which 413'd
-    # every drag-in upload bigger than that (the popup the UI shows is nginx's
-    # error page, not the app's).
-    bodySize = "${toString (maxUploadBytes / (1024 * 1024))}M";
+  services.nginx.virtualHosts = {
+    "filestore.int.leighhack.org" = filestoreVhost;
+    "filestore.leighhack.org" = filestoreVhost;
   };
 }

@@ -28,6 +28,20 @@ routable interface. It is never passed in production — the NixOS service runs
 without it, and the suite asserts that a server started without `--no-auth`
 still answers 401.
 
+## The two names, and why one test uses a raw socket
+
+filestore answers on `filestore.int.leighhack.org` (LAN) and
+`filestore.leighhack.org` (public). One login per name is not enough: the
+callback the login presents is chosen from the request's `Host`, so a client that
+came in on the public name is sent back to it (`redirect_uris` in
+`crates/common-rs/oidc`; the provider-side half is in
+`docs/authentik-oidc-notes.md`). `fetch` refuses to set `Host` — it is a forbidden
+header name — so that test uses `http.request` (`rawGet` in `suite.mjs`). It reads
+the `303`'s `Location` and asserts the `redirect_uri` inside it, for both names,
+for a `Host` that is not ours (which must fall back to a registered URI rather
+than echo the header), and for `X-Forwarded-Host` overriding a rewritten `Host`,
+which is how the app sees a client behind the front door.
+
 ## Playwright on NixOS
 
 Playwright's own browser download is unwrapped and cannot find `libglib`, so

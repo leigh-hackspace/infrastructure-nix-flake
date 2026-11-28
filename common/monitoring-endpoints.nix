@@ -370,6 +370,18 @@
       name = "Door Entry Management System";
       url = "https://doors.leighhack.org";
     })
+    # The public filestore name, checked from inside the building out through the
+    # WAN and back in — which is the whole point of it existing.  A public vhost with
+    # no DNS record passes every gate in this repo (`docs/follow-ups.md`, closed
+    # 2026-11-16 after two `status.*` names sat NXDOMAIN for months, and
+    # `docs/network-upgrade-runbook.md` has the lesson); the one thing that finds one
+    # is something dialling the name, so the name gets dialled.  Red here means the
+    # record, the certificate, the door, the origin or the app is down, in that order
+    # of likelihood — and a 200 on `/` is only the SPA, not a logged-in session.
+    (mkHttp {
+      name = "Filestore (public)";
+      url = "https://filestore.leighhack.org";
+    })
     # kuma "ignore TLS" was set on this one.
     (mkHttp {
       name = "Unifi Controller";

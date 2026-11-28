@@ -1,8 +1,9 @@
 //! axum server: the JSON API (session-gated), the OIDC endpoints, the
 //! streaming downloads (file / ZIP / preview) and the embedded SPA.
 //!
-//! This is an internal LAN-only service fronted by nginx (forceSSL + LAN
-//! ACL), so the server itself is plain HTTP on 127.0.0.1.
+//! This is an internal service fronted by nginx (forceSSL + LAN ACL on the
+//! `*.int` name, forceSSL and no ACL on the public one, which is gated by the
+//! authentik login below), so the server itself is plain HTTP on 127.0.0.1.
 
 use std::future::Future;
 use std::io::{self, Read};
@@ -275,9 +276,29 @@ async fn dev_login(State(shared): State<Shared>) -> Response {
     }
 }
 
-async fn login(State(shared): State<Shared>) -> Response {
-    let (url, _state) = shared.oidc.begin_login();
+async fn login(State(shared): State<Shared>, headers: HeaderMap) -> Response {
+    // Which name the client used decides which callback URI the login presents:
+    // a client that came in on the public name has to come back to it, because
+    // the `.int` name is a private address as far as it is concerned.  The
+    // fallback is the configured default, so a request with no usable host
+    // header still lands on a registered URI.
+    let (url, _state) = shared.oidc.begin_login_for(request_host(&headers).as_deref());
     (StatusCode::SEE_OTHER, [(header::LOCATION, url)]).into_response()
+}
+
+/// The name the client dialled, from the two headers nginx leaves honest.
+/// `X-Forwarded-Host` wins: on this network the front door is the only thing
+/// that reaches this socket, and it forwards the client's own `Host` — but the
+/// forwarded header is the one that survives a proxy that rewrites `Host` for
+/// its own purposes, and both are `$host` at the door.  An empty value is `None`
+/// rather than a name that matches nothing, so the caller's fallback is used.
+fn request_host(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("X-Forwarded-Host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 async fn logout(State(shared): State<Shared>, headers: axum::http::HeaderMap) -> Response {
@@ -885,8 +906,8 @@ fn parse_range(value: Option<&header::HeaderValue>, size: u64) -> Option<(u64, u
 
 #[cfg(test)]
 mod tests {
-    use super::parse_range;
-    use axum::http::HeaderValue;
+    use super::{parse_range, request_host};
+    use axum::http::{HeaderMap, HeaderValue};
 
     fn r(spec: &str, size: u64) -> Option<(u64, u64)> {
         parse_range(Some(&HeaderValue::from_str(spec).unwrap()), size)
@@ -927,6 +948,41 @@ mod tests {
         assert_eq!(kind("report.pdf"), Some(Kind::Pdf));
         assert_eq!(kind("Makefile"), Some(Kind::Text));
         assert_eq!(content_type("a.svg"), Some("image/svg+xml"));
+    }
+
+    /// Which callback the login presents is decided by the name the client used,
+    /// and this is the half that reads it.  Both names answer from one process, so
+    /// a `Host` that reached the OIDC layer wrongly is a public client bounced to
+    /// a private address (`crates/common-rs/oidc` owns the choice itself).
+    #[test]
+    fn the_host_header_names_the_login() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_static("filestore.leighhack.org"),
+        );
+        assert_eq!(
+            request_host(&h).as_deref(),
+            Some("filestore.leighhack.org")
+        );
+        // A proxy's copy wins over a rewritten `Host`.
+        h.insert(
+            "X-Forwarded-Host",
+            HeaderValue::from_static("filestore.int.leighhack.org"),
+        );
+        assert_eq!(
+            request_host(&h).as_deref(),
+            Some("filestore.int.leighhack.org")
+        );
+    }
+
+    #[test]
+    fn no_host_header_is_no_host_rather_than_an_empty_name() {
+        let h = HeaderMap::new();
+        assert_eq!(request_host(&h), None);
+        let mut h = HeaderMap::new();
+        h.insert("X-Forwarded-Host", HeaderValue::from_static("   "));
+        assert_eq!(request_host(&h), None, "blank is not a name");
     }
 }
 

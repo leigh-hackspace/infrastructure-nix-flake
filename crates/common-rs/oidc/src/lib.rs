@@ -13,6 +13,27 @@
 //! resulting `Session` into a cookie.  See the Authentik section of AGENTS.md
 //! for the provider-side contract (S256 challenge must be unpadded, and the
 //! `groups` claim only appears if the provider has a ScopeMapping child row).
+//!
+//! ## An app served under more than one name
+//!
+//! `redirect_uri` is not a per-app constant, it is a per-**request** fact: the
+//! browser must come back to the name it used.  `filestore` is the one app here
+//! with two names (`filestore.int.leighhack.org` on the LAN and
+//! `filestore.leighhack.org` from outside), and a login that always presents the
+//! `.int` URI is a login a public client cannot finish — the LAN's resolver
+//! answers that name with a private address.  So `OidcConfig` carries the set of
+//! URIs the app may use (`redirect_uris`) and `begin_login_for` picks one by the
+//! `Host` the client dialled, with `redirect_uri` as the fallback.
+//!
+//! Two things make that safe rather than a host-header trap.  Only a URI from
+//! the configured set can ever be presented — a spoofed `Host` selects an
+//! attacker's callback at nothing, because no such URI is in the list — and the
+//! list is mirrored on the provider, where authentik's **strict** redirect-URI
+//! matching is the second gate.  A mismatch is a failed login, never a bypass.
+//! The URI is therefore stored *with* the PKCE verifier when the login begins
+//! and read back from there at the token exchange: the value the code was issued
+//! to is the value that must be sent, so the two halves of one login cannot
+//! disagree even if the callback arrives on the other name.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -32,6 +53,10 @@ pub struct Session {
 
 pub struct Pending {
     pub verifier: String,
+    /// The `redirect_uri` this login was started with, replayed at the token
+    /// exchange: the code was issued to it, and an exchange that names a
+    /// different one is an `invalid_grant`.
+    pub redirect_uri: String,
     /// unix seconds; entries older than 10 min are dropped.
     pub created: i64,
 }
@@ -50,8 +75,14 @@ pub struct OidcConfig {
     pub token_url: String,
     /// e.g. https://id.leighhack.org/application/o/introspect/
     pub introspect_url: String,
-    /// e.g. https://filestore.int.leighhack.org/auth/callback
+    /// The URI presented when the request's host matches none of
+    /// `redirect_uris` — usually the app's `*.int` name, so a stray or spoofed
+    /// `Host` lands on a registered URI rather than on nothing.
     pub redirect_uri: String,
+    /// Every URI this app may present, one per name it is served under, each of
+    /// them also registered with authentik.  An app with one name passes one
+    /// entry (or just relies on `redirect_uri`).
+    pub redirect_uris: Vec<String>,
     /// authentik group required for login.
     pub required_group: String,
 }
@@ -126,6 +157,36 @@ fn basic_credentials(user: &str, password: &str) -> String {
         .to_string()
 }
 
+/// The authority part of a redirect URI, normalised: `https://a.example:443/x` →
+/// `a.example`.  Returns `None` for a string with no `://`, i.e. one that is not
+/// an absolute URI at all — a relative `redirect_uri` would be a bug in the
+/// caller's config, and matching it against a `Host` would be meaningless.
+fn uri_authority(uri: &str) -> Option<String> {
+    let rest = uri.split_once("://").map(|(_, r)| r)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    Some(normalize_authority(authority))
+}
+
+/// Lowercase, no trailing dot, no default port.  `Host` at the origin is nginx's
+/// `$host`, which is already lowercased and never carries the port; the extra
+/// rules are so that a hand-written `Host:` in a test, or a `curl` that sends the
+/// absolute form, compares equal to the same name written by a browser.
+fn normalize_authority(s: &str) -> String {
+    let s = s.trim().to_ascii_lowercase().trim_end_matches('.').to_string();
+    match s.rsplit_once(':') {
+        Some((host, port)) if port == "80" || port == "443" => host.to_string(),
+        _ => s,
+    }
+}
+
+/// The host a request came in on, from an `X-Forwarded-Host`/`Host` value.  Only
+/// the first element of a comma-separated list is considered: that list is
+/// appended to by each proxy that sees the request, so the first is the client's
+/// own, which is the one the browser would return to.
+pub fn host_of(header_value: &str) -> String {
+    normalize_authority(header_value.split(',').next().unwrap_or_default())
+}
+
 pub struct AuthError(pub String);
 
 #[derive(Debug, Deserialize)]
@@ -188,8 +249,40 @@ impl Oidc {
         &self.cfg.cookie_name
     }
 
+    /// The URI to present for a request that came in on `host` (the value of
+    /// `X-Forwarded-Host`, which the front door sets from the client's `Host`,
+    /// or the `Host` itself).  Matching is on the URI's authority, so an app
+    /// configured with `https://a/auth/callback` answers `Host: a`.  Anything
+    /// unrecognised — including an absolute form with a port, a trailing dot, or
+    /// an attacker's value — gets the configured default.
+    pub fn redirect_uri_for(&self, host: Option<&str>) -> String {
+        if let Some(want) = host.map(host_of) {
+            for uri in self
+                .cfg
+                .redirect_uris
+                .iter()
+                .chain(std::iter::once(&self.cfg.redirect_uri))
+            {
+                if uri_authority(uri).as_deref() == Some(want.as_str()) {
+                    return uri.clone();
+                }
+            }
+        }
+        self.cfg.redirect_uri.clone()
+    }
+
+    /// Step 1 for an app with more than one name: as `begin_login`, but the
+    /// redirect URI is the one belonging to the name the client used.
+    pub fn begin_login_for(&self, host: Option<&str>) -> (String, String) {
+        self.start_login(self.redirect_uri_for(host))
+    }
+
     /// Step 1: build the /authorize/ redirect and remember the PKCE verifier.
     pub fn begin_login(&self) -> (String, String) {
+        self.start_login(self.cfg.redirect_uri.clone())
+    }
+
+    fn start_login(&self, redirect_uri: String) -> (String, String) {
         let state = random_hex(16);
         let verifier = base64url(&random_bytes(32));
         let challenge = pkce_challenge(&verifier);
@@ -201,6 +294,7 @@ impl Oidc {
             state.clone(),
             Pending {
                 verifier,
+                redirect_uri: redirect_uri.clone(),
                 created: now,
             },
         );
@@ -213,7 +307,7 @@ impl Oidc {
             "{}?client_id={}&redirect_uri={}&response_type=code&scope=openid profile email groups&state={}&code_challenge={}&code_challenge_method=S256",
             self.cfg.authorize_url,
             urlencoding::encode(&self.cfg.client_id),
-            urlencoding::encode(&self.cfg.redirect_uri),
+            urlencoding::encode(&redirect_uri),
             urlencoding::encode(&state),
             urlencoding::encode(&challenge),
         );
@@ -227,13 +321,12 @@ impl Oidc {
         code: &str,
         state: &str,
     ) -> Result<(String, Session), AuthError> {
-        let verifier = self
+        let pending = self
             .pending
             .lock()
             .unwrap()
             .remove(state)
-            .ok_or_else(|| AuthError("unknown or expired state — start login again".to_string()))?
-            .verifier;
+            .ok_or_else(|| AuthError("unknown or expired state — start login again".to_string()))?;
 
         // Token exchange.  authentik accepts client credentials in the request
         // body (client_secret_post) as well as basic auth; we send both to be
@@ -245,8 +338,8 @@ impl Oidc {
             .form(&[
                 ("grant_type", "authorization_code"),
                 ("code", code),
-                ("code_verifier", verifier.as_str()),
-                ("redirect_uri", self.cfg.redirect_uri.as_str()),
+                ("code_verifier", pending.verifier.as_str()),
+                ("redirect_uri", pending.redirect_uri.as_str()),
                 ("client_id", self.cfg.client_id.as_str()),
                 ("client_secret", self.cfg.client_secret.as_str()),
             ])
@@ -387,6 +480,10 @@ mod tests {
             token_url: "https://id.example/application/o/token/".into(),
             introspect_url: "https://id.example/application/o/introspect/".into(),
             redirect_uri: "https://app.example/auth/callback".into(),
+            redirect_uris: vec![
+                "https://app.example/auth/callback".into(),
+                "https://app-public.example/auth/callback".into(),
+            ],
             required_group: "Infra".into(),
         }
     }
@@ -445,11 +542,114 @@ mod tests {
             "stale".into(),
             Pending {
                 verifier: "v".into(),
+                redirect_uri: "https://app.example/auth/callback".into(),
                 created: now_secs() - PENDING_TTL - 1,
             },
         );
         o.begin_login();
         assert!(!o.pending.lock().unwrap().contains_key("stale"));
+    }
+
+    /// The two-names case (`filestore`: `.int` on the LAN, bare public name from
+    /// outside).  A login that always presents one URI is a login a client on the
+    /// other name cannot finish, because it is sent to a host it cannot resolve.
+    #[test]
+    fn begin_login_for_presents_the_uri_of_the_name_the_client_used() {
+        let o = oidc();
+        let (url, _) = o.begin_login_for(Some("app-public.example"));
+        assert!(
+            url.contains("redirect_uri=https%3A%2F%2Fapp-public.example%2Fauth%2Fcallback"),
+            "public name did not get its own callback: {url}"
+        );
+        let (url, _) = o.begin_login_for(Some("app.example"));
+        assert!(
+            url.contains("redirect_uri=https%3A%2F%2Fapp.example%2Fauth%2Fcallback"),
+            "internal name did not get its own callback: {url}"
+        );
+    }
+
+    /// A `Host` nobody configured must not become a URI.  This is the guard
+    /// against the host-header trap: the worst a spoofed `Host` can do is select
+    /// the default, which is registered.
+    #[test]
+    fn an_unconfigured_host_selects_the_default_and_never_the_attacker() {
+        let o = oidc();
+        for evil in [
+            "attacker.example",
+            "app.example.attacker.example",
+            "app.example.evil",
+            "",
+            "    ",
+        ] {
+            assert_eq!(
+                o.redirect_uri_for(Some(evil)),
+                "https://app.example/auth/callback",
+                "host {evil:?} selected something else"
+            );
+        }
+        // No host header at all is the same safe answer.
+        assert_eq!(o.redirect_uri_for(None), o.config().redirect_uri.clone());
+    }
+
+    /// `Host` is written by several hands — nginx lowercases `$host`, `curl` may
+    /// send the absolute form with a port, and a browser may append the root
+    /// dot.  All of them name the same app and must get the same URI.
+    #[test]
+    fn host_matching_tolerates_case_port_and_the_proxy_list() {
+        let o = oidc();
+        for h in [
+            "App-Public.Example",
+            "app-public.example:443",
+            "app-public.example.",
+            "app-public.example, 10.3.1.1",
+            "  app-public.example  ",
+        ] {
+            assert_eq!(
+                o.redirect_uri_for(Some(h)),
+                "https://app-public.example/auth/callback",
+                "{h:?} did not match"
+            );
+        }
+        // A non-default port is part of the name, so it must not be stripped.
+        assert_eq!(
+            o.redirect_uri_for(Some("app-public.example:8443")),
+            "https://app.example/auth/callback"
+        );
+    }
+
+    /// The URI is chosen at /authorize/ time and must still be the same one at
+    /// the token exchange, wherever the callback itself arrived — so it travels
+    /// in the pending entry rather than being re-read from config.
+    #[test]
+    fn a_login_carries_its_redirect_uri_from_begin_to_finish() {
+        let o = oidc();
+        let (_, state) = o.begin_login_for(Some("app-public.example"));
+        let stored = o
+            .pending
+            .lock()
+            .unwrap()
+            .get(&state)
+            .map(|p| p.redirect_uri.clone());
+        assert_eq!(
+            stored.as_deref(),
+            Some("https://app-public.example/auth/callback"),
+            "the pending login did not remember which name it began on"
+        );
+    }
+
+    #[test]
+    fn uri_authority_is_the_name_and_nothing_else() {
+        for (uri, want) in [
+            ("https://app.example/auth/callback", "app.example"),
+            ("https://app.example:443/auth/callback", "app.example"),
+            ("http://app.example:8080/x", "app.example:8080"),
+            ("https://APP.example/a?b=c", "app.example"),
+        ] {
+            assert_eq!(uri_authority(uri).as_deref(), Some(want), "{uri}");
+        }
+        // A relative URI is a config bug, and matching it against a Host would
+        // be meaningless, so it matches nothing at all.
+        assert_eq!(uri_authority("/auth/callback"), None);
     }
 
     #[test]
@@ -532,6 +732,7 @@ mod tests {
             "old".into(),
             Pending {
                 verifier: "v".into(),
+                redirect_uri: "https://app.example/auth/callback".into(),
                 created: now_secs() - PENDING_TTL - 1,
             },
         );

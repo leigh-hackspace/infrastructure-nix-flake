@@ -14,6 +14,7 @@ import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -166,6 +167,28 @@ async function startServer(args, port) {
   }
   p.kill();
   throw new Error(`server on ${port} did not start`);
+}
+
+// A raw HTTP/1.1 GET with headers the browser API will not let you set.  `fetch`
+// refuses to send `Host` (it is a forbidden header name), and which name the
+// login presents is decided by exactly that header, so the OIDC tests below need
+// the socket-level form.  Redirects are not followed: the 303 *is* the answer.
+function rawGet(port, urlPath, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: '127.0.0.1', port, path: urlPath, method: 'GET', headers },
+      (res) => {
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.on('end', () =>
+          resolve({ status: res.statusCode, location: res.headers.location ?? '', body }),
+        );
+      },
+    );
+    req.on('error', reject);
+    req.setTimeout(10000, () => req.destroy(new Error(`GET ${urlPath} timed out`)));
+    req.end();
+  });
 }
 
 const abs = (rel) => path.join(ROOT, rel);
@@ -1185,6 +1208,55 @@ test('auth guard: without --no-auth the API is still session-gated', async () =>
     assert.equal(r.status, 401, 'an unauthenticated request is rejected');
     const d = await fetch(`http://127.0.0.1:${port}/auth/dev-login`);
     assert.equal(d.status, 404, 'the dev-login mint is off without --dev-user');
+  } finally {
+    p.kill();
+  }
+});
+
+// Two names, one process: `filestore.int.leighhack.org` on the LAN and
+// `filestore.leighhack.org` from outside (both rows in common/front-door.nix).
+// Each login has to come back to the name it left from — the `.int` name answers
+// with a private address to anyone off the LAN, so a login that always presented
+// it is a login a public client cannot finish.  authentik's provider has both
+// URIs registered (docs/authentik-oidc-notes.md), which is the half this suite
+// cannot see and the reason the third case below matters: a name that is *not*
+// one of ours must fall back to a registered URI rather than echo the Host.
+test('auth: each name presents its own callback URI', async () => {
+  const env = path.join(WORKDIR, 'two-names.env');
+  fs.writeFileSync(env, 'FILESTORE_OIDC_CLIENT_ID=x\nFILESTORE_OIDC_CLIENT_SECRET=y\n');
+  const port = 18101;
+  const p = await startServer(['--root', ROOT, '--env-file', env, '--port', String(port)], port);
+  // The Rust side percent-encodes with `urlencoding`, whose unreserved set is
+  // RFC 3986's; `encodeURIComponent` leaves only `!'()*` additionally unescaped,
+  // and none of them appear in these URIs, so the two agree on what is compared.
+  const enc = (u) => encodeURIComponent(u);
+  const cases = [
+    ['filestore.int.leighhack.org', 'https://filestore.int.leighhack.org/auth/callback'],
+    ['filestore.leighhack.org', 'https://filestore.leighhack.org/auth/callback'],
+    ['attacker.example', 'https://filestore.int.leighhack.org/auth/callback'],
+  ];
+  try {
+    for (const [host, want] of cases) {
+      const r = await rawGet(port, '/auth/login', { Host: host });
+      assert.equal(r.status, 303, `${host}: the login is a redirect`);
+      assert.ok(
+        r.location.includes(`redirect_uri=${enc(want)}`),
+        `${host}: expected ${want} in ${r.location}`,
+      );
+    }
+    // The front door forwards the client's name in X-Forwarded-Host as well, and
+    // that is the one the app reads when a proxy is in front of it.  The Host
+    // here is the socket's own address, i.e. what a rewriting proxy might leave.
+    const fwd = await rawGet(port, '/auth/login', {
+      Host: `127.0.0.1:${port}`,
+      'X-Forwarded-Host': 'filestore.leighhack.org',
+    });
+    assert.ok(
+      fwd.location.includes(
+        `redirect_uri=${enc('https://filestore.leighhack.org/auth/callback')}`,
+      ),
+      `X-Forwarded-Host did not decide the callback: ${fwd.location}`,
+    );
   } finally {
     p.kill();
   }

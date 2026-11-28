@@ -379,12 +379,21 @@ painted check); `crates/network-status/tests/README.md` has why both are needed.
 
 Rust (axum + reqwest) on services1. JSON API (`/api/list`, `/api/search`,
 `/api/mkdir|create|rename|copy|delete|upload|download|zip|preview`,
-`/api/whoami`) on 127.0.0.1:8096 plus a Dioxus SPA at
-`filestore.int.leighhack.org` (LAN-only vhost,
+`/api/whoami`) on 127.0.0.1:8096 plus a Dioxus SPA at **two** names —
+`filestore.int.leighhack.org` (LAN) and `filestore.leighhack.org` (public) — both
+`origin` rows in `common/front-door.nix`, both vhosts in
 `machines/services1/services/filestore.nix`; it replaced the old apps1:8001
 deployment). OIDC via authentik, `Infra` gate (provider pk 34, app slug
 `filestore`); client id/secret are `FILESTORE_OIDC_CLIENT_ID` /
 `FILESTORE_OIDC_CLIENT_SECRET` in the shared env-file secret.
+
+Two names, one login: the app presents the callback URI of the `Host` it was
+dialled by, and that URI has to be registered on the provider — the mechanics, the
+ORM recipe and why the public row has no `sso` are in
+`docs/authentik-oidc-notes.md` ("An app served under two names") and the row
+comment in `common/front-door.nix`. The public name is what the app's own
+`Infra` gate is protecting from the internet, so it is the row to think about
+before adding another.
 
 **Escape hatches, both testing-only, both refused in production:**
 `--dev-user <name>` (pretend to be a user) is never passed in production;
