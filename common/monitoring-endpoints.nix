@@ -173,34 +173,59 @@
   # --- the grammar gatus accepts, asserted here rather than hoped for ----------
   #
   # Every condition the three helpers above emit has to be a string gatus's own parser
-  # accepts, and nothing in this repo can see that parser: a condition gatus dislikes is
-  # not a warning, it is gatus exiting 2 at activation, which fails the whole `switch` on
-  # the one box that decides whether anything is *reported* as broken.  Measured 2026-11-28
-  # on services1 with the box's own binary (`gatus --config` over scratch configs, `web.port`
-  # moved off 8999): `[BODY] == pat(*"cards"*)`, `[BODY] =~ "cards"`, `[BODY] =~ cards`,
-  # `[STATUS] >= 200 && [STATUS] < 300` and `[RESPONSE_TIME] < 1000` all parse.  What did not
-  # was the string `''"[BODY] =~ \"cards\""''` renders to — `"[BODY] =~ \"cards\""`, a scalar
-  # that *begins with a quote character* and carries literal backslashes — and that one cost a
-  # failed activation on the monitor, with every eval gate green.
+  # accepts, and nothing in this repo can see that parser: a condition gatus dislikes is not
+  # a warning, it is gatus exiting 2 at activation, which fails the whole `switch` on the one
+  # box whose job is to say when something is broken.  Two activations were lost to it today,
+  # with every eval gate green in between, so the vocabulary below is a measurement.
   #
-  # So the rule is the shape of the fault, spelled without a regex on purpose: the first
-  # space-separated token is a bracketed key, the second is a comparator gatus has, a third
-  # token exists, and no backslash is anywhere in the string.  `builtins.match` is not used
-  # because this pinned Nix refuses `\]` as an invalid regular expression (measured the same
-  # day, while writing this) and a guard whose own syntax is the surprise is a bad trade.
+  # MEASURED 2026-11-28 on services1, gatus 5.38.0, the box's own binary and its own
+  # generated config, one condition swapped per run:
+  #
+  #   B=/nix/store/…-gatus-5.38.0/bin/gatus          # `systemctl show gatus.service -p
+  #                                                   ExecStart --value` gives it
+  #   C=$(systemctl show gatus.service -p Environment --value | tr ' ' '\n' \
+  #        | sed -n 's/^GATUS_CONFIG_PATH=//p')       # the config file, from the unit
+  #   sed "s|'<the live condition>'|'<candidate>'|" "$C" > /tmp/q.yaml
+  #   GATUS_CONFIG_PATH=/tmp/q.yaml timeout 4 "$B" 2>&1 | grep -m1 "invalid condition"
+  #
+  # accepted: ==  !=  >  <  >=  <=        keys `[BODY]` and `{BODY}` both parse, and
+  #           `pat(*"stale":null*)` as a value (the lease row, running for weeks)
+  # refused:  =~  !~  ~                   `invalid condition format: does not match
+  #           '<VALUE> <COMPARATOR> <VALUE>'`
+  #
+  # **The first probe said the opposite, and was wrong for a full deploy.** It passed
+  # `--config /tmp/x.yaml`, which this binary has no such flag for — the unit sets
+  # `GATUS_CONFIG_PATH` — so the binary read something else and every candidate came back
+  # "no complaint". The tell was that the probe could not reproduce the failure already in
+  # the journal. A probe that cannot fail is not a measurement, and the sentence belongs
+  # here because the trap is generic: verify the harness on the known-bad case before
+  # believing it on the unknown one.
+  #
+  # So the rule is that vocabulary, spelled without a regex on purpose: the first
+  # space-separated token is a key in `[ ]` or `{ }`, the second is one of the six
+  # comparators above, a third token exists, and no backslash is anywhere in the string — a
+  # backslash is the signature of the other fault today, `''"[BODY] =~ \"cards\""''`, which
+  # Nix renders to the YAML scalar `"[BODY] =~ \"cards\""`: a condition that *begins with a
+  # quote character*. `builtins.match` is not used because this pinned Nix refuses `\]` as
+  # an invalid regular expression (measured the same day while writing this), and a guard
+  # whose own syntax is the surprise is a bad trade.
   #
   # WHAT IT DOES NOT PROVE: that the *value* means anything to gatus, that the endpoint's URL
-  # answers, or that `cards` is the substring worth pinning.  It is a grammar check; the run
-  # time facts stay in gatus's own log.
-  comparators = ["==" "!=" "=~" "!~" ">=" "<=" ">" "<"];
+  # answers, or that `cards` is the substring worth pinning. It is a grammar check over the
+  # vocabulary above, and the run-time facts stay in gatus's own log.
+  comparators = ["==" "!=" ">=" "<=" ">" "<"];
   goodCondition = c: let
     parts = lib.strings.splitString " " c;
+    key = builtins.head parts;
+    bracketed =
+      (lib.strings.hasPrefix "[" key && lib.strings.hasSuffix "]" key)
+      || (lib.strings.hasPrefix "{" key && lib.strings.hasSuffix "}" key);
   in
     builtins.length parts
     >= 3
-    && lib.strings.hasPrefix "[" (builtins.head parts)
-    && lib.strings.hasSuffix "]" (builtins.head parts)
+    && bracketed
     && builtins.elem (builtins.elemAt parts 1) comparators
+    && builtins.elemAt parts 2 != ""
     && !lib.strings.hasInfix "\\" c;
   conditionProblems = builtins.concatMap (e: map (c: "${e.name}: `${c}`") (bad e)) list;
   bad = e: builtins.filter (c: !goodCondition c) e.conditions;
@@ -336,19 +361,15 @@
     # the expected green means "a probe has run since boot", and the 5-min timer's own
     # accuracy plus a 60 s check interval leaves a fresh boot a couple of minutes of red.
     # `extraConditions` pins the shape, because a state file whose `cards` array vanished
-    # would still be a 200 and an empty page would look like a fleet that runs nothing.
-    # The value is **unquoted** on purpose: the first version of this line was
-    # `''"[BODY] =~ \"cards\""''`, which Nix rendered to the YAML scalar
-    # `'"[BODY] =~ \"cards\""'` — a string that *begins with a quote character* — and
-    # gatus 5.38.0 refused to start over it (`invalid condition format: does not match
-    # '<VALUE> <COMPARATOR> <VALUE>'`), which failed the whole `switch` at activation on
-    # 2026-11-28: every eval gate passed and the monitor was the only thing that read the
-    # grammar. `common/check-gatus-conditions.nix` is that guard now.
+    # would still be a 200 and an empty page would look like a fleet that runs nothing. The
+    # spelling is the measured one: `pat()` with `==`, quoted like the lease row's value, and
+    # no `=~` — gatus has no such comparator. See the grammar block above `list` for the
+    # measurement, the two activations this cost, and the probe that got it wrong first.
     (mkHttp {
       name = "LLM inventory (services1, /state)";
       url = "https://llm.int.leighhack.org/state";
       group = "Inference";
-      extraConditions = ["[BODY] =~ cards"];
+      extraConditions = [''[BODY] == pat(*"cards"*)''];
     })
 
     # --- Top-level ---------------------------------------------------
