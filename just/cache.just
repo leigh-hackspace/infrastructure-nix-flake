@@ -38,11 +38,18 @@ cache-status:
     #!/usr/bin/env bash
     set -euo pipefail
     echo "=== hub {{ HUB }}"
+    # `du -L`, not plain `du`: the roots are symlinks, and without -L this counted the links —
+    # "701 paths, 2.1M" for a cache holding gigabytes, under a header that says this number *is*
+    # the cache's disk cost.
     timeout 40 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
-      'echo "  rooted: $(find /nix/var/nix/gcroots/infra-cache -xdev -type l 2>/dev/null | wc -l) paths, $(du -shc /nix/var/nix/gcroots/infra-cache 2>/dev/null | tail -1 | cut -f1)"; df --output=avail -BG / | tail -1 | sed "s/^/  free on hub:/"; for d in /nix/var/nix/gcroots/infra-cache/*/; do [ -d "$d" ] || continue; printf "  %-12s %5s paths, newest %s\n" "$(basename "$d")" "$(ls "$d" | wc -l)" "$(ls -t "$d" 2>/dev/null | head -1 | cut -c1-46)"; done' \
+      'echo "  rooted: $(find /nix/var/nix/gcroots/infra-cache -xdev -type l 2>/dev/null | wc -l) paths, $(du -shcL /nix/var/nix/gcroots/infra-cache 2>/dev/null | tail -1 | cut -f1)"; df --output=avail -BG / | tail -1 | sed "s/^/  free on hub:/"; for d in /nix/var/nix/gcroots/infra-cache/*/; do [ -d "$d" ] || continue; printf "  %-12s %5s paths, newest %s\n" "$(basename "$d")" "$(ls "$d" | wc -l)" "$(ls -t "$d" 2>/dev/null | head -1 | cut -c1-46)"; done' \
       || echo "  hub unreachable"
     echo "=== here ($(hostname))"
-    echo "  spool: $(wc -l < /var/lib/infra-build-cache/spool 2>/dev/null || echo 0) path(s) waiting"
+    if [ -r /var/lib/infra-build-cache/spool ]; then
+        echo "  spool: $(wc -l < /var/lib/infra-build-cache/spool) path(s) waiting"
+    else
+        echo "  spool: none — this box publishes nothing (infra.buildCache.push = false?)"
+    fi
     journalctl -u infra-cache-push --no-pager -n 3 -o cat 2>/dev/null | sed 's/^/  /' || echo "  (nothing published from this box yet)"
 
 # Publish what this box has built now, instead of waiting for the 15-minute timer.
