@@ -1,15 +1,16 @@
 //! `network-status` web UI — a Dioxus (wasm) SPA, the front end of the router's dashboard
 //! at `network-info.int.leighhack.org`.
 //!
-//! One page, five tabs, by question: what the router is doing right now (overview), what
+//! One page, six tabs, by question: what the router is doing right now (overview), what
 //! the WAN supervisor chose and why (`wan.rs`), what the connection table says
-//! (`connections.rs`), what the DHCP leases say (`leases.rs`), and which interface is
-//! doing it (`charts.rs` + `panels.rs`). The tabs are not by widget — the reason is in
-//! `app.rs`.
+//! (`connections.rs`), what the DHCP leases say (`leases.rs`), which servers are up and
+//! which are dark (`servers.rs`), and which interface is doing it (`charts.rs` +
+//! `panels.rs`). The tabs are not by widget — the reason is in `app.rs`.
 //!
 //! Modules: `api` (the wire contract + fetch), `state` (signals, the poll, the listeners),
 //! `format` (number/duration/time), `chart` (the canvas drawing), `charts` (the chart
-//! components), `panels` (header/banner/cards/issues), `connections`, `leases`, `wan`, `app`.
+//! components), `panels` (header/banner/cards/issues), `connections`, `leases`, `servers`,
+//! `wan`, `app`.
 //!
 //! The port from SolidJS is 2026-10-30; `README.md` keeps what the port had to preserve
 //! and the two things it changed on purpose.
@@ -22,6 +23,7 @@ mod connections;
 mod format;
 mod leases;
 mod panels;
+mod servers;
 mod state;
 mod wan;
 

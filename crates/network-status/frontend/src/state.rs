@@ -17,7 +17,9 @@ use gloo_timers::future::sleep;
 use js_sys::Date;
 use wasm_bindgen::prelude::*;
 
-use crate::api::{self, Config, ConnResponse, History, LeaseResponse, Snapshot, WanStatus};
+use crate::api::{
+    self, Config, ConnResponse, History, LeaseResponse, ServersResponse, Snapshot, WanStatus,
+};
 
 /// Rolling window, in samples. The old number, kept: the sparklines draw 90 points and
 /// the main chart 120, so 300 keeps both fed without a scrollback the page cannot draw.
@@ -38,11 +40,12 @@ pub fn default_config() -> Config {
 /// The tabs, in order. `id` is what the URL fragment names — a bookmark of `#leases`
 /// opens on leases — and `label` is what the tab prints. The tabs are by *question*, not
 /// by widget; the reason is in `app.rs`.
-pub const PANELS: [(&str, &str); 5] = [
+pub const PANELS: [(&str, &str); 6] = [
     ("overview", "Overview"),
     ("uplink", "Uplink"),
     ("connections", "Connections"),
     ("leases", "DHCP leases"),
+    ("servers", "Servers"),
     ("network", "Interfaces & issues"),
 ];
 
@@ -98,6 +101,10 @@ pub struct Store {
     /// status file yet (or this backend was built without `--wan-status`).
     pub wan: Signal<Option<WanStatus>>,
     pub wan_err: Signal<Option<String>>,
+    /// The Servers tab, read from `/api/servers`.  `None` means the tab is off or the
+    /// first poll has not answered.
+    pub servers: Signal<Option<ServersResponse>>,
+    pub servers_err: Signal<Option<String>>,
     /// The snapshot's own failure, either the `error` the backend reported or the reason
     /// the request did not answer. The banner reads this.
     pub snap_err: Signal<Option<String>>,
@@ -135,6 +142,8 @@ impl Store {
             leases_err: Signal::new(None),
             wan: Signal::new(None),
             wan_err: Signal::new(None),
+            servers: Signal::new(None),
+            servers_err: Signal::new(None),
             snap_err: Signal::new(None),
             controls: Signal::new(ConnControls {
                 min_age: -1,
@@ -280,6 +289,22 @@ impl Store {
                 self.wan_err.set(None);
             }
             Err(e) => self.wan_err.set(Some(e)),
+        }
+    }
+
+    /// The Servers tab.  Its verdicts rest on a bounded dial of each box's own
+    /// status dashboard, so it is the slowest poll on the page — but bounded
+    /// for the *answer*, not per target: `servers.rs::build` dials in parallel
+    /// and reads the tracker before it starts, so the worst case is one
+    /// `--status-timeout` rather than one per server, and the lock the sampler
+    /// needs is never held across a dial.
+    pub async fn poll_servers(mut self) {
+        match api::get_json::<ServersResponse>("/api/servers").await {
+            Ok(r) => {
+                self.servers.set(Some(r));
+                self.servers_err.set(None);
+            }
+            Err(e) => self.servers_err.set(Some(e)),
         }
     }
 
@@ -445,6 +470,7 @@ pub fn start(mut store: Store) {
         loop {
             store.poll().await;
             store.poll_wan().await;
+            store.poll_servers().await;
             store.poll_conns().await;
             store.poll_leases().await;
             let n = *store.tick.peek();

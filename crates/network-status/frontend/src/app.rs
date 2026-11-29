@@ -28,6 +28,7 @@ use dioxus::prelude::*;
 use crate::charts::{BwCard, ConnChart, LoadChart};
 use crate::connections::ConnectionsPanel;
 use crate::leases::LeasesPanel;
+use crate::servers::ServersPanel;
 use crate::panels::{Banner, Header, IfaceCards, Issues};
 use crate::state::{PANELS, Store, start};
 use crate::wan::WanPanel;
@@ -110,6 +111,9 @@ fn panel(store: Store, id: &str) -> Element {
         }
         "leases" => {
             rsx! { LeasesPanel { store: store } }
+        }
+        "servers" => {
+            rsx! { ServersPanel { store: store } }
         }
         _ => {
             rsx! { section { class: "card wide", BwCard { store: store } } }

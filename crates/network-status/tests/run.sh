@@ -114,7 +114,8 @@ printf '%s\n' \
   '1900000000 aa:bb:cc:dd:ee:ff 10.3.2.99 <img/onerror=x> *' \
   '1900000001 aa:bb:cc:dd:ee:02 10.9.9.9 tailnet-node *' > "$LEASES"
 "$BIN" --local --bind 127.0.0.1 --port "$PORT" --interval 1 \
-  --leases-file "$LEASES" --vlan vlan226=10.3.2.0/24 > "$LOG_SERVER" 2>&1 &
+  --leases-file "$LEASES" --vlan vlan226=10.3.2.0/24 \
+  --servers "testbox=127.0.0.1" --status-port 8088 --status-timeout 1 > "$LOG_SERVER" 2>&1 &
 APP=$!
 
 for _ in $(seq 1 40); do

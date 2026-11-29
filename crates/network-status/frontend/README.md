@@ -1,6 +1,6 @@
 # network-status frontend
 
-Dioxus (wasm) single-page app for the `network-status` backend (`network-info.int.leighhack.org`), served by `gw`. It polls the backend's JSON API every 5 seconds and renders per-interface bandwidth, nftables conntrack entry counts, CPU/memory/load, the connection table, the DHCP lease table and "potential issues" on hand-rolled canvas charts.
+Dioxus (wasm) single-page app for the `network-status` backend (`network-info.int.leighhack.org`), served by `gw`. It polls the backend's JSON API every 5 seconds and renders per-interface bandwidth, nftables conntrack entry counts, CPU/memory/load, the connection table, the DHCP lease table, the Servers table and "potential issues" on hand-rolled canvas charts.
 
 It was a SolidJS + TypeScript SPA until 2026-10-30. The port is the reason this directory now has a `Cargo.toml` instead of a `package.json`.
 
@@ -22,9 +22,10 @@ src/
   app.rs      root component: the tabs and the one panel that is shown
   state.rs    reactive store (signals), the poll loop, hashchange + resize listeners
   api.rs      wire types + fetchers (/api/config, /api/snapshot, /api/history,
-            /api/connections, /api/leases)
+            /api/connections, /api/leases, /api/servers)
   connections.rs  the "Active connections" panel: filters + flow table
   leases.rs       the "DHCP leases" panel: filters + lease table with countdowns
+  servers.rs      the "Servers" panel: the dial, the lease, the traffic window and the verdict beside each target
   wan.rs          the "Uplink" panel: the WAN supervisor's ranking, verbatim from its status file
   format.rs       byte / rate / time / duration formatting
   chart.rs        dependency-free canvas drawing + sparkline
@@ -34,7 +35,7 @@ src/
 
 `connections.rs` and `leases.rs` are the only components that own poll state of their own (the filters), and `state.rs` is the only place that polls. Each table is a second and third endpoint that can fail on its own, so each carries its own error into its panel rather than leaving a screen of nothing where an answer was. The flow table and `charts.rs`'s conntrack graph are different things: one is a table of flows, the other is the size of the kernel's conntrack table over time.
 
-The page is **tabbed** — `Overview`, `Uplink`, `Connections`, `DHCP leases`, `Interfaces & issues` — by question rather than by widget. The active tab lives in the URL fragment (`#leases`), so a reload keeps it and a link can point at one; the tab and the fragment are the same fact in `state.rs`, with `hashchange` making the browser's own history drive the tab.
+The page is **tabbed** — `Overview`, `Uplink`, `Connections`, `DHCP leases`, `Servers`, `Interfaces & issues` — by question rather than by widget. The active tab lives in the URL fragment (`#leases`), so a reload keeps it and a link can point at one; the tab and the fragment are the same fact in `state.rs`, with `hashchange` making the browser's own history drive the tab.
 
 The lease table's countdown is computed against the **router's** clock: `/api/leases` carries the `now` it read, `state.rs` keeps the offset from the browser's clock, and `Store::router_now` is the only place either is read. A browser whose clock is hours fast would otherwise draw every lease as already lapsed.
 
@@ -78,6 +79,7 @@ Tests: `crates/network-status/tests/` — `just network-status-test`.
 | `GET /api/history`  | full rolling history JSON (ts, per-if rates, conntrack, load) |
 | `GET /api/connections` | the flow table: `{connections, hosts, totals, filter, defaults, tracked, active, matched, returned, unaccounted, unparsed, ts, interval}` — see `machines/gw/network-status.nix` and `docs/services.md` for the query contract (`min_age`, `min_bytes`, `min_bps`, `q`, `kind`, `sort`, `limit`) and what each direction means |
 | `GET /api/leases`   | the DHCP lease table: `{leases, vlans, networks, vlan_labels, filter, defaults, now, lease_ttl, file, total, skipped, matched, returned, expired, unknown_ttl, generated, max_left}` — query contract (`q`, `vlan`, `net`, `max_left`, `sort`, `limit`) and why a lease's length is recovered rather than read are in `docs/services.md` |
+| `GET /api/servers` | the Servers tab: one row per target (`{name, ip, verdict, dial, lease, traffic, status_url}`), each with the evidence beside its verdict, plus the UPS block — the design is `docs/ups-and-fleet-shutdown.md` §8 |
 
 Both tables are polled on the same 5 s tick as `/api/history`. The lease table re-reads dnsmasq's file on the router side (a 3.5 KB read for ~50 rows), so polling it is cheap and it keeps the countdowns honest without a second timer.
 

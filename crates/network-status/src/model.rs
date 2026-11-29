@@ -248,6 +248,10 @@ pub(crate) mod tests {
             leases_file: None,
             wan_status_file: None,
             wan_metrics_file: None,
+            servers: Vec::new(),
+            status_port: 8088,
+            status_timeout_secs: 2,
+            ups_name: "apc".into(),
         }
     }
 

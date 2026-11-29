@@ -319,6 +319,18 @@ impl Flows {
         self.unaccounted = self.active().filter(|f| !f.accounted()).count();
     }
 
+    /// The newest time any flow touched `ip` — the Servers tab's `seen`
+    /// channel.  Presence *is* the window: a flow is retained only inside
+    /// `stale` seconds, so a flow that is here has crossed in the window, and
+    /// an address the tracker has never heard of has no entry to read.
+    pub fn last_seen_for(&self, ip: &std::net::IpAddr) -> Option<i64> {
+        self.flows
+            .values()
+            .filter(|f| &f.host == ip || &f.peer == ip)
+            .map(|f| f.last_seen)
+            .max()
+    }
+
     /// Flows present at the newest sample — what "active" means here, and
     /// what the kernel's own entry count would be if it were asked now.
     fn active(&self) -> impl Iterator<Item = &Flow> {

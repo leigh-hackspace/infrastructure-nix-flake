@@ -249,6 +249,27 @@ table.conn td.empty { text-align: center; padding: 16px 0; }
 /* Two-line cells are the point: the name is what you scan for, the address is what you
    act on, and only one of them is a fact the network chose. */
 .muted.addr { display: block; font-size: 11px; line-height: 1.25; }
+/* The Servers tab's dial cell: the verdict is a guess until the row names the URL it
+   tried, so the address is shown as its own line under the outcome — and a row with no
+   URL is the honest way to say "nobody dialed" (docs/ups-and-fleet-shutdown.md §8). */
+.dial { display: flex; flex-direction: column; gap: 1px; }
+.dial-verb { font-family: var(--mono); }
+.dial-good { color: var(--good); }
+.dial-bad { color: var(--bad); }
+.dial-url { font-family: var(--mono); font-size: 11px; line-height: 1.25; word-break: break-all; }
+/* The Servers panel's UPS strip.  One line, and not a column per server —
+   `docs/ups-and-fleet-shutdown.md` §8's second rule: the UPS proves a fact
+   about this box, never about another machine, so it gets its own block.  The
+   armed flag is the only red thing on the page that is not an error: it is a
+   decision NUT has already made, and it must not read as a note.  The colours
+   are this sheet's own (`--good`, `--bad`), not another SPA's palette. */
+.ups-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.ups-name { font-family: var(--mono); font-weight: 600; }
+.ups-kill { font-family: var(--mono); }
+.killpower { color: var(--bad); font-weight: 600; }
+/* The lease's own hostname, when it disagrees with the flake's name for the
+   address.  Smaller and dimmer than the row: two claims, one of them quieter. */
+.lease-name { font-size: 11px; }
 /* A rate's share of the busiest row, behind the number, so the table can be scanned for
    the fat cell instead of read line by line.  Decorative, and `aria-hidden` upstream. */
 .bar {

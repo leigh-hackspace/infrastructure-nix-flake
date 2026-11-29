@@ -594,3 +594,91 @@ pub fn lease_url(c: &LeaseControls) -> String {
 fn enc(s: &str) -> String {
     js_sys::encode_uri_component(s).as_string().unwrap_or_else(|| s.to_string())
 }
+
+// --- the Servers tab (/api/servers) --------------------------------------
+//
+// The verdicts are the backend's (`crates/network-status/src/servers.rs`), so
+// the page only translates them: the design in `docs/ups-and-fleet-shutdown.md`
+// §8 is the authority. A box that answers on a host binding rather than a lease
+// is `unknown` — the page must not guess that it is dark.
+
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct ServersResponse {
+    pub now: i64,
+    #[serde(default)]
+    pub servers: Vec<ServerRow>,
+    #[serde(default)]
+    pub ups: UpsBlock,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct ServerRow {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub ip: String,
+    /// answered | seen | unreachable | dark | quiet | unknown
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub dial: Dial,
+    #[serde(default)]
+    pub lease: Option<LeaseBlock>,
+    #[serde(default)]
+    pub traffic: Option<TrafficBlock>,
+    /// The URL the dial tried, or null when the dial is off.
+    #[serde(default)]
+    pub status_url: Option<String>,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct Dial {
+    #[serde(default)]
+    pub attempted: bool,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct LeaseBlock {
+    #[serde(default)]
+    pub present: bool,
+    #[serde(default)]
+    pub name: String,
+    pub expires: i64,
+    /// When the lease was issued, recovered from the expiry; null when unknown.
+    #[serde(default)]
+    pub handout: Option<i64>,
+    /// Seconds until expiry; negative once it has passed.
+    pub left: i64,
+    #[serde(default)]
+    pub known: bool,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct TrafficBlock {
+    /// When traffic crossed, as the router's clock said at the last sample.
+    pub last_seen: i64,
+    /// Seconds between that crossing and the answer.
+    pub age: i64,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct UpsBlock {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub charge_pct: Option<u32>,
+    #[serde(default)]
+    pub upssched_running: Option<usize>,
+    #[serde(default)]
+    pub killpower: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}

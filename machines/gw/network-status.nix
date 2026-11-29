@@ -48,6 +48,7 @@
   ...
 }: let
   VLANS = import ../../common/vlans.nix;
+  HOSTS = import ../../common/hosts.nix;
   TABLES = import ./lib/network-tables.nix;
 
   # The SPA and the binary that embeds it — `CRANE.spaApp`, the one shape every
@@ -120,11 +121,22 @@ in {
     wants = ["network-online.target"];
     # The probe is POSIX sh; the commands it pipes through must be on the unit's
     # PATH rather than inherited from whatever the operator's shell had.
+    #
+    # The last three are the Servers tab's channels, and they are load-bearing
+    # rather than decorative: `servers.rs` asks `ip route get` whether this box
+    # has a route at all (the design's `unreachable` before `dark`), `upsc` for
+    # the UPS block, and `pgrep` for the `upssched` countdown.  A missing binary
+    # is not an error there — an unreadable channel is reported as unknown, so
+    # forgetting one of these three quietly drops a verdict to `unknown` instead
+    # of failing the unit.  `ip route get` and `upsc` both run unprivileged.
     path = [
       pkgs.bash
       pkgs.coreutils
       pkgs.gnugrep
       pkgs.gawk
+      pkgs.iproute2
+      pkgs.nut
+      pkgs.procps
     ];
 
     # The account ./conntrack-reader.nix defines, in serviceConfig because that is
@@ -204,6 +216,32 @@ in {
           (toString TABLES.leaseTtl)
           "--lease-max-rows"
           "500"
+        ]
+        # --- the Servers tab (`/api/servers`) ----------------------------------
+        # The "which servers are up" question: the same four channels the UPS doc
+        # names — the lease file (this account may read it), the conntrack
+        # tracker (already local), the bounded dial of each box's own status
+        # dashboard (`crates/status-dashboard`, `GET /api/status` on `:8088`)
+        # and the UPS block.  Read from common/hosts.nix so the list cannot
+        # disagree with the rest of the flake about where a server lives.
+        #
+        # Which of these the dial reaches is a fact about the *other* boxes:
+        # `common/status-dashboard.nix` binds `:8088` to loopback unless a
+        # machine opens it, and measured from here on 2026-11-29 only services2
+        # and aibox answer — services1 and services3 refuse, and the NAS has no
+        # dashboard.  That is why a refusal carries no verdict: `judge()` in
+        # `crates/network-status/src/servers.rs` reads only a reply, and the row
+        # prints the refusal verbatim.  The measurement, and what opening the
+        # other two binds would cost, are in docs/ups-and-fleet-shutdown.md §8.
+        ++ [
+          "--servers"
+          (lib.concatStringsSep "," (map (n: "${n}=${HOSTS.${n}}") ["services1" "services2" "services3" "aibox" "nas"]))
+          "--status-port"
+          "8088"
+          "--status-timeout"
+          "2"
+          "--ups-name"
+          "apc"
         ]
         ++ vlanArgs);
     };

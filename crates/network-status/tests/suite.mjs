@@ -110,7 +110,7 @@ await run('tabs render as a tablist, with the state attributes the library puts 
   const labels = (await tabs.allInnerTexts()).map(flat);
   assert.deepEqual(
     labels,
-    ['Overview', 'Uplink', 'Connections', 'DHCP leases', 'Interfaces & issues'],
+    ['Overview', 'Uplink', 'Connections', 'DHCP leases', 'Servers', 'Interfaces & issues'],
     'one tab per question, in the order app.rs draws them',
   );
   const first = tabs.nth(0);
@@ -439,7 +439,7 @@ await run('a lease file that stopped being written banners as a snapshot, not as
 await run('every class the components emit has a rule in the sheet', async () => {
   await page.goto(BASE);
   const offenders = {};
-  for (const label of ['Overview', 'Uplink', 'Connections', 'DHCP leases', 'Interfaces & issues']) {
+  for (const label of ['Overview', 'Uplink', 'Connections', 'DHCP leases', 'Servers', 'Interfaces & issues']) {
     const [t] = await tabsByName(label);
     await t.click();
     await until(`${label} to render`, async () => (await page.locator('[role=tabpanel]:not([hidden]) [class]').count()) > 0);
@@ -462,6 +462,56 @@ await run('every class the components emit has a rule in the sheet', async () =>
     if (bad.length) offenders[label] = bad;
   }
   assert.deepEqual(offenders, {}, 'these classes are emitted by a component and styled by nothing');
+});
+
+// 13b — the Servers tab.  Its own check because the SPA selects panels by label, not
+// position: a tab added to PANELS is one nobody would notice rendering the wrong panel.
+//
+// The run.sh fixture starts the binary with `--servers testbox=127.0.0.1`, so the endpoint
+// answers rather than 404ing, and the row's evidence is the honest shape to drive: the lease
+// file holds no `127.0.0.1`, loopback is not conntracked, so what the panel can show is the
+// dial it tried and the absence of everything else.
+//
+// Which *verdict* that turns out to be is deliberately not asserted.  `--status-port 8088`
+// dials loopback, and the boxes this suite runs on are the boxes that serve a status
+// dashboard on :8088 — so whether the dial answers is a fact about the test box, not about
+// the page, exactly the dependence the fixture is built to avoid.  What is checked is that
+// the verdict comes from the backend's own set, that the row names the URL it dialled, and
+// that the tab offers no control at all: `docs/ups-and-fleet-shutdown.md` §8's second rule
+// is that this page has no power buttons, and a page that grew one would still pass every
+// other check here.  Same reason the UPS block is only checked for being present and
+// legible: a test box has no NUT, and `ups_block` reports that as a named channel rather
+// than as a zero, which is the behaviour worth pinning.
+await run('the servers tab shows the evidence, and no control', async () => {
+  const [servers] = await tabsByName('Servers');
+  await servers.click();
+  const row = await until('a server row', async () => {
+    const t = await panelText();
+    return /testbox/.test(t) ? t : null;
+  });
+  assert.match(row, /127\.0\.0\.1/, 'the row shows the address the router was told');
+  assert.match(
+    row,
+    /http:\/\/127\.0\.0\.1:8088\/api\/status/,
+    'the row names the URL it dialled: a verdict with no address behind it is a guess',
+  );
+  assert.match(
+    row,
+    /\b(answered|seen|unreachable|dark|quiet|unknown)\b/i,
+    'the verdict is one of the six the backend renders, not a word the panel invented',
+  );
+  assert.match(row, /no lease/i, 'a box with no lease says so, rather than being silent');
+  // The contact column answers either way, but *which* answer is a fact about the box the
+  // suite runs on: `/proc/net/nf_conntrack` is world-readable, so on a box that is tracking
+  // loopback the SPA's own polls are traffic.  Both answers are correct; a blank is not.
+  assert.match(row, /never|\bago\b/i, 'and the contact column answers, present or not');
+  // `h2` is upper-cased by the sheet and innerText returns the rendered text, so these are
+  // matched case-insensitively rather than exactly as typed in the Rust.
+  assert.match(row, /not any server/i, 'the UPS is its own block, not a per-server verdict');
+  assert.match(row, /killpower/i, "and the block carries NUT's decision — the only intervention window there is");
+
+  const controls = await page.locator('[role=tabpanel]:not([hidden]) button, [role=tabpanel]:not([hidden]) input[type=button], [role=tabpanel]:not([hidden]) form').count();
+  assert.equal(controls, 0, 'the Servers tab offers no power, restart or fleet control (§8)');
 });
 
 // 14 — the rules *apply*. The guard above proves a selector exists; it cannot prove the declaration

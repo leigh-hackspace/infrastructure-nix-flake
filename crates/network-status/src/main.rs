@@ -50,6 +50,10 @@
 //!                        Prometheus so Grafana can chart the same data as the
 //!                        SPA (see the "router" dashboard in
 //!                        machines/services1/services/monitoring-dashboards.nix)
+//!   GET  /api/servers    which servers are up: one row per target with a verdict
+//!                        (`answered` / `seen` / `unreachable` / `dark` / `quiet` /
+//!                        `unknown`) plus the dial it tried, the lease, the traffic window
+//!                        and the UPS block — the design is `docs/ups-and-fleet-shutdown.md` §8
 //!
 //! Zero external crates (house style, see status-dashboard/): ssh goes
 //! through the `ssh` binary, JSON is hand-rolled, and the frontend is a Dioxus SPA
@@ -77,6 +81,9 @@
 //!   * `render` — the snapshot/history/metrics text formats
 //!   * `serve` — the embedded SPA bundle, its MIME types, and the page shown when
 //!     nothing has been built
+//!   * `servers` — the Servers tab: the target list, a bounded dial of each box's
+//!     status dashboard, the per-server lease, the traffic window, the verdict,
+//!     and the UPS block
 //!   * `json` — the handful of JSON output primitives this crate hand-rolls
 //!
 //! `main.rs` is left with the argument contract, the routing table and the
@@ -90,6 +97,7 @@ mod model;
 mod names;
 mod nets;
 mod probe;
+mod servers;
 mod render;
 mod serve;
 
@@ -178,6 +186,15 @@ struct Args {
     /// `/run/wan-manager/metrics.prom`, appended to `/metrics` so the same
     /// scrape that charts interfaces charts the WAN ranking.
     wan_metrics_file: Option<String>,
+    /// The servers the Servers tab covers, as `name=ip` pairs.  Empty means
+    /// the tab is off and `/api/servers` answers 404.
+    servers: Vec<servers::ServerTarget>,
+    /// The status dashboards' port.  0 disables the dial entirely.
+    status_port: u16,
+    /// Bounded dial, in seconds.
+    status_timeout_secs: u64,
+    /// The NUT UPS to read the block for.
+    ups_name: String,
 }
 
 /// The filter `/api/connections` uses when the request asks for none.
@@ -320,6 +337,9 @@ fn route(
                 ),
             },
         },
+        // The Servers tab (`/api/servers`).  Empty server list means the tab is
+        // not configured, and the handler answers 404 rather than `{}`.
+        ("GET", "/api/servers") => servers::handler(args, &state.flows),
         // The SPA. `/assets/…` is the embedded bundle; anything else is a page route,
         // which a single-page app answers with its own index.html — that is why a bookmark
         // of `/#leases` or a stray `/favicon.ico` still opens the page instead of 404ing.
@@ -457,6 +477,10 @@ fn main() {
     let mut lease_max_rows: usize = 500;
     let mut wan_status_file: Option<String> = None;
     let mut wan_metrics_file: Option<String> = None;
+    let mut servers: Vec<servers::ServerTarget> = Vec::new();
+    let mut status_port: u16 = 8088;
+    let mut status_timeout_secs: u64 = 2;
+    let mut ups_name = "apc".to_string();
     let mut vlans: Vec<String> = Vec::new();
     let mut i = 0;
     while i < argv.len() {
@@ -541,6 +565,19 @@ fn main() {
                     wan_metrics_file = Some(v.clone());
                     i += 1;
                 }
+            }
+            "--servers" | "--status-port" | "--status-timeout" | "--ups-name" => {
+                // Four flags, one parser, in `servers.rs` beside the thing they
+                // configure — and a malformed value is named out loud rather
+                // than silently defaulted (`numeric_flags_say_when_they_are_ignored`).
+                i = servers::parse_flags(
+                    &argv,
+                    i,
+                    &mut servers,
+                    &mut status_port,
+                    &mut status_timeout_secs,
+                    &mut ups_name,
+                );
             }
             // `--vlan vlan226=10.3.2.0/24`: the same block a `--local-prefix`
             // would give, plus the VLAN's name so the lease table can group by
@@ -656,6 +693,10 @@ fn main() {
         leases_file,
         wan_status_file,
         wan_metrics_file,
+        servers,
+        status_port,
+        status_timeout_secs,
+        ups_name,
     };
     let state = Arc::new(State::new(&args.hosts_files, args.leases_file.clone()));
 
