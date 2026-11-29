@@ -169,9 +169,25 @@
 in {
   options = {
     infra.buildCache = {
-      enable = lib.mkEnableOption ''
-        the fleet's shared build cache: publish this box's builds to the hub's store, and
-        fetch from it before a switch'';
+      # Default-true, like `infra.nixGc`: this module is in *both* shared module lists, so an
+      # opt-in default here means it ships inert everywhere — which is exactly what it did on
+      # 2026-11-29. The first deploy of this module switched aibox, reported success, and
+      # `nix config show` on the box answered `post-build-hook =`, `secret-key-files =`,
+      # `substituters = https://cache.nixos.org/` with no hub, and `systemctl is-active
+      # infra-cache-push` said `inactive`: nothing here was running, and no check anywhere
+      # said so, because `isHub` and `cfg.push` are true of a box that never enabled it. So
+      # the switch is on by default, the router opts out of publishing
+      # (`machines/gw/default.nix`), and the read-back of a deploy of *this* module is:
+      # `nix config show | grep -E 'substituters|secret-key-files|trusted-public-keys'` and
+      # `systemctl list-timers | grep infra-cache`.
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          The fleet's shared build cache: publish this box's builds to the hub's store, and
+          fetch from it before a switch.  Read the header before turning it off anywhere.
+        '';
+      };
 
       hub = lib.mkOption {
         type = lib.types.str;
