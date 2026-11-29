@@ -171,7 +171,27 @@ grep-compat:
         echo "not deployed on this box: PATH's grep resolves to the same binary as the closure's gnugrep, so a comparison would prove nothing.  For the preview, put a directory holding a \`grep\` symlink to ugrep first on PATH (docs/grep-dropin.md) — that is what the switch will make PATH's grep resolve to."
         exit 0
     fi
-    case "$new" in *gnugrep*) engine="gnugrep (drop-in not deployed here)" ;; *) engine="the drop-in ($new)" ;; esac
+    # Ask the binary what it is, do not infer it from store-path identity. Measured 2026-11-29
+    # on `gw`, where this gate is supposed to say "not deployed" and exit: PATH's grep was
+    # `/nix/store/5sgjjiqn…-gnugrep-3.12` (a gnugrep the toolchain environment ahead of
+    # /run/current-system/sw/bin carries) and the closure's was `3fpypqjc…-gnugrep-3.12` — the
+    # same engine, two hashes, because the nixpkgs bump re-keyed one and not the other. Identity
+    # therefore looked like a swap, the four whitelisted differences "vanished" between two GNU
+    # greps, and the gate reported findings about a change that had not happened. `grep
+    # --version` is the only question that distinguishes the engines: ugrep keys compat mode to
+    # argv[0] and answers `ugrep 7.8.5 (grep compat)`; GNU answers `grep (GNU grep)`.
+    #
+    # `gw` is the box this bites on, and it is not a fault: `routerModules` deliberately does not
+    # import `common/tools.nix` (flake.nix's module-list notes, `machines/gw/configuration.nix`),
+    # so the router's `grep` is GNU by design while the other four boxes get the drop-in.
+    banner=$("$new" --version 2>/dev/null | head -1 || true)
+    case "$banner" in
+        *"grep compat"*) engine="the drop-in ($new)" ;;
+        *)
+            echo "not deployed here (or not first on PATH): \`grep --version\` answers \"${banner:-nothing}\", and the ugrep drop-in answers \"ugrep … (grep compat)\" — comparing GNU against GNU would prove nothing. Expected on \`gw\`, whose module list omits \`common/tools.nix\` by design (flake.nix's routerModules notes, docs/grep-dropin.md)."
+            exit 0
+            ;;
+    esac
     fix=$(mktemp -d)
     printf '  Endpoint: 7\nEndpoint: 8\nnoise\n' > "$fix/f2"
     printf 'a+ here\nplain a plus\naaa+\n' > "$fix/f1"

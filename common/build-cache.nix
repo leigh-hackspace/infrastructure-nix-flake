@@ -201,18 +201,32 @@
       # back empty and every link aimed at `<rootsDir>//<basename>` — and that directory name
       # is what `just cache-status` reads per box, so the remote `$(hostname)` form would
       # have made every publisher look like the hub anyway.
+      #
+      # **The `mkdir` belongs in each branch, not above them.** It used to sit here as one
+      # guard for both, and on every box that is not the hub it runs in *that box's* `/nix`,
+      # where `/nix/var/nix/gcroots` is root's 0755 and `infra-cache/<name>` has never
+      # existed: `mkdir` fails, the guard prints its message, `return 0` swallows it, the unit
+      # exits 0 — and nothing is ever published. Measured 2026-11-29 by building one throwaway
+      # path on services1 and watching the hub: the `nix copy` landed it there, the journal
+      # read `cache: cannot create /nix/var/nix/gcroots/infra-cache/services1`, and nine hours
+      # after the hub went up its list of publishers still contained exactly one name — its
+      # own. The hub→box direction (which is what made today's bump fast) never touched this
+      # code, so nothing else noticed.
       publisher="${config.networking.hostName}"
-      mkdir -p ${cfg.rootsDir}/"$publisher" 2>/dev/null || {
-        printf 'cache: cannot create %s/%s — that directory must be writable by the publishing user\n' "${cfg.rootsDir}" "$publisher"
-        return 0
-      }
       if [ "$1" = local ]; then
+        mkdir -p ${cfg.rootsDir}/"$publisher" 2>/dev/null || {
+          printf 'cache: cannot create %s/%s — that directory must be writable by the publishing user\n' "${cfg.rootsDir}" "$publisher"
+          return 0
+        }
         for p in "''${paths[@]}"; do ln -sfn "$p" ${cfg.rootsDir}/"$publisher"/$(basename "$p"); done
       else
+        # Root them *on the hub*, which is where the directory has to be writable — the hub's
+        # tmpfiles rule owns that (0775, the publishing user), and it is the only box this
+        # branch ever needs to create anything on.
         { printf '%s\n' "$publisher"; printf '%s\n' "''${paths[@]}"; } \
           | timeout 120 ${pkgs.openssh}/bin/ssh -o BatchMode=yes \
               -o ConnectTimeout=5 -o IdentitiesOnly=yes leigh-admin@${cfg.hub} \
-              'read -r publisher; d=${cfg.rootsDir}/"$publisher"; mkdir -p "$d"; while read -r p; do case "$p" in /nix/store/*) ln -sfn "$p" "$d/$(basename "$p")";; esac; done' || true
+              'read -r publisher; d=${cfg.rootsDir}/"$publisher"; mkdir -p "$d" || { printf "cache: hub refused to create %s\n" "$d"; exit 0; }; while read -r p; do case "$p" in /nix/store/*) ln -sfn "$p" "$d/$(basename "$p")";; esac; done' || true
       fi
     }
 
