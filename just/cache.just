@@ -79,6 +79,7 @@ cache-warm machine="all":
         rscript="/var/tmp/infra-warm-${m}-$$"
         body=$(printf '%s\n' \
             'set -uo pipefail' \
+            'export PATH="/run/current-system/sw/bin:/run/current-system/sw/sbin:$PATH"' \
             'cd ~/Projects/infrastructure-nix-flake || exit 1' \
             'here=$1; repo=$2; m=$3' \
             'if [ -n "$here" ] && [ "$here" != "$(hostname)" ]; then' \
@@ -110,7 +111,7 @@ offload-build command:
     set -euo pipefail
     unit="infra-offload-$$"
     rscript="/var/tmp/infra-offload-$$"
-    body=$(printf '%s\n' 'set -uo pipefail' 'cd ~/Projects/infrastructure-nix-flake' {{ quote(command) }} | base64 -w0)
+    body=$(printf '%s\n' 'set -uo pipefail' 'export PATH="/run/current-system/sw/bin:/run/current-system/sw/sbin:$PATH"' 'cd ~/Projects/infrastructure-nix-flake' {{ quote(command) }} | base64 -w0)
     timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
         "echo $body | base64 -d > $rscript.sh && printf '%s\n' 'set -uo pipefail' 'bash $rscript.sh' > $rscript"
     echo "=== running on the hub as $unit (engines parked)"

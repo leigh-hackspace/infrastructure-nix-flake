@@ -90,6 +90,18 @@
   spoolDir = "/var/lib/infra-build-cache";
   spoolFile = "${spoolDir}/spool";
   spoolMax = 5000;
+  # Declared tools, same reason as `machines/aibox/offload.nix`: a systemd unit's PATH is not
+  # a login shell's, and `infra-offload-run` proved what that costs (a park, a restore, and
+  # `build rc=127`). These two units run as the operator, so they also cannot rely on a
+  # profile having been sourced.
+  toolpath = lib.makeBinPath [
+    pkgs.coreutils
+    pkgs.findutils
+    pkgs.gnugrep
+    pkgs.gnused
+    pkgs.openssh
+    config.nix.package
+  ];
   isHub = cfg.hubRoots;
   selfAddress = hosts.${config.networking.hostName} or "__this-host-has-no-row__";
   selfIsHub = cfg.hub == selfAddress;
@@ -100,6 +112,7 @@
     # hub could not supply them, and the caller decides whether that matters.
     # No `set -e`: this script's whole job is to report a failure it survived.
     set -uo pipefail
+    export PATH="${toolpath}:''${PATH}"
     [ $# -gt 0 ] || { echo "usage: infra-cache-pull <store-path>…"; exit 2; }
     # Inline, never exported: an exported ssh option string lands the LAN hop key on the
     # GitHub remote as well, which is the documented way to break a push (AGENTS rule 32).
@@ -120,6 +133,7 @@
     # root. Deliberately non-fatal: a box that cannot reach the hub loses the sharing and
     # nothing else. No `set -e` for the same reason.
     set -uo pipefail
+    export PATH="${toolpath}:''${PATH}"
     [ -r ${spoolFile} ] || exit 0
     mapfile -t paths < <(sort -u ${spoolFile} | tail -n 400)
     [ ''${#paths[@]} -gt 0 ] || exit 0

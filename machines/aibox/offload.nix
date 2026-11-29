@@ -39,6 +39,20 @@
   cfg = config.infra.offload;
   flagFile = "/run/infra-offload/active";
   unitList = lib.concatStringsSep " " cfg.aiUnits;
+  # Every tool these scripts use, stated. A systemd unit's PATH is not a login shell's: the
+  # first `infra-offload-run` died with `dirname`, `mkdir`, `runuser`, `rm` and `tail` all
+  # "command not found" — it parked the AI, restored the AI, reported `build rc=127`, and
+  # never ran a build. The trap worked; the PATH did not. Anything that runs under systemd
+  # says what it needs (`just check-source-size` cannot catch this; only the journal can).
+  toolpath = lib.makeBinPath [
+    pkgs.coreutils
+    pkgs.findutils
+    pkgs.gnugrep
+    pkgs.gnused
+    pkgs.systemd
+    pkgs.util-linux
+    config.nix.package
+  ];
 in {
   options = {
     infra.offload = {
@@ -101,6 +115,7 @@ in {
         # No `set -e`: a failing build must still reach the restore, and its exit status is
         # the point of the run.
         set -uo pipefail
+        export PATH="${toolpath}:''${PATH}"
         script="''${1:-}"
         [ -n "$script" ] && [ -r "$script" ] || { echo "usage: infra-offload-run <build-script>"; exit 2; }
         units="${unitList}"
@@ -129,8 +144,10 @@ in {
         printf 'infra-offload: running %s\n' "$script"
         # The build runs as the operator, in their checkout: `nix` needs their git identity,
         # their flake inputs and their store permissions, and root has none of those here
-        # (docs/nix-dev-workflow.md, "the hop is not the operator's ssh").
-        runuser -u leigh-admin -- bash "$script"
+        # (docs/nix-dev-workflow.md, "the hop is not the operator's ssh").  `env "PATH=$PATH"`
+        # because runuser resets PATH to its own default, and a dropped PATH is what killed
+        # the first run of this script one line further down.
+        runuser -u leigh-admin -- env "PATH=$PATH" bash "$script"
       '')
     ];
 
@@ -142,6 +159,7 @@ in {
         ExecStart = pkgs.writeScript "infra-ai-resume-watch" ''
           #!${pkgs.bash}/bin/bash
           set -uo pipefail
+          export PATH="${toolpath}:''${PATH}"
           flag=${flagFile}
           probe=$(systemctl is-active --quiet ${lib.head cfg.aiUnits} && echo up || echo down)
           resume() {
