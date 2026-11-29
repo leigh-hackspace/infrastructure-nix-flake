@@ -127,12 +127,17 @@
     hold_roots() {
       # $1: "local" to link here, anything else to link over the hop. One ssh round trip
       # for the lot; paths the hub does not have are simply not linked. The publisher's name
-      # travels *with* the paths (first line of the stream): a remote `$(hostname)` in that
-      # ssh command expands on the hub, and every box in the fleet then publishes into one
-      # directory called `aibox`, which makes `just cache-status`'s per-box rows a lie.
-      publisher=$(hostname)
+      # is baked in from `config.networking.hostName` rather than `$(hostname)`: this runs as
+      # a systemd unit, where `hostname` is not on the unit's PATH, so the substitution came
+      # back empty and every link aimed at `<rootsDir>//<basename>` — and that directory name
+      # is what `just cache-status` reads per box, so the remote `$(hostname)` form would
+      # have made every publisher look like the hub anyway.
+      publisher="${config.networking.hostName}"
+      mkdir -p ${cfg.rootsDir}/"$publisher" 2>/dev/null || {
+        printf 'cache: cannot create %s/%s — that directory must be writable by the publishing user\n' "${cfg.rootsDir}" "$publisher"
+        return 0
+      }
       if [ "$1" = local ]; then
-        mkdir -p ${cfg.rootsDir}/"$publisher"
         for p in "''${paths[@]}"; do ln -sfn "$p" ${cfg.rootsDir}/"$publisher"/$(basename "$p"); done
       else
         { printf '%s\n' "$publisher"; printf '%s\n' "''${paths[@]}"; } \
@@ -310,7 +315,12 @@ in {
     # --- the hub side -------------------------------------------------------------------
     systemd.tmpfiles.rules =
       lib.optionals isHub [
-        "d ${cfg.rootsDir} 0755 root root - -"
+        # 0775 and owned by the publishing user on purpose: the push unit runs as
+        # `leigh-admin` (root's ssh has no identity here, header), and the first deploy of
+        # this module proved what a root-owned 0755 does to that — `ln: failed to create
+        # symbolic link … Permission denied`, a unit that still exits 0, and a cache holding
+        # nothing.
+        "d ${cfg.rootsDir} 0775 leigh-admin users - -"
       ]
       ++ lib.optionals cfg.push [
         "d ${spoolDir} 0775 leigh-admin users - -"
