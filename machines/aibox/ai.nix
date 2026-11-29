@@ -49,6 +49,7 @@ in {
   # only one model in the list).
   # journalctl -u llama-server -f
   systemd.services.llama-server = INFRA.mkNeverGiveUp {
+    # Parked by name while a build runs: ./offload.nix (`infra.offload.aiUnits`).
     description = "Llama.cpp server";
     after = ["wait-for-network.service"];
     wants = ["wait-for-network.service"];

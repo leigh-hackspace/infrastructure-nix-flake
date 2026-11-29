@@ -438,6 +438,10 @@ in {
     # attempt; the helper leaves it alone.
     systemd.services.strata = INFRA.mkNeverGiveUp {
       description = "Strata (Qwen3.8-Flash-Next across the Radeon iGPU, RAM and NVMe)";
+      # Parked while a build runs, by a verb that always puts it back: ./offload.nix. This
+      # is the unit whose 33-39 GiB arena is the reason the box stopped being the fleet's
+      # builder (./STRATA.md), so the pause is the only window in which a big compile here
+      # is safe rather than merely fast.
       after = ["network-online.target"];
       wants = ["network-online.target"];
       wantedBy = ["multi-user.target"];

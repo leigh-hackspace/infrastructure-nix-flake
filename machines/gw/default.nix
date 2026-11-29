@@ -52,6 +52,11 @@
   # afterwards. What the two bounds buy is that the accident — a stray `nix build`, an
   # agent reaching for `nix develop` — is survivable rather than network-wide.
   infra.nixGc.enable = false;
+  # The router reads the fleet's build cache and does not write to it
+  # (`common/build-cache.nix`): pulling is what lets `just deploy gw` substitute its own
+  # crate instead of compiling one inside a 2-job cgroup, and publishing would put an
+  # upload timer on the box that answers DNS for the network. The asymmetry is the point.
+  infra.buildCache.push = false;
   # The renamed form of the option: `nix.maxJobs` still works but is a deprecated
   # alias, so it is spelled the current way; `nix config show` prints it as `max-jobs`
   # either way. Load-bearing in the opposite direction from before 2026-11-23: it is now

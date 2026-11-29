@@ -214,6 +214,11 @@
       * `./common/crane-args.nix` is here because that dashboard is a Rust crate, and
         since 2026-11-23 that crate is compiled **on the router**, bounded to 2 jobs and
         a capped build cgroup, rather than somewhere else.
+      * `./common/build-cache.nix` **is** imported on both, but the router is a reader and
+        not a writer: it pulls from the hub before a switch (so its own crate substitutes
+        instead of compiling inside a 2-job cgroup) and it publishes nothing,
+        because `infra.buildCache.push = false` (`machines/gw/default.nix`) — the box that
+        answers DNS for the network has no business running an upload timer.
 
     Module *order* is merge order, so these lists are behaviour and not formatting:
     each machine's list is in the order the five copies used to spell it out, and the
@@ -226,6 +231,7 @@
       ./common/containers.nix
       ./common/crane-args.nix
       ./common/nix-gc.nix
+      ./common/build-cache.nix
       ./common/ssh-hop.nix
       ./common/nas.nix
       ./common/tools.nix
@@ -237,6 +243,7 @@
       ./common/users.nix
       ./common/crane-args.nix
       ./common/nix-gc.nix
+      ./common/build-cache.nix
       ./common/ssh-hop.nix
     ];
 

@@ -37,6 +37,8 @@ Two consequences worth ordering deploys around:
 * It is **once per box**. The derivation is shared, so a box that has built the new lock is cheap forever after — but nothing here shares a store (rule 22: no delegated builds, no `--target-host` push, and the only substituter is `cache.nixos.org`), so "once" happens on five machines. Land a lock change with something that needs switching anyway rather than booking a switch for the lock alone.
 * It is **not** the same cost as a `.rs` edit, and the difference is the whole point of the stub sources above. If a one-file change starts recompiling dependencies, something has made the lock or a manifest an input of a build that should not have read it.
 
+**Corrected 2026-11-29: "once per box" is once per garbage-collection.** The box that had already paid this bill rebuilt the whole 196 MB dependency layer anyway, eight hours later and for an unrelated two-file change, because the nightly GC had deleted it (`keep-outputs = false` deletes build-only outputs). The whole story, with the numbers, is [What a deploy actually spends its time on](#what-a-deploy-actually-spends-its-time-on-measured-2026-11-29).
+
 Re-verify with: `nix build --no-link --print-out-paths .#nixosConfigurations.services1.config.infra.llmHub.package 2>&1 | grep -c "^building "` — a store that has already seen this lock answers `0`.
 
 ### Never splice a subpath of a source root: `${workspaceRoot}/x` drags the whole tree in
@@ -52,6 +54,8 @@ Re-verify with: `nix build --no-link --print-out-paths .#nixosConfigurations.ser
 
 The fix is `subSource` in `common/crane.nix`: filter to the subtree first, then splice *that*, so the input moves only when that crate moves. `lib.cleanSourceWith` keeps the tree rooted at `crates/`, so callers reach through it (`\${subSource "common-rs/json"}/common-rs/json`), and `withSharedCrates`/`wasmSpa` grew a `srcRoot` for the same reason.
 
+**Half of this is now Nix's problem, solved. 2026-11-29:** the `extraSources`/`localCrates` splice (`workspaceRoot + "/<app>/dto"`) — the one form this section is literally about — was measured today and is **fine-grained**: the inputs are `/nix/store/…-dto` paths of 36 K and 24 K holding `Cargo.toml` and `src` and nothing else. So whatever Nix (2.35) does with `<path>/subdir` today, it no longer drags the parent in, and `subSource` is no longer needed *for that case*. Do not re-chase it. What it **is** still needed for is the filter's own predicate, which over-keeps — see [the same section's second finding](#what-a-deploy-actually-spends-its-time-on-measured-2026-11-29).
+
 The same day, `mkDummySrc` was found to be fed `workspaceSrc` (everything) rather than a manifest-only tree — so the stub tree moved on any `.rs` edit too, which is precisely what this file's own comment claimed was impossible. `workspaceManifests` is the fix, and it is the second instance of a pattern worth naming: **a comment describing an invalidation boundary is not an invalidation boundary.** `nix flake check` cannot see any of this; the only test is `grep -c "^building " <build log>` on a change that touches one file. Do that once after touching `common/crane.nix` — the numbers above are reproducible in two minutes, and a fix that silently regrows the rebuild cost is invisible until someone adds the tenth crate.
 
 (Re-verify with: add a comment line to any one crate, `nix build --no-link .#nixosConfigurations.services1.config.system.build.toplevel`, and count `^building ` lines and `Compiling` lines per crate. Expect ~8 derivations and exactly one crate compiling.)
@@ -65,6 +69,108 @@ The same day, `mkDummySrc` was found to be fed `workspaceSrc` (everything) rathe
 - `nix build .#nixosConfigurations.services1.config.system.build.toplevel`: `error[E0425]: cannot find function post_json in crate common_http`, with the error attributed to `common-rs/mcp/src/lib.rs` — a file in a crate that was *correctly* listed.
 
 So **`just check-build` is the gate for adding a shared crate**, not `just test`, and the comment in `machines/services1/services/slack-agent.nix` now says so where the list is. Deriving the list from the members' `[dependencies]` `path = "../common-rs/X"` tables (transitively, with `builtins.fromTOML`) is open in `docs/follow-ups.md`; until it is done, read the list as "what my crate's transitive Rust closure touches".
+
+## What a deploy actually spends its time on (measured 2026-11-29)
+
+A `just deploy services1` that changed **two `.rs` files and one Nix module** took **22 minutes** on services1 (4 cores, 15 GiB, `max-jobs = 4`) and built **1,364 derivations locally**. `docs/building-rust-code.md`'s own re-verify recipe above predicts that a one-file change should build **~8 derivations and recompile one crate**. It built 1,364, so the invalidation boundaries in this file had regressed — and one of the two causes is not in `common/crane.nix` at all. This section is the measurement, because every number in it was extracted with five commands that work on any box, listed at the end.
+
+The build log has no timestamps, so the store DB is the instrument: every store path carries `registrationTime` and `deriver`, and a path whose **deriver is older than its output** was not new work — it was work the box had already done and lost. Phases, read straight off the DB:
+
+| wall | what was built | why it was built |
+| --- | --- | --- |
+| 12:02–12:04 | 1,028 `cargo-package-*`/`cargo-src-*` + 3 `vendor-cargo-deps` + 3 `vendor-registry` | **the GC deleted them at 03:15.** Every deriver was already in the store from 2026-11-15 |
+| 12:02–12:03 | **14 `-src` trees: 11 of the 11 native crates, plus 3 `*-web-src`** | `subSource` over-keeps siblings — see finding 2. The edit was to `common-rs/oidc` and `filestore` |
+| 12:04–12:17 | the dependency layer: `crates-workspace-deps` **196 MB** + `gocardless-dashboard-web-deps`/`switch-gui-web-deps`/`filestore-web-deps` **107 MB each** | **the GC deleted all four.** Their drvs were registered 2026-11-15 and 2026-11-28 — unchanged by this deploy. ~13 min of the 22 |
+| 12:11–12:17 | 3 wasm bundles | the `*-web-src` trees above re-keyed (finding 2 again) |
+| 12:18–12:23 | 10 native binaries | **3 were wanted** (`filestore`, `gocardless-dashboard`, `switch-gui` — they read `common-oidc`); 7 were not |
+
+### Finding 1 — the nightly GC throws away the entire dependency layer, so "once per box" is "once per night"
+
+`common/nix-gc.nix` sets `nix.gc.automatic = true` and `nix.gc.options = "--delete-older-than 30d"`, and nothing sets `nix.settings.keep-outputs`, which is **`false`** (confirmed with `nix config show`). That is the documented default whose whole meaning is *keep the outputs of runtime dependencies, not the outputs of build-time ones* — and a crane `cargoArtifacts` derivation is by definition build-time only. So it is unreachable, and the GC takes it. The 03:15 run this morning logged `1309 store paths deleted, 3.6 GiB freed`, and the deleted list contains `crates-workspace-deps-0.1.0`, all three `*-web-deps-0.1.0`, three `vendor-cargo-deps` and 1,028 vendored-crate paths.
+
+The same question, asked **without deleting anything**, is the useful one — a read-only dry run of what the collector considers garbage today:
+
+| `keep-outputs` | paths marked dead | of which dependency-layer |
+| --- | --- | --- |
+| `false` (today) | 1,396 | **1,046** |
+| `true` | 28 | **0** |
+
+So the fix is one line — `nix.settings.keep-outputs = true` in `common/nix-gc.nix`, or the equivalent `--keep-outputs` in `nix.gc.options` — and it removes roughly **16 of the 22 minutes** from any deploy that follows a collection, on every box, with no rebuild triggered by the change itself (it changes what survives, not what is built). The cost is disk: those artifacts stop being collected, so the store stops shrinking on its own — services1 had 61 G free, and the dependency layer is about 1 GB per box (narSize), with the vendored sources on top. That trade is the one to decide consciously; `nix.optimise` already hard-links the duplicates (21 GiB saved on services1 today, from 1,028 near-identical crate copies).
+
+**Shipped 2026-11-29** as `nix.settings.keep-outputs = lib.mkDefault true` inside `common/nix-gc.nix`, so it is on wherever the fleet's GC module is on and `mkDefault` leaves a box free to say otherwise. Nothing about it changes a derivation, so no box rebuilt to get it.
+
+### Finding 2 — `subSource` keeps its target's *siblings*, so one shared crate is every shared crate
+
+The predicate in `common/crane.nix` has to keep every ancestor of the requested subpath (pruning a directory prunes its contents), and it does that with `hasPrefix (prefix + "/") r` — which keeps **everything under the parent directory**, not just the ancestor entries. Four independent confirmations, cheapest first:
+
+* **Pure evaluation, no builds** — replicate the predicate and ask what survives under `common-rs/` for `subSource "common-rs/oidc"`: **12 of 12 entries** (`.gitignore`, `build-spa`, `http`, `json`, `llm`, `mcp`, `oidc`, `pg`, `preview`, `service`, `ui`, `web`).
+* **The live store** — `/nix/store/…-slack-agent-src/common-rs/` holds all 11 crates, and `machines/services1/services/slack-agent.nix` declares `sharedCrates = [ json web … ]`. Every crate that names *any* shared crate therefore has the *whole* `common-rs/` directory as a build input, under one shared store path that moves whenever any of the 11 changes.
+* **The drv, directly** — `switch-gui-web-src`'s `inputSrcs` contain `…-common-rs-ui` (`subSource`'s name is `rel` with `/`→`-`, so the name says which crate was asked for; the path is the whole directory).
+* **The build log** — 11 of 11 `-src` trees rebuilt for this two-file change, which is the table above.
+
+The SPA case is the same clause, and it needs stating carefully, because the naive version of the claim is false. `spaApp` passes `src = subSource "${name}/frontend"`, so `rel = "filestore/frontend"` and `prefix = "filestore"` — and everything under `crates/filestore/` survives the filter. Measured, three layers deep:
+
+* the **filtered path** `…-switch-gui-frontend` contains `build.rs Cargo.toml dto frontend README.md src tests` — the native crate's `src/main.rs` is in there (`YES`);
+* the **assembled** tree `…-filestore-web-src` contains `build.sh Cargo.lock Cargo.toml common-rs index.html src`, and its `src/` is exactly the frontend's eleven files (`api.rs … ui.rs`) — **no native code**. So the copy does the right thing; the *input it copies from* is too wide;
+* and that is enough, because `…-filestore-web-src` is a `runCommand` whose input is the wide path — so a backend edit re-keys the SPA's source, which re-keys the wasm bundle, which re-keys the binary that embeds it via `preBuild`.
+
+That is why a backend-only edit rebuilds a wasm bundle on this fleet, and it is the same shape as the shared-crate case: the invalidation boundary is the **input set**, not the file list in the output. `workspaceManifests`/`memberSrc` were built to narrow exactly this, and the filter reintroduces it one clause deep. The one-line correction is to keep `rel`'s ancestors without keeping its siblings:
+
+```nix
+# common/crane.nix, `subSource`'s filter — ancestors only, no siblings
+|| (prefix != "." && r == prefix)          # was: r == prefix || lib.hasPrefix (prefix + "/") r
+```
+
+Expect the same before/after as 2026-11-16 got: 11 `-src` trees → 1, and the wasm bundle untouched by a backend edit. **This re-keys every `-src`, every crate and every bundle exactly once**, so it costs one full rebuild per box: land it next to something else, and prove it with `grep -c "^building "` on a one-comment change afterwards (the number to beat is the 1,364 above; the number to expect is single digits).
+
+**Shipped 2026-11-29**, with the corrected predicate and a note in `common/crane.nix` naming this section as its evidence. The re-key is real and is the reason `just cache-warm` exists: warm the hub once and the five boxes stop each paying for the same re-key.
+
+**One tool trap for anyone re-measuring this:** store path *mtimes* are normalised, so `ls -t /nix/store/*-name` does **not** order copies by when they were built — it silently returns an arbitrary (often stale) one. Two claims in an earlier draft of this section came from exactly that and are corrected above; order by `registrationTime` from `nix path-info --json`, and resolve the copy a build actually used by reading `env.src` out of its drv.
+
+### What this was NOT (measured, so nobody re-audits it)
+
+* **Not the vendor keying.** `vendorDirFor`'s `src = workspaceSrc` looks like the bug the 2026-11-16 section describes, and it is not: four different `crates-workspace-deps` drvs registered across 2026-11-16 → 2026-11-28 all name the **same** `…-vendor-cargo-deps` path, and their `src` differs only because they are different *dummy* trees. With `cargoLockContents` stated, crane vendors from the lock; the 1,028 vendor rebuilds this morning were GC loss, not keying.
+* **Not `workspaceArtifacts` reading `.rs` files.** The 196 MB dependency layer was rebuilt by the drv registered **2026-11-28 19:52** — before this change — so this deploy's evaluation produced a *cache hit on the derivation* and rebuilt only the missing output. The header's claim that "no `.rs` edit reaches it" is true, verified the only way it can be.
+* **Not the `dto`/`extraSources` splice** — see the correction in "Never splice a subpath" above.
+
+### The verbs
+
+`just why-rebuild [machine] [since]` is the front door for the first three blocks below; they are kept here because they are the receipts, and because the wrapper is one `jq` over the same two commands. The fourth is only ever typed by hand.
+
+```bash
+# What was built when, from the store DB (the build log has no timestamps). B=built here, S=copied in.
+sudo nix path-info --all --json | jq -r 'to_entries[]
+  | select(.value.registrationTime >= <epoch-from> and .value.registrationTime < <epoch-to>)
+  | [(.value.registrationTime|strftime("%H:%M")), (if .value.deriver != null then "B" else "S" end),
+     (.value.narSize // 0), .key] | @tsv' | sort
+
+# New work, or work already done and thrown away? An output older-than-or-equal to its deriver is
+# new work; a deriver from last week under an output from today is a GC victim.
+sudo -n nix path-info --json "$out" | jq -r '.[].deriver' \
+  | xargs sudo -n nix path-info --json | jq -r '.[].registrationTime | strftime("drv %m-%d %H:%M")'
+
+# What the collector is about to delete (read-only!), and what keep-outputs would save
+sudo nix-store --gc --print-dead | grep -cE 'cargo-|-deps|vendor-'
+sudo nix-store --option keep-outputs true --gc --print-dead | grep -cE 'cargo-|-deps|vendor-'
+
+# Which input actually moved between two revisions of the same derivation
+sudo nix derivation show "$drvA" | jq -r '.derivations[].inputs.srcs[]' | sort > a
+sudo nix derivation show "$drvB" | jq -r '.derivations[].inputs.srcs[]' | sort > b; diff a b
+```
+
+Three tool traps, each of which cost a command today: `nix path-info` has **no `--deriver`** flag (read `.deriver` out of `--json`); `.drv` files on disk are **ATerm, not JSON** (`Derive([("out"…`), so `jq` on the file fails — go through `nix derivation show`; and that command's output is `{"derivations":{"<name>":…}}`, so the filter is `.derivations[]`, not `.[]` — `.[]` on it yields a parse error or `null` and looks like an empty derivation. `nix derivation show --json` is not a flag on 2.35.
+
+### What shipped (2026-11-29), and what is still open
+
+1. `keep-outputs` — **shipped**, `common/nix-gc.nix`. **Measured, one line, ~16 min.**
+2. The `subSource` clause — **shipped**, `common/crane.nix`. **Measured, one line, ~3–4 min plus every wasm bundle that a backend edit currently rebuilds.** Re-keys everything once.
+3. **Sharing the network's builds** — **shipped** as `common/build-cache.nix`: an SSH store on aibox as the hub, a `post-build-hook` spool plus a 15-minute push timer on every client, and a fetch of the machine's own new toplevel from the hub before `just deploy` switches it. Rule 22 is unchanged by this: nothing *delegates*, every byte that moves is a store copy, and the box that asked for a path is the box that builds it if the hub does not have it. `docs/nix-dev-workflow.md`, "Sharing the store is not delegating", owns how it works and what its two failure modes are.
+
+   The reason it is SSH and not a cache daemon is a measurement, not a preference: `nix-serve`, `ncps`, `services.atticd` and `harmonia` are **not in the pinned nixpkgs** (the NixOS modules exist, the packages do not), so a hub would have been a hand-built daemon. `ssh://` needs no service — `sshd` is already running — and one thing it needs instead is worth knowing before anyone reads a copy failure as a network failure: **`require-sigs` refuses unsigned paths from an untrusted user**, so a *push* to the hub requires the hub to list the pushing user in `nix.settings.trusted-users`, which `common/build-cache.nix` does on the hub only. A *pull* needs nothing, since the paths the hub publishes are locally-built (daemon-signed) or nixpkgs-signed.
+
+4. **Un-measured, needs an A/B before believing it:** every SPA manifest carries `[profile.release] lto = true, codegen-units = 1`, and cargo profiles apply to the *dependency* units too — `codegen-units` is overridable per package (`lto`, `panic` and `rpath` are not), so `[profile.release.package."*"] codegen-units = 16` should hand parallelism back to the 107 MB wasm dependency builds without touching the shipped bundle's LTO or size. And `max-jobs = 4` on a 4-core box lets four cargos each spawn four `rustc` plus a fat-LTO link — today's load average peaked at 25 on 4 cores, which is a memory-pressure story on 15 GiB as much as a speed one.
+5. `just why-rebuild` — **shipped**, and the analysis lives in `common/why-rebuild.sh` so it can be read and run by hand. It answers the question from the store DB (registration times and derivers), prints the **rebuilt-not-new** count — outputs registered in the window whose `.drv` was already in the store for over an hour, which is finding 1's signature — and finishes with the read-only `--gc --print-dead` comparison, so a box that has not received `keep-outputs` yet says so in its own numbers.
+6. **aibox, on purpose, when someone asks** — `machines/aibox/offload.nix` gives the box a way to be the biggest machine in the network without being the one that runs an engine and a `rustc` at the same time: `infra-offload-run` parks `infra.offload.aiUnits`, raises `nix-daemon`'s memory ceiling for the duration, builds, and reverses all of it on `EXIT`, with a timer that restarts the AI workload if the pause was ever left behind by a `kill -9`. It is reached only by `just cache-warm` and `just offload-build`, both named by a human. There is **no systemd slice in it**, because this nixpkgs has no `slice` option on a service unit — the fact and its evidence are in the module's header, and the trap (`unitConfig.Slice` = dead config in `[Unit]`) is rule 12's.
 
 ## Local Rust workflow
 

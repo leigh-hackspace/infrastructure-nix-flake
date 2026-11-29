@@ -1,0 +1,172 @@
+# MODULE — this box can park its AI workload while a build runs, and always puts it back.
+#
+# Why the slice exists (AGENTS rule 22's history, `common/nix-gc.nix`'s header): aibox is
+# 12 threads and 59 GiB, and the reason it stopped being the network's builder on 2026-11-23
+# was that those 59 GiB belong to the Strata engine — 33–39 GiB of expert arena on a box with
+# 8.8 GiB of swap and an iGPU whose pages the kernel will happily move (206 GiB scanned in
+# direct reclaim since boot). Two engine deaths, one of them the kernel OOM-killing it, and
+# the documented advice before any big compile was `systemctl stop strata` — a habit, typed
+# by hand, with nothing that puts the engine back if the compile window is forgotten.
+#
+# So the AI units get parked by name, and parking them is a verb rather than a habit:
+# `infra-offload-run <script>` takes the pause, runs the build, and reverses everything on
+# `EXIT` — and `infra-ai-resume-watch.timer` restarts the units anyway if the flag file is
+# missing, stale, or left behind by a build that was `kill -9`'d instead of finishing. The
+# list of names is `infra.offload.aiUnits`, and the units' own definitions stay in
+# `./strata.nix` and `./whisper.nix`, where the memory reservations they set are visible.
+#
+# There is **no slice here, deliberately** — this nixpkgs (26.11) has no `slice` option on a
+# service. Measured 2026-11-29: `systemd.services.llama-server.slice = "infra-ai.slice"`
+# fails to evaluate with "The option ... does not exist", and the service submodule
+# (`nixos/lib/systemd-types.nix`: `stage2ServiceOptions + unitConfig + stage2ServiceConfig`)
+# confirms it — `sliceConfig` exists only on the `slices` and `units` submodules, so the one
+# writable-looking alternative, `unitConfig.Slice`, lands in `[Unit]`, where systemd logs
+# "unknown key ... ignoring". That is AGENTS rule 12's dead config, in a memory-critical
+# place: a slice that looks applied, bounds nothing, and is invisible in `status`. Unit
+# membership by name is uglier and is true. If the option comes back, the units to move are
+# the ones in `aiUnits`.
+#
+# What this does **not** change is rule 22: nothing *delegates* here. The box builds what it
+# is asked to build, on purpose, by someone who said so — `just cache-warm` and
+# `just offload-build` are the only callers, and the cache (`common/build-cache.nix`) is
+# what makes the result worth having: a warm hub means no other box compiles it again.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  cfg = config.infra.offload;
+  flagFile = "/run/infra-offload/active";
+  unitList = lib.concatStringsSep " " cfg.aiUnits;
+in {
+  options = {
+    infra.offload = {
+      enable =
+        lib.mkEnableOption ''
+          an AI workload slice that can be parked for a build and always restored'';
+
+      aiUnits = lib.mkOption {
+        type = with lib.types; listOf str;
+        default = [
+          "strata"
+          "llama-server"
+          "whisper-server"
+          "whisper-ws"
+        ];
+        description = ''
+          Units parked while a build runs, and restarted afterwards. Only the watchdog and
+          `infra-offload-run` read this list — the units themselves say which slice they are
+          in. Anything not installed costs nothing, because every `systemctl` call here
+          tolerates a unit that does not exist (`llama-server` is displaced by strata at
+          boot, so it is normally inactive anyway).'';
+      };
+
+      staleAfterHours = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 6;
+        description = ''
+          An offload flag older than this is treated as abandoned and the watchdog restarts
+          the AI units even though it is still there. Long enough for a whole-fleet
+          `just check-build` on this box, short enough that a killed build cannot leave the
+          endpoint down until the next reboot.'';
+      };
+
+      daemonMemoryMax = lib.mkOption {
+        type = lib.types.str;
+        default = "44G";
+        description = ''
+          `nix-daemon`'s MemoryMax for the duration of an offload. The declared numbers on
+          this box (12G high / 18G max, `./configuration.nix`) are sized for a build
+          competing with a loaded arena; with the arena parked, that ceiling is what makes a
+          12-thread rust link fail as a build. Read at runtime and restored by
+          `infra-offload-run`, never copied back here.'';
+      };
+
+      daemonMemoryHigh = lib.mkOption {
+        type = lib.types.str;
+        default = "40G";
+        description = "`nix-daemon`'s MemoryHigh for the duration of an offload.";
+      };
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    environment.systemPackages = [
+      (pkgs.writeScriptBin "infra-offload-run" ''
+        #!${pkgs.bash}/bin/bash
+        # Park the AI workload, run one build, restore everything — including on a signal.
+        # Runs as root (`sudo -n infra-offload-run <script>`), because stopping services and
+        # re-writing a cgroup limit is root's work; the build itself drops to the operator.
+        # No `set -e`: a failing build must still reach the restore, and its exit status is
+        # the point of the run.
+        set -uo pipefail
+        script="''${1:-}"
+        [ -n "$script" ] && [ -r "$script" ] || { echo "usage: infra-offload-run <build-script>"; exit 2; }
+        units="${unitList}"
+        flag=${flagFile}
+        mkdir -p "$(dirname "$flag")"; : > "$flag"
+
+        mem_max=$(systemctl show nix-daemon.service -p MemoryMax --value)
+        mem_high=$(systemctl show nix-daemon.service -p MemoryHigh --value)
+
+        restore() {
+          rc=$?
+          rm -f "$flag"
+          systemctl start $units 2>&1 | tail -2 || true
+          systemctl set-property nix-daemon.service "MemoryMax=$mem_max" "MemoryHigh=$mem_high" || true
+          printf 'infra-offload: %s parked -> restored; nix-daemon MemoryMax back to %s (high %s); build rc=%s\n' \
+            "$units" "$mem_max" "$mem_high" "$rc"
+          exit "$rc"
+        }
+        trap restore EXIT INT TERM
+
+        printf 'infra-offload: parking %s; nix-daemon cap %s -> %s (high %s -> %s)\n' \
+          "$units" "$mem_max" "${cfg.daemonMemoryMax}" "$mem_high" "${cfg.daemonMemoryHigh}"
+        systemctl stop $units || true
+        systemctl set-property nix-daemon.service \
+          MemoryMax=${cfg.daemonMemoryMax} MemoryHigh=${cfg.daemonMemoryHigh} || true
+        printf 'infra-offload: running %s\n' "$script"
+        # The build runs as the operator, in their checkout: `nix` needs their git identity,
+        # their flake inputs and their store permissions, and root has none of those here
+        # (docs/nix-dev-workflow.md, "the hop is not the operator's ssh").
+        runuser -u leigh-admin -- bash "$script"
+      '')
+    ];
+
+    # The safety net, independent of anybody's discipline.
+    systemd.services.infra-ai-resume-watch = {
+      description = "Restart the AI units if no build is holding them parked";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = pkgs.writeScript "infra-ai-resume-watch" ''
+          #!${pkgs.bash}/bin/bash
+          set -uo pipefail
+          flag=${flagFile}
+          probe=$(systemctl is-active --quiet ${lib.head cfg.aiUnits} && echo up || echo down)
+          resume() {
+            printf 'infra-ai: restarting ${unitList} — %s\n' "$1"
+            systemctl start ${unitList} 2>&1 | tail -2 || true
+          }
+          if [ ! -e "$flag" ]; then
+            [ "$probe" = up ] || resume "no offload flag and ${lib.head cfg.aiUnits} is down"
+            exit 0
+          fi
+          age=$(( $(date +%s) - $(stat -c %Y "$flag") ))
+          if [ "$age" -gt ${toString (cfg.staleAfterHours * 3600)} ]; then
+            rm -f "$flag"
+            resume "offload flag is $(( age / 3600 ))h old — treating it as abandoned"
+          fi
+        '';
+      };
+    };
+
+    systemd.timers.infra-ai-resume-watch = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "5min";
+        OnUnitActiveSec = "10min";
+      };
+    };
+  };
+}

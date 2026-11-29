@@ -11,8 +11,10 @@
 # delegation back. What is left here is the half that was never about builders.
 #
 # Why it is still a module of its own: the crane dependency derivations
-# (`common/crane.nix`) accumulate in every store and nothing else in this repo pruned
-# them; services1's root is the tightest on the network and it is the one a
+# (`common/crane.nix`) accumulate in every store **on purpose since 2026-11-29** —
+# `keep-outputs` below is what makes them survive the collector, because the other
+# alternative (letting them go and rebuilding them) was measured at ~16 minutes per
+# deploy — and services1's root is the tightest on the network and it is the one a
 # `just check-build` fills (docs/nix-dev-workflow.md, "disk headroom").
 #
 # GC deletes old *system* generations, which is safe for auto-rollback: `system-good` is
@@ -47,5 +49,34 @@ in {
     # rollback timer would switch to.
     nix.gc.options = "--delete-older-than 30d";
     nix.optimise.automatic = cfg.enable;
+
+    # **Keep the outputs of kept derivations, or the GC eats the build cache every
+    # night.** This is the single most expensive setting in the fleet, measured
+    # 2026-11-29: with the default `false`, a read-only dry run on services1 marked
+    # **1,396 paths dead, 1,046 of them the dependency layer** — `crates-workspace-deps`
+    # (196 MB nar / 496 MB of closure), all three `*-web-deps` (107 MB each), every
+    # `vendor-cargo-deps` and 1,028 vendored crate paths. The 03:15 run deleted them
+    # (`1309 store paths deleted, 3.6 GiB freed`), and the 12:01 deploy rebuilt ~16
+    # minutes of work whose `.drv` files had been in the store since 2026-11-15.
+    # With `true`: **28 dead paths, 0 dependency-layer paths.**
+    #
+    # Why it bites here and not on a desktop: a crane `cargoArtifacts` derivation is
+    # build-time only — nothing in a system closure references it — so it is
+    # unreachable the moment a profile stops referencing the build, and the manual's
+    # default behaviour is to keep only *runtime* dependency outputs. The `.drv`
+    # survives (`keep-derivations` defaults to true), which is what makes the loss so
+    # confusing: the derivation is right there, only its output is gone.
+    #
+    # Scoped to `cfg.enable` deliberately: the router does not collect its store at
+    # all (`infra.nixGc.enable = false`, `flake.nix`'s module-list note), and this
+    # setting is only meaningful next to a collector.
+    #
+    # The cost is disk, and it is bounded and visible: ~1 GB per box of dependency
+    # artifacts stop being collected (`nix.optimise` already hard-links the ~1,000
+    # near-identical crate copies — 21.1 GiB saved on services1). Re-measure with
+    # `du -sh /nix/store` and `sudo nix-store --gc --print-dead | wc -l` a week after
+    # a switch; the escape hatch if a root ever gets tight is
+    # `sudo nix-collect-garbage` with `--option keep-outputs false`.
+    nix.settings.keep-outputs = lib.mkIf cfg.enable true;
   };
 }

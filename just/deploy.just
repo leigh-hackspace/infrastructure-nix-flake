@@ -215,6 +215,9 @@ deploy machine:
     me=$(hostname)
     if [ "$me" = "$machine" ]; then
         echo "=== $machine is this box: switching here"
+        # Cache hub first, never inside the `&&` chain below (AGENTS rule 4: the confirm
+        # belongs to the switch's own exit status) — `common/pull-toplevel.sh`.
+        bash common/pull-toplevel.sh "$machine" || true
         # `&&` and a real exit test, never a pipeline: confirming a switch that died is how
         # a half-activated generation gets marked good and the rollback net is disarmed.
         if sudo nixos-rebuild switch --flake ".#$machine" && sudo nixos-confirm; then
@@ -272,6 +275,9 @@ deploy machine:
         git merge -q --ff-only FETCH_HEAD
     fi
     echo "=== $machine now at $(git log --oneline -1)"
+    # The hub is asked **on the target**, after its checkout moved, because that is where the
+    # evaluation belongs; it is a store copy and not a delegated build (rule 22).
+    bash common/pull-toplevel.sh "$machine" || true
     sudo nixos-rebuild switch --flake ".#$machine"
     sudo nixos-confirm
     REMOTE

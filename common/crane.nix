@@ -159,9 +159,22 @@
   # binary. That is the opposite of what `memberSrc`'s stub tree exists to prevent, and it
   # is invisible in a warm store: the first person to notice is whoever adds the tenth crate.
   #
-  # Filtering to the subtree first costs one extra store path per crate and buys an input
-  # that moves only when *that* crate moves. The predicate keeps every ancestor of `rel`
-  # (excluding a directory prunes its contents) and nothing else.
+  # Filtering to the subtree first costs one extra store path per crate and buys an
+  # input that moves only when *that* crate moves. The predicate keeps every ancestor
+  # of `rel` (excluding a directory prunes its contents) and nothing else.
+  #
+  # **The ancestor clause has to keep the ancestor *entries*, not the ancestor's
+  # contents.** The first version of this filter read
+  # `r == prefix || lib.hasPrefix (prefix + "/") r`, which is one clause too many: the
+  # second keeps everything under the parent directory, so `subSource "common-rs/oidc"`
+  # was the whole `common-rs/` tree and `subSource "filestore/frontend"` was the whole
+  # app directory, native `src/` included. Measured 2026-11-29 three ways — the
+  # predicate in isolation keeps **12 of 12** entries under `common-rs/`; the live
+  # `…-common-rs-ui` store path holds all ten sibling crates; and a two-file change to
+  # `common-rs/oidc` re-keyed **11 of 11** native `-src` trees plus three SPA source
+  # trees, i.e. it rebuilt nine crates and three wasm bundles that had no path to the
+  # edit. `docs/building-rust-code.md`, "What a deploy actually spends its time on",
+  # has the receipts and the measurement verbs.
   subSource = rel:
     lib.cleanSourceWith {
       name = builtins.replaceStrings ["/"] ["-"] rel;
@@ -174,7 +187,11 @@
         == ""
         || r == rel
         || lib.hasPrefix (rel + "/") r
-        || (prefix != "." && (r == prefix || lib.hasPrefix (prefix + "/") r));
+        # Ancestors as *entries* only: `$out/common-rs` must exist so the copy has
+        # somewhere to land, but `common-rs/<sibling>` must not be an input here.
+        # Walking up rather than sweeping across also covers deeper nesting (`prefix`
+        # itself may have parents, which the directory entries below it do not need).
+        || (prefix != "." && r == prefix);
     };
 
   # The workspace as cargo sees it: every native member, no SPAs, no non-members.

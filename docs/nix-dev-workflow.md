@@ -549,9 +549,35 @@ So the fleet's build capacity is now wherever you happen to be standing, and the
 
 Type the fleet gate where the arithmetic works: **`just check-build` on aibox** — 59 GiB and 12 threads, against services1's 15 GiB, services2's ~1.5 GiB of headroom and a router that refuses it. It is slower there than it was with 12 unbounded jobs and no engine, and that is the trade that was chosen: the endpoint answers, the build queues. The escape hatch for a pass that genuinely needs the RAM is per-boot and visible, `sudo systemctl set-property nix-daemon.service MemoryMax=32G MemoryHigh=24G`, or `systemctl stop strata` for a browser link.
 
-`just build-remote` went with the rest of it — `git show 83b5ba3:just/build.just` has the recipe, and item 4 above is the flag it existed to pass.
+`just build-remote` went with the rest of it — `git show 83b5ba3:just/build.just` has the recipe, and item 4 above is the flag it existed to pass. What replaced it is *sharing*, not delegation, and it is the next section.
 
 The build-user lesson is nothing to do with who compiles and still applies: `common/nixbld.nix`. And polling still beats waiting: **a build that quietly ran on the box you are standing on instead of the one you meant is one of the failure modes only polling catches**, which is what the next section's table is for.
+
+## Sharing the store is not delegating: the cache hub, and aibox's parked-AI window (2026-11-29)
+
+The section above is about who *compiles*. This one is about who already has the bytes, and it exists because of a measurement in `docs/building-rust-code.md`: a two-file change cost a 22-minute `just deploy services1` that built 1,364 derivations on a 4-core box, and roughly 19 minutes of that was work the network had already done — deleted here by the collector, or compiled over there by a different box. `keep-outputs` fixes the first half (`common/nix-gc.nix`); `common/build-cache.nix` is the second.
+
+**The hub is aibox's store, spoken to over the LAN hop.** There is no cache daemon: `nix-serve`, `ncps`, `atticd` and `harmonia` all have NixOS modules in the pinned nixpkgs and **no package**, so a hub would have meant vendoring a service, a port, a database and a keypair, and `ssh://leigh-admin@<aibox>` needs none of that — `sshd` is already listening, the hop key is already on every box (rules 25 and 32), and the channel runs both ways. What sits on top of it:
+
+| piece | what it does | where it lives |
+|---|---|---|
+| `post-build-hook` spool | every output the daemon builds is appended to `/var/lib/infra-build-cache/spool` — append-only, root's, never fails a build | `common/build-cache.nix` |
+| `infra-cache-push.timer` | drains the spool into the hub's store, then GC-roots what landed, **as `leigh-admin`** (root's ssh has no identity on these boxes) | same module |
+| `infra-cache-sweep.timer` (hub) | drops roots older than `infra.buildCache.retentionDays` (14) so published paths can be collected again | same module |
+| `infra-cache-pull` + `common/pull-toplevel.sh` | the fetch: `just deploy` asks the hub for the target's own new toplevel *before* it switches, so the switch substitutes | the module, and `just/deploy.just` |
+| `nix.settings.substituters` | the transparent half: the hub is a substituter, so any missing path anywhere is looked up there before it is compiled | same module (`asSubstituter`) |
+| `just cache-warm [machine\|all]` | builds a machine's toplevel **on the hub** with the AI parked, so the next deploy to that machine is a download | `just/cache.just` |
+| `just why-rebuild [machine] [since]` | answers "why did that switch take 20 minutes" from the store DB, including the **rebuilt-not-new** count the GC fix is measured by | `just/cache.just`, `common/why-rebuild.sh` |
+
+Two settings make any of this legal, and they are the part to understand rather than copy. **An unsigned path cannot be added to a store in either direction, not even by root**: every first probe — push *and* pull, the pull run under `sudo` — died with `cannot add path '…' because it lacks a signature by a trusted key`, because `require-sigs` checks the *path*, not the caller. So `trusted-users` is not the lever and the fleet signs instead: the secret half of a keypair is the sops secret `fleet-cache-key` (`secrets/fleet-cache.yaml`, a file of its own so adding it dirties nobody else's unit), handed to the daemon as `secret-key-files` on every box that publishes, with the public half a literal in the module (`trustedPublicKeys`) and therefore in `trusted-public-keys` everywhere. The module **asserts that `require-sigs` is not false**, because "turn off the check" is the tempting wrong fix on the day a copy fails, and the difference between a cache and an open write-port on every store on the network is exactly that flag.
+
+The second: a substituter is contacted by the **daemon**, as root, and `common/ssh-hop.nix` writes `IdentityFile ~/.ssh/agent-hop-key` — where `~` for the daemon is `/root`, and `/root/.ssh/agent-hop-key` does not exist. So `nix-daemon.service` gets an **absolute** `NIX_SSHOPTS` in its own `Environment=`, scoped to that unit and never exported: the exported form is the documented way to put the LAN key on the GitHub remote (rule 32). If a box ever stops substituting, `systemctl show nix-daemon -p Environment` is the first read, and the second is `nix config show | grep -E 'substituters|trusted-public-keys|secret-key-files'`.
+
+**`just cache-warm` is the only thing in the tree that makes aibox build for another machine, and it is typed by a human, by name.** It is not delegation in rule 22's sense — nothing routes a switch's build elsewhere, no `buildMachines`, no `distributedBuilds`, and a box that cannot reach the hub builds exactly what it always built. It is "someone asked the biggest box to warm the cache".
+
+And because the biggest box's RAM belongs to the Strata engine (`machines/aibox/STRATA.md`; the arithmetic that ended the old build farm is above), warming has a park button: `machines/aibox/offload.nix`, `infra-offload-run <script>`, stops `infra.offload.aiUnits`, raises `nix-daemon`'s `MemoryHigh`/`MemoryMax` for the duration, runs the build as the operator, and **reverses all of it on `EXIT`** — with `infra-ai-resume-watch.timer` restarting the units if the pause flag is missing or older than `infra.offload.staleAfterHours`, which is what makes `kill -9`-ing a warm an annoyance rather than an outage. `just ai-pause` / `just ai-resume` are the manual halves, and a manual pause is a pause with an expiry. Note what is *not* in there: no systemd slice, because this nixpkgs has no `slice` option on a service unit — `systemd.services.<name>.slice` does not exist, `unitConfig.Slice` would write a key `[Unit]` ignores, and the module's header has the evaluation and the `systemd-types.nix` composition that proves it.
+
+The router is a reader, not a writer: `machines/gw/default.nix` sets `infra.buildCache.push = false`, so gw fetches from the hub and runs no upload timer, which keeps rule 22's other half true — the box that answers DNS for the network is not the box saturating its own uplink.
 
 ## The router builds for itself, bounded
 

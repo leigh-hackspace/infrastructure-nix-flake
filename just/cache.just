@@ -1,0 +1,180 @@
+# JUST — the fleet's shared build cache, and aibox's parked-AI build window.
+#
+# Part of the justfile: the root justfile imports these, so `just` still
+# resolves every recipe from the repo root and `just --list` still shows
+# them.  Split by job (AGENTS.md rule 26), so no file here is over 1000
+# lines, and the guard that enforces that rule now sees justfiles.
+#
+# What this is for, in one measured sentence: a two-file change cost a 22-minute
+# `just deploy services1` that built 1,364 derivations on a 4-core box, and about 19
+# minutes of that was work the network had already done — deleted by its own garbage
+# collector (`common/nix-gc.nix`) or compiled by some other box (`common/build-cache.nix`).
+# The receipts, the phase table and the verbs that reproduce them are in
+# `docs/building-rust-code.md`, "What a deploy actually spends its time on".
+#
+# Rule 22 survives this file: nothing here delegates a build.  Every byte that moves is a
+# *store copy*, and a box only ever builds what it asked for.  `just cache-warm` asks aibox
+# — by name, on purpose, with its engines parked — to build something into the shared
+# store; it is not a background builder and no switch reaches it.
+#
+# Two conventions in this file, both learned the hard way elsewhere in the tree:
+#   * remote scripts are written by `printf | base64 -d`, never by a heredoc inside a
+#     recipe that sshs into `bash -s`: `just` strips one indentation level and the inner
+#     terminator survives indented, which bash reads as an unterminated here-document
+#     (`just/deploy.just` documents that failure mode);
+#   * every wait is polled against a unit's state and bounded (AGENTS rule 11), so a hub
+#     that stops answering is an answer, not a hang.
+
+# The hub, read from the table the module reads.  Lazy (`:=`), so a recipe that never
+# touches the network never pays for an evaluation.
+HUB := "$(nix eval --impure --raw --expr 'let h = import ./common/hosts.nix; in h.aibox')"
+
+# The cache hub: what it holds, who published it, and what is still spooling here.
+#
+# The hub is aibox's store (`common/build-cache.nix`) and what it holds is its rooted set —
+# that directory's size *is* the cache's disk cost.  A spool that only grows means the box
+# cannot reach the hub, and `journalctl -u infra-cache-push -b` there says why.
+cache-status:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "=== hub {{ HUB }}"
+    timeout 40 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+      'echo "  rooted: $(find /nix/var/nix/gcroots/infra-cache -xdev -type l 2>/dev/null | wc -l) paths, $(du -shc /nix/var/nix/gcroots/infra-cache 2>/dev/null | tail -1 | cut -f1)"; df --output=avail -BG / | tail -1 | sed "s/^/  free on hub:/"; for d in /nix/var/nix/gcroots/infra-cache/*/; do [ -d "$d" ] || continue; printf "  %-12s %5s paths, newest %s\n" "$(basename "$d")" "$(ls "$d" | wc -l)" "$(ls -t "$d" 2>/dev/null | head -1 | cut -c1-46)"; done' \
+      || echo "  hub unreachable"
+    echo "=== here ($(hostname))"
+    echo "  spool: $(wc -l < /var/lib/infra-build-cache/spool 2>/dev/null || echo 0) path(s) waiting"
+    journalctl -u infra-cache-push --no-pager -n 3 -o cat 2>/dev/null | sed 's/^/  /' || echo "  (nothing published from this box yet)"
+
+# Publish what this box has built now, instead of waiting for the 15-minute timer.
+#
+# The same unit the timer runs, started by hand.  Worth typing in the gap between finishing a
+# change and deploying it somewhere else: the second box then fetches instead of compiling.
+cache-push:
+    sudo systemctl start infra-cache-push.service
+    journalctl -u infra-cache-push --no-pager -n 8 -o cat
+
+# Warm the cache for one machine (or `all`) by building it on the hub with the engines parked.
+#
+# The command that turns a cold-box deploy into a download: park aibox's AI workload
+# (`machines/aibox/offload.nix`), build that machine's toplevel into the hub's store, hold it
+# with a GC root, restore everything — including when the build fails.  `just deploy` then
+# pulls it and compiles nothing.  Run it wherever the commit is: the hub is fast-forwarded to
+# *this box's* HEAD over the hop, so warming works before anything is pushed (rule 33).
+cache-warm machine="all":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    machine={{ quote(machine) }}
+    case "$machine" in
+        all) machines="services1 services2 services3 aibox gw pi-room-sys" ;;
+        services1|services2|services3|aibox|gw|pi-room-sys) machines="$machine" ;;
+        *) echo "unknown machine: $machine" >&2; exit 2 ;;
+    esac
+    me=$(hostname)
+    case "$me" in gw) hkey=router ;; *) hkey=$me ;; esac
+    here=$(nix eval --impure --raw --expr "let h = import ./common/hosts.nix; in if builtins.hasAttr \"$hkey\" h then h.$hkey else \"\"")
+    repo=$(git rev-parse --show-toplevel)
+    echo "=== HEAD here: $(git log -1 --format='%h %s' | cut -c1-60)"
+    for m in $machines; do
+        unit="infra-warm-${m}-$$"
+        rscript="/var/tmp/infra-warm-${m}-$$"
+        body=$(printf '%s\n' \
+            'set -uo pipefail' \
+            'cd ~/Projects/infrastructure-nix-flake || exit 1' \
+            'here=$1; repo=$2; m=$3' \
+            'if [ -n "$here" ] && [ "$here" != "$(hostname)" ]; then' \
+            '    GIT_SSH_COMMAND="ssh -i $HOME/.ssh/agent-hop-key -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5" git fetch -q "ssh://leigh-admin@$here$repo" main' \
+            '    git merge -q --ff-only FETCH_HEAD || echo "  hub diverged (rule 20): building its own HEAD"' \
+            'else' \
+            '    git fetch -q origin && git merge -q --ff-only origin/main || echo "  hub cannot fetch origin: building its own HEAD"' \
+            'fi' \
+            'echo "  hub at $(git log -1 --format=%h)"' \
+            'nix build --no-link --print-out-paths ".#nixosConfigurations.$m.config.system.build.toplevel"' \
+            | base64 -w0)
+        echo "=== $m: warming on the hub as $unit (engines parked for the duration)"
+        timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+            "echo $body | base64 -d > $rscript.sh && printf '%s\n' 'set -uo pipefail' 'bash $rscript.sh $here $repo $m' > $rscript"
+        timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+            "sudo -n systemd-run --collect --unit=$unit --property=Type=oneshot --property=TimeoutStartSec=6h infra-offload-run $rscript" > /dev/null
+        just _offload-wait "$unit"
+        timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
+    done
+    just cache-status || true
+
+# Run one build of your choosing on the hub with the AI workload parked, then restore it.
+#
+# The escape hatch under `cache-warm`: the same park and restore, any command.  Pass it as one
+# quoted argument.  It runs as the operator in the hub's own checkout, so it sees the hub's
+# git state — warm first if it depends on a commit the hub does not have.
+offload-build command:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    unit="infra-offload-$$"
+    rscript="/var/tmp/infra-offload-$$"
+    body=$(printf '%s\n' 'set -uo pipefail' 'cd ~/Projects/infrastructure-nix-flake' {{ quote(command) }} | base64 -w0)
+    timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        "echo $body | base64 -d > $rscript.sh && printf '%s\n' 'set -uo pipefail' 'bash $rscript.sh' > $rscript"
+    echo "=== running on the hub as $unit (engines parked)"
+    timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        "sudo -n systemd-run --collect --unit=$unit --property=Type=oneshot --property=TimeoutStartSec=6h infra-offload-run $rscript" > /dev/null
+    just _offload-wait "$unit"
+    timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
+
+# Poll a parked build to completion, then show its log.  Three missed probes and this gives
+# up with the unit named, because "the hub stopped answering" must not look like "still
+# building" (AGENTS rule 11).
+_offload-wait unit:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    misses=0
+    while :; do
+        state=$(timeout 20 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+            "systemctl is-active {{ quote(unit) }}" 2>/dev/null) || true
+        case "$state" in
+            active|activating) misses=0; echo "  $state"; sleep 30; continue ;;
+            failed|inactive) break ;;
+            *) ;;
+        esac
+        misses=$(( misses + 1 ))
+        if [ "$misses" -ge 3 ]; then
+            echo "  the hub stopped answering; the unit is {{ unit }} — read it there before anything else" >&2
+            exit 1
+        fi
+        sleep 30
+    done
+    timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        "journalctl -u {{ quote(unit) }} --no-pager -o cat | tail -14 | sed 's/^/    /'"
+
+# Park aibox's AI workload by hand, for at most the watchdog's stale window.
+#
+# Normally nobody types this: `cache-warm` and `offload-build` park and restore inside one
+# unit.  It exists because the same window suits an interactive `nix build`.  A pause here is
+# a pause with an expiry — `infra-ai-resume-watch.timer` puts the engines back once the flag
+# ages past `infra.offload.staleAfterHours` — so parking the AI cannot quietly become the
+# state a box is left in until someone notices.
+ai-pause:
+    timeout 40 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+      'sudo -n mkdir -p /run/infra-offload && sudo -n touch /run/infra-offload/active && sudo -n systemctl stop strata llama-server whisper-server whisper-ws 2>&1 | tail -2; echo "aibox: AI parked (watchdog resumes after the stale window; just ai-resume ends it early)"'
+
+# Put aibox's AI workload back now and clear the pause flag.
+ai-resume:
+    timeout 60 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+      'sudo -n rm -f /run/infra-offload/active; sudo -n systemctl start strata whisper-server whisper-ws 2>&1 | tail -2; sleep 3; systemctl is-active strata whisper-server whisper-ws | paste -sd" " - | sed "s/^/aibox: /"'
+
+# Why did that build take so long? Answered from the store, not from the build log.
+#
+# The build log has no timestamps; the store DB has a registration time and a deriver for
+# every path, so "new work" and "work already done, whose output the collector deleted" are
+# distinguishable after the fact — and the second number is the one `keep-outputs` removes.
+# Takes a machine name (or nothing, for this box) and any window `date -d` understands.
+# The analysis itself lives in `common/why-rebuild.sh` so it can be read and run by hand.
+why-rebuild machine="" since="1 hour ago":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    machine="{{ machine }}"
+    if [ -n "$machine" ]; then
+        addr=$(nix eval --impure --raw --expr "let h = import ./common/hosts.nix; in h.${machine}")
+        timeout 40 cat common/why-rebuild.sh | timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 \
+            "leigh-admin@$addr" "cat > /tmp/why-rebuild.sh && bash /tmp/why-rebuild.sh {{ quote(since) }}; rm -f /tmp/why-rebuild.sh"
+    else
+        bash common/why-rebuild.sh {{ quote(since) }}
+    fi

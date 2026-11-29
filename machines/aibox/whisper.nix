@@ -44,6 +44,8 @@ in {
   # has no GPU to lose, so a restart here should mean the model or the port moved.
   systemd.services.whisper-server = INFRA.mkNeverGiveUp {
     description = "Whisper.cpp speech-to-text server (CPU: see the note above, `--device 1` is out of range)";
+    # Parked by name with the rest of this box's AI workload while a build runs; the pause
+    # verb and the watchdog that makes forgetting impossible are ./offload.nix.
     after = ["wait-for-network.service"];
     wants = ["wait-for-network.service"];
     wantedBy = ["multi-user.target"];
@@ -74,6 +76,7 @@ in {
   # (`crates/whisper-ws/src/status.rs`).
   systemd.services.whisper-ws = INFRA.mkNeverGiveUp {
     description = "WebSocket gateway for whisper.cpp (OpenAI Realtime protocol)";
+    # Parked by name while a build runs: ./offload.nix.
     after = [
       "whisper-server.service"
       "wait-for-network.service"

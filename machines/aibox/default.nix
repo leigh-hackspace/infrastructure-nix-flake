@@ -37,6 +37,9 @@
     ./sso.nix
     ./status-dashboard.nix
     ./strata.nix
+    # The AI slice, the park/resume verb and the watchdog that makes forgetting impossible.
+    # What this box is for builds is written down below, next to the withdrawal.
+    ./offload.nix
     ./whisper.nix
 
     flakeInputs.sops-nix.nixosModules.sops
@@ -56,6 +59,16 @@
   # the front door proxies directly.
 
   services.strata.enable = true;
+
+  # **This box is the fleet's build cache** (`common/build-cache.nix`): every other machine
+  # publishes what it builds here and pulls from here before a switch, and the published
+  # paths are held by GC roots here for `infra.buildCache.retentionDays`. It is the hub
+  # because it is the one box with 12 threads, 59 GiB and 98 G free whose role survived the
+  # 2026-11-23 withdrawal — and being the cache is a different job from being the builder:
+  # nothing delegates its CPU any more, it only holds bytes, which is why this does not
+  # reopen rule 22.
+  infra.buildCache.hubRoots = true;
+  infra.offload.enable = true;
 
   programs.pi-agent.enable = true;
 

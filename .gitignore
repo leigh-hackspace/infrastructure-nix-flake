@@ -66,3 +66,6 @@ __pycache__/
 # pre-edit backup) stays ignored, which is what this rule is really for.
 !secrets/secrets.yaml
 !secrets/pbx.yaml
+# The build-cache signing keypair (`common/build-cache.nix`): the public half is a
+# literal in that module, so this file is the only place the secret half exists.
+!secrets/fleet-cache.yaml

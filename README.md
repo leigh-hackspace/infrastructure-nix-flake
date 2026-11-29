@@ -58,6 +58,7 @@ So: one fact, its owner, the other places it is written, and what catches a mist
 | Which services run | `machines/services1/services/default.nix` | `docs/services.md` (by crate, not by machine) | `nix flake check`, for the *imported* ones only — a parked module is not evaluated at all |
 | Which endpoints the **inference inventory** asks, and what each card is called | `common/llm-hub-endpoints.nix` (id, display name, one line of provenance, URL) — and **no model id or context window anywhere**: `crates/llm-hub` asks `/v1/models` and `/props` through the same reader pi uses | the same three addresses again, as chat-failover rows in `common/llm-endpoints.nix` — a decision with its receipt in `docs/llm-hub.md` §6 and an open merge in `docs/follow-ups.md` | `common/check-llm-hub-endpoints.nix` (one implementation, three entry points: `just check-eval`, a flake check, a module assertion) refuses a row the router will not name or the door will not authorise; `just llm-hub-status` prints what the engines said *and* how old it is |
 | Which models pi may dial, and their context windows | **the running engines** — `crates/pi-agent-sync` asks `GET {base}/models` and `/props` on every box | the endpoint rows in `common/pi-endpoints.nix` (URL, dialect, verified `compat`, output-limit policy). Nothing else: the checked-in `machines/aibox/pi-models.json` is deleted, because every hand-written copy had drifted | `just pi-agent-status` prints each number *and where it came from*; `docs/pi-agent-models.md` |
+| Which store a box substitutes from, and what makes a path acceptable there | `common/build-cache.nix` — the hub's address is `common/hosts.nix → aibox`, and the **public** half of the signing keypair is a literal in that module (`infra.buildCache.trustedPublicKeys`) | the **secret** half is the sops secret `fleet-cache-key` (`secrets/fleet-cache.yaml`, its own file so it dirties no other unit); `machines/aibox/default.nix` says `hubRoots = true`, `machines/gw/default.nix` says `push = false`; `common/nix-gc.nix`'s `keep-outputs` is what keeps the published layers collectable-but-alive at all | the module's own assertions: `hubRoots` is refused on any box `hosts.nix` does not call aibox, and `nix.settings.require-sigs = false` **fails the eval** — the wrong fix when a copy breaks is a write-port on every store on the network. Live read: `just cache-status`, `nix config show \| grep -E 'substituters\|trusted-public-keys\|secret-key-files'` |
 
 ## The four commands
 
@@ -103,7 +104,7 @@ Various hackspace services for members. See [README.md](machines/services1/READM
 
 Path: `machines/aibox`
 
-Experimental machine with LLMs and Stable Diffusion. Was the network's build machine from 2026-10-17 to 2026-11-23 — it is the 59 GiB box the Strata engine lives on now, and that is what the builds were competing with ([STRATA.md](machines/aibox/STRATA.md)). Always hosts the netboot server for the Pi Room computers.
+Experimental machine with LLMs and Stable Diffusion. Was the network's build machine from 2026-10-17 to 2026-11-23 — it is the 59 GiB box the Strata engine lives on now, and that is what the builds were competing with ([STRATA.md](machines/aibox/STRATA.md)). Always hosts the netboot server for the Pi Room computers. Since 2026-11-29 it is also the fleet's **build cache** — its store is what every other box substitutes from (`common/build-cache.nix`) — and the only box that will build for another, one named machine at a time, with its AI workload parked for the duration and a timer that puts it back (`machines/aibox/offload.nix`, `just cache-warm`). That ordering is not incidental: warming is cheap precisely because the engines can be stopped, and they can be stopped safely because nothing about a warm leaves them stopped.
 
 ### Services 2
 
@@ -132,8 +133,8 @@ Every `.md` in this tree, including `AGENTS.md` and this file, is stored as **on
 | Doc | What it owns, and when to read it |
 | --- | --- |
 | `services.md` | What runs where — every service by crate, its flags, ports and deploy shape. Read before changing any service's behaviour |
-| `building-rust-code.md` | How Rust reaches the store: crane, the transitive `sharedCrates` list, `subSource`, the SPA bundles, and why a one-line edit rebuilt 40 derivations before it was fixed |
-| `nix-dev-workflow.md` | What `just check` actually does on each box, the two secret models, the big lock and its holders, detached builds, "which box am I on", the five-minute rollback window, and "never replace a file a daemon has open" |
+| `building-rust-code.md` | How Rust reaches the store: crane, the transitive `sharedCrates` list, `subSource`, the SPA bundles, why a one-line edit rebuilt 40 derivations before it was fixed — and what a 22-minute deploy actually spends its time on, measured |
+| `nix-dev-workflow.md` | What `just check` actually does on each box, the two secret models, the big lock and its holders, detached builds, "which box am I on", the five-minute rollback window, "sharing the store is not delegating" (the cache hub, `just cache-warm`, the parked-AI window), and "never replace a file a daemon has open" |
 | `network-upgrade-runbook.md` | A full-fleet repin and deploy, in order, with the gates and what must not move |
 | `follow-ups.md` | The open items, one section per topic — the backlog this tree actually keeps, and where a spent post-mortem's durable facts land |
 | `work-log-2026-11.md` | This month's log. A closed month is deleted, not archived |
