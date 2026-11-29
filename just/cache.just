@@ -92,10 +92,19 @@ cache-warm machine="all":
             'nix build --no-link --print-out-paths ".#nixosConfigurations.$m.config.system.build.toplevel"' \
             | base64 -w0)
         echo "=== $m: warming on the hub as $unit (engines parked for the duration)"
+        # Best-effort by design, and the reason is measured: on a hub that is compiling five
+        # systems' closures with the AI parked, an ssh session can sit in the backlog for
+        # minutes, and a bare `timeout 300 ssh` under `set -e` aborts the whole run — twice,
+        # both times *after* the transient unit had been started, so the hub kept building and
+        # restoring engines behind a recipe that had already exited 124 and stopped at machine
+        # 3 of 6. Nothing here has to succeed; the unit is the work. So: try, and if the
+        # transport is the thing that failed, say which and go on.
         timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
-            "echo $body | base64 -d > $rscript.sh && printf '%s\n' 'set -uo pipefail' 'bash $rscript.sh $here $repo $m' > $rscript"
+            "echo $body | base64 -d > $rscript.sh && printf '%s\n' 'set -uo pipefail' 'bash $rscript.sh $here $repo $m' > $rscript" \
+            || { echo "  $m: could not stage the build script on the hub (ssh stalled); skipping"; continue; }
         timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
-            "sudo -n systemd-run --collect --unit=$unit --property=Type=oneshot --property=TimeoutStartSec=6h infra-offload-run $rscript" > /dev/null
+            "sudo -n systemd-run --collect --unit=$unit --property=Type=oneshot --property=TimeoutStartSec=6h infra-offload-run $rscript" > /dev/null \
+            || { echo "  $m: systemd-run did not answer; check 'systemctl status $unit' on the hub before retrying"; continue; }
         just _offload-wait "$unit" || echo "  $m: the wait gave up; the unit $unit keeps building on the hub (rule 11: poll it there)"
         timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
     done
