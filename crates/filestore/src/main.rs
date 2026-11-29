@@ -3,8 +3,9 @@
 //! A Rust binary (axum) that serves a Dioxus SPA (frontend/, wasm-built by
 //! the flake and embedded by build.rs) on 127.0.0.1:8096, fronted by nginx as
 //! filestore.int.leighhack.org (LAN) **and** filestore.leighhack.org (public).
-//! Login is OIDC against authentik restricted to the `Infra` group — the same
-//! recipe as gocardless-dashboard.  Because it answers to two names, the login
+//! Login is OIDC against authentik gated on the member groups (`Members`, plus
+//! `Infra`/`Directors`/`Trusted` — see `required_groups`) — the same recipe as
+//! gocardless-dashboard, with a wider gate.  Because it answers to two names, the login
 //! presents the callback URI of the name the client used (see `redirect_uris`
 //! below and `crates/common-rs/oidc`): the app's own OIDC gate is what protects
 //! the public name, and it only works if the browser comes back to the host it
@@ -51,8 +52,9 @@ pub struct Config {
     /// (`docs/authentik-oidc-notes.md`): the pair is one fact in two places,
     /// which is why both lists are named in that doc's filestore row.
     pub redirect_uris: Vec<String>,
-    /// authentik group required for login.
-    pub required_group: String,
+    /// authentik groups admitted by the login (see `DEFAULT_REQUIRED_GROUPS`);
+    /// membership of any one is enough, and the list is never empty.
+    pub required_groups: Vec<String>,
     /// When set (testing only — never passed in production), GET
     /// /auth/dev-login mints a session for this username without OIDC.
     pub dev_user: Option<String>,
@@ -105,6 +107,32 @@ fn parse_size(s: &str) -> u64 {
 }
 
 
+/// Who may log in, as authentik group names — membership of **any** one admits
+/// a session, and it is a list rather than one name on purpose.
+///
+/// The `groups` claim is **direct membership only**: on this IdP it comes from
+/// authentik's stock `profile` ScopeMapping, `request.user.groups.all()`, which
+/// does not walk the hierarchy — so `Members` alone would lock out every
+/// administrator whose membership of `Members` arrives only by nesting (`Infra
+/// ⊂ Members`; `hack_admin` is in `Infra` and nowhere else, measured
+/// 2026-11-29).  Naming the three rings under `Members` states the intent —
+/// "members and the people who run the place" — without depending on a tree the
+/// claim does not consult.  `docs/authentik-oidc-notes.md` owns the receipts.
+///
+/// `Public` is deliberately **not** here: it is the ring *outside* membership
+/// (`Public ⊃ Members`), and adding it is one word if that is ever the intent.
+const DEFAULT_REQUIRED_GROUPS: &str = "Members,Infra,Directors,Trusted";
+
+/// Split a comma- or space-separated list into trimmed, non-empty parts, so the
+/// two list-shaped settings (`--required-groups` and `FILESTORE_REDIRECT_URIS`)
+/// behave alike.
+fn split_list(raw: &str) -> Vec<String> {
+    raw.split([',', ' ', '\t', '\n'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -153,18 +181,28 @@ async fn main() {
     };
     let mut redirect_uris: Vec<String> = env
         .get("FILESTORE_REDIRECT_URIS")
-        .map(|raw| {
-            raw.split([',', ' ', '\t', '\n'])
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
+        .map(|raw| split_list(&raw))
         .unwrap_or_else(default_redirect_uris);
     if redirect_uris.is_empty() {
         // An empty override is a typo, not a statement that no name may log in.
         redirect_uris = default_redirect_uris();
     }
     let redirect_uri = opt("FILESTORE_REDIRECT_URI", redirect_uris[0].clone());
+
+    // `--required-groups` is a flag, not an env key, because it is not a secret
+    // and the unit is where somebody looks for "why can this person not log in"
+    // (the old `FILESTORE_REQUIRED_GROUP` env override was never set anywhere and
+    // is gone — dead config is deleted, not parked).
+    let mut required_groups = split_list(&arg(
+        &args,
+        "--required-groups",
+        Some(DEFAULT_REQUIRED_GROUPS),
+    ));
+    if required_groups.is_empty() {
+        // An empty list is a typo, not a statement that nobody may log in; the
+        // gate itself would deny everybody, which is the wrong way to fail.
+        required_groups = split_list(DEFAULT_REQUIRED_GROUPS);
+    }
 
     let cfg = Arc::new(Config {
         root: PathBuf::from(arg(&args, "--root", Some("/mnt/filestore"))),
@@ -183,7 +221,7 @@ async fn main() {
         ),
         redirect_uri: redirect_uri.clone(),
         redirect_uris: redirect_uris.clone(),
-        required_group: opt("FILESTORE_REQUIRED_GROUP", "Infra".into()),
+        required_groups: required_groups.clone(),
         dev_user: arg_opt(&args, "--dev-user"),
         no_auth,
         max_upload: parse_size(&arg(&args, "--max-upload", Some("2G"))),
@@ -233,7 +271,7 @@ async fn main() {
             introspect_url: cfg.oidc_introspect.clone(),
             redirect_uri: cfg.redirect_uri.clone(),
             redirect_uris: cfg.redirect_uris.clone(),
-            required_group: cfg.required_group.clone(),
+            required_groups: cfg.required_groups.clone(),
         },
         reqwest::Client::new(),
     );
@@ -256,7 +294,8 @@ async fn main() {
     // reaches /authorize/ and comes back with `invalid_request`.
     if !shared.cfg.no_auth {
         eprintln!(
-            "filestore login: {} callback URI(s): {}",
+            "filestore login: accepted groups [{}]; {} callback URI(s): {}",
+            shared.cfg.required_groups.join(", "),
             shared.cfg.redirect_uris.len(),
             shared.cfg.redirect_uris.join(" ")
         );
@@ -268,4 +307,35 @@ async fn main() {
             std::process::exit(1);
         });
     axum::serve(listener, server::router(shared)).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default gate is four group names and not `Members` alone, because the
+    /// `groups` claim does not flatten the hierarchy — pinning the list here is
+    /// what makes widening or narrowing it a deliberate edit.
+    #[test]
+    fn the_default_gate_is_membership_plus_the_three_rings_below_it() {
+        let want: Vec<String> = ["Members", "Infra", "Directors", "Trusted"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(split_list(DEFAULT_REQUIRED_GROUPS), want);
+    }
+
+    /// Both list-shaped settings share this splitter, so they agree about what a
+    /// separator is — and an override that parses to nothing is empty rather than
+    /// `vec![""]`, which is the case `main` falls back on.
+    #[test]
+    fn a_list_splits_on_commas_and_spaces_and_a_blank_one_is_empty() {
+        let got = split_list(" Members,Infra ,, Directors\t");
+        let want: Vec<String> = ["Members", "Infra", "Directors"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(got, want);
+        assert!(split_list(" , , ").is_empty());
+    }
 }

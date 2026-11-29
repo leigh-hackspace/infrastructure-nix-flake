@@ -11,8 +11,9 @@ path = "src/main.rs"
 # Filestore web UI: a full-stack Rust file browser for /mnt/filestore.
 # axum serves the JSON API + the embedded Dioxus SPA (frontend/, compiled to
 # wasm by the flake — see machines/services1/services/filestore.nix).  Login
-# is OIDC against authentik restricted to the `Infra` group (same recipe as
-# gocardless-dashboard).  zip provides streaming ZIP downloads; reqwest does
+# is OIDC against authentik gated on the member groups (see
+# DEFAULT_REQUIRED_GROUPS in src/main.rs; same recipe as
+# gocardless-dashboard, wider gate).  zip provides streaming ZIP downloads; reqwest does
 # the OIDC token dance.
 [dependencies]
 axum = "0.8"

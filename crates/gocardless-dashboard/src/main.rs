@@ -38,8 +38,8 @@ pub struct Config {
     pub oidc_introspect: String,
     /// https://gocardless.int.leighhack.org/auth/callback
     pub redirect_uri: String,
-    /// authentik group required for login.
-    pub required_group: String,
+    /// authentik groups that admit a login (any one is enough).
+    pub required_groups: Vec<String>,
     pub sync_interval: u64,
     /// Token for the authentik admin API (Members group sync).  Only
     /// needed by the --authentik-sync oneshot and the on-demand API button.
@@ -117,7 +117,7 @@ async fn main() {
             "--redirect-uri",
             Some("https://gocardless.int.leighhack.org/auth/callback"),
         ),
-        required_group: "Infra".to_string(),
+        required_groups: vec!["Infra".to_string()],
         sync_interval: arg(&args, "--sync-interval", Some("900")).parse().expect("--sync-interval"),
         authentik_token: env.get("AUTHENTIK_TOKEN").cloned(),
         authentik_url: arg(
@@ -202,7 +202,7 @@ async fn main() {
             redirect_uri: cfg.redirect_uri.clone(),
             // One name, so one URI: nothing to choose between.
             redirect_uris: Vec::new(),
-            required_group: cfg.required_group.clone(),
+            required_groups: cfg.required_groups.clone(),
         },
         reqwest::Client::builder()
             .user_agent("gocardless-dashboard/0.1")

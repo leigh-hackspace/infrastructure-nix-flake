@@ -52,7 +52,31 @@ There is no `code_challenge_methods` field on this version's `OAuth2Provider` (A
 
 ## Client-side OIDC contract
 
-What `gocardless-dashboard` (and `filestore`) implement; keep new clients consistent: authorization-code flow with **S256 PKCE**, where the challenge must be **unpadded** base64url — authentik recomputes `urlsafe_b64encode(sha256(verifier)).replace("=","")` and compares equality, so a padded challenge fails at token time with `invalid_grant` ("Code challenge not matching"). Scopes `openid profile email groups`; group claims come from the groups scope mapping, not a user profile attribute.
+What `gocardless-dashboard` (and `filestore`) implement; keep new clients consistent: authorization-code flow with **S256 PKCE**, where the challenge must be **unpadded** base64url — authentik recomputes `urlsafe_b64encode(sha256(verifier)).replace("=","")` and compares equality, so a padded challenge fails at token time with `invalid_grant` ("Code challenge not matching"). Scopes `openid profile email groups`; the group claim is read from the token's `groups` list, whatever mapping produced it — see the next section, because the mapping you think is issuing it may not be.
+
+## What the `groups` claim actually contains (measured 2026-11-29)
+
+Two things about it are load-bearing for any app that gates on a group, and neither is visible from the app.
+
+**The claim is direct membership only — nesting buys nothing.** The stock `authentik default OAuth Mapping: OpenID 'profile'` PropertyMapping contains `"groups": [group.name for group in request.user.groups.all()]`, and `user.groups` is the plain M2M: it does not walk `parents`, and `user.ak_groups` (which the expression in "Creating an OIDC provider" above uses) is only a **deprecated alias of it** — authentik logs `User.ak_groups is deprecated … use User.groups instead` and returns `self.groups`. Measured: `hack_admin` is in `Infra`, `Infra`'s parent is `Members`, and both accessors answer `['Infra']` — no `Members`, no `Public`. So this is the same trap the LDAP half of the fleet has (`common/auth-posix.nix` header: `Members ⊂ Public` delivers `Public` to nobody who is not a direct member), arriving by a different route. **A gate naming one group admits only that group's direct members**, and the day it names `Members` it names a group that the staff accounts sitting below it in the tree do not have — so those apps list every ring they mean (`crates/common-rs/oidc`'s `required_groups`, `crates/filestore/src/main.rs`'s `DEFAULT_REQUIRED_GROUPS`).
+
+**On the filestore provider, the `groups` ScopeMapping is a no-op.** Provider pk 34's mapping list is the three stock OpenID mappings plus a child ScopeMapping with `scope_name = "groups"` whose `name` and `expression` are both **empty** (pk `5a3b3f14-a19a-46dc-8b14-61a3629f72af`, used by no other provider), so it contributes nothing and the claim arrives from `profile`. That is why login works while the scope mapping looks broken, and why "add a groups scope" is not the fix for a group gate that will not pass: print the expressions, do not trust the scope list.
+
+```python
+from authentik.core.models import PropertyMapping, User
+from authentik.providers.oauth2.models import OAuth2Provider, ScopeMapping
+p = OAuth2Provider.objects.get(pk=34)
+for pm in p.property_mappings.all():
+    print(pm.pk, repr(pm.name), pm.expression.strip()[:60])
+try:
+    sm = ScopeMapping.objects.get(pk="5a3b3f14-a19a-46dc-8b14-61a3629f72af")
+    print("scope:", sm.scope_name, "| expr:", repr(sm.expression))
+except ScopeMapping.DoesNotExist:
+    print("no such ScopeMapping")
+print(sorted(g.name for g in User.objects.get(username="hack_admin").groups.all()))
+```
+
+The group table as measured the same day, direct counts only: `Members` 49, `Infra` 11 (10 of them also directly in `Members`; `hack_admin` is not), `Directors` 2 (both also in `Members`), `Trusted` 4 (`Johnze` is not in `Members`), `Public` 14 (6 not in `Members`). `Public ⊃ Members ⊃ {Infra, Directors, Trusted}` in the tree, and none of that reaches a token. Note also that 47 of 109 users are in **no group at all** — accounts the GoCardless sync has made and then not kept, or never placed — so "everyone in authentik" and "every member" are not the same set, and `just`-level counts of `Members` are the only honest way to size a gate.
 
 ## Debugging
 
@@ -128,7 +152,7 @@ Provider pks, where each secret lives, and what it gates.  Client ids are identi
 | --- | --- | --- | --- | --- |
 | Grafana (services1) | 3 | `8TMM2mYHBV2YQCovNbgGKbuEp0LJcxo2TjpqNN9s` | sops: `grafana_oidc_client_secret` (runtime secret on services1) | role mapping: `Infra` → GrafanaAdmin, else Viewer |
 | gocardless-dashboard | 33 (name "gocardless-dashboard", slug `gocardless-dashboard`) | `UonE3N21HsJH5ia12zxUSqo8wzoG19Hk6LQbOfBw` | shared env-file secret: `GOCARDLESS_DASHBOARD_OIDC_CLIENT_SECRET` | `Infra` group, from the `groups` scope claim |
-| filestore | 34 (slug `filestore`) | in the shared env-file secret as `FILESTORE_OIDC_CLIENT_ID` | shared env-file secret: `FILESTORE_OIDC_CLIENT_SECRET` | `Infra` — **two names, two strict redirect URIs: see "An app served under two names" above** |
+| filestore | 34 (slug `filestore`) | in the shared env-file secret as `FILESTORE_OIDC_CLIENT_ID` | shared env-file secret: `FILESTORE_OIDC_CLIENT_SECRET` | `Members`, `Infra`, `Directors`, `Trusted` — any one admits (opened to members 2026-11-29; the list, not one group, because of the direct-membership claim above). **two names, two strict redirect URIs: see "An app served under two names" above** |
 | switch-gui | 35 | in `switch_gui_env_file` as `SWITCH_GUI_OIDC_CLIENT_ID` | `switch_gui_env_file`: `SWITCH_GUI_OIDC_CLIENT_SECRET` | `Infra` |
 | Switches (RADIUS) | `RadiusProvider` pk 7 | — | — | see "Debugging RADIUS" above |
 

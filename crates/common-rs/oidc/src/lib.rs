@@ -1,18 +1,36 @@
 //! OIDC login against authentik: authorization-code flow with PKCE (S256),
 //! token exchange with client-secret, then token introspection to check the
-//! user's groups — only members of the required group get a session.
+//! user's groups — only a user in one of the app's accepted groups gets a session.
 //!
 //! Sessions are opaque random cookies kept in memory (the process is the
 //! single authority; they die on restart, which is fine for an operator UI).
 //!
 //! This is the shared half of the login for the LAN web apps (filestore,
 //! gocardless-dashboard): both are authentik clients with the same client
-//! contract and the same group gate, so the flow lives here once.  What stays
+//! contract and the same kind of group gate, so the flow lives here once.  What stays
 //! per app is the `OidcConfig` (client id/secret, endpoints, redirect URI,
-//! cookie name, required group) and how the app's HTTP layer turns the
+//! cookie name, accepted groups) and how the app's HTTP layer turns the
 //! resulting `Session` into a cookie.  See the Authentik section of AGENTS.md
 //! for the provider-side contract (S256 challenge must be unpadded, and the
 //! `groups` claim only appears if the provider has a ScopeMapping child row).
+//!
+//! ## The group gate, and why it is a list rather than one name
+//!
+//! `required_groups` admits a session if the `groups` claim contains **any** of
+//! the named groups — an OR, never an AND.  It has to be a list because the
+//! claim is **direct membership only**: authentik's ScopeMapping evaluates
+//! `request.user.ak_groups.all()`, and in 2026.8 `ak_groups` is a deprecated
+//! alias of `groups`, not a walk up the tree (measured on the IdP 2026-11-29:
+//! `hack_admin` is in `Infra`, whose parent is `Members`, and its claim is
+//! `["Infra"]` — no `Members`, no `Public`).  So naming one group and trusting
+//! the hierarchy to carry the rest locks out precisely the accounts that
+//! membership reaches only through nesting; the tree and the claim disagree,
+//! and the claim wins.  Same conclusion as the LDAP half of this fleet
+//! (`common/auth-posix.nix`: `Members ⊂ Public` delivers `Public` to nobody),
+//! different mechanism.  Receipts and the probe: `docs/authentik-oidc-notes.md`.
+//!
+//! An empty `required_groups` admits **nobody** — the gate fails closed on a
+//! missing list exactly as it fails closed on a missing claim.
 //!
 //! ## An app served under more than one name
 //!
@@ -83,8 +101,11 @@ pub struct OidcConfig {
     /// them also registered with authentik.  An app with one name passes one
     /// entry (or just relies on `redirect_uri`).
     pub redirect_uris: Vec<String>,
-    /// authentik group required for login.
-    pub required_group: String,
+    /// authentik groups that admit a login; membership of **any** one is enough.
+    /// Empty admits nobody (see "The group gate" in the crate header), so a
+    /// caller with no configured list must fail here rather than pass `vec![]`
+    /// and hope.
+    pub required_groups: Vec<String>,
 }
 
 const SESSION_TTL_SECS: i64 = 12 * 3600;
@@ -390,7 +411,7 @@ impl Oidc {
         let username = intro
             .preferred_username
             .unwrap_or_else(|| "unknown".to_string());
-        enforce_group(&self.cfg.required_group, &username, intro.groups.as_ref())?;
+        enforce_groups(&self.cfg.required_groups, &username, intro.groups.as_ref())?;
 
         let session = Session {
             username,
@@ -447,18 +468,27 @@ impl Oidc {
     }
 }
 
-/// The group gate.  If authentik did not include the groups claim we fail
-/// closed rather than guessing — a provider whose `groups` ScopeMapping child
-/// row is missing issues tokens with no group at all (see AGENTS.md).
-fn enforce_group(
-    required: &str,
+/// The group gate: admit if the claim contains any accepted group.  Two ways to
+/// fail closed.  If authentik did not include the groups claim we do not guess —
+/// a provider whose `groups` ScopeMapping child row is missing issues tokens with
+/// no group at all (see AGENTS.md).  And if this app has no accepted groups
+/// configured, nobody is admitted: an empty allowlist is empty, not `permit`.
+fn enforce_groups(
+    required: &[String],
     username: &str,
     groups: Option<&Vec<String>>,
 ) -> Result<(), AuthError> {
+    if required.is_empty() {
+        return Err(AuthError(
+            "no accepted login group is configured for this app — refusing to mint a session"
+                .to_string(),
+        ));
+    }
+    let listed = required.join(", ");
     match groups {
-        Some(groups) if groups.iter().any(|g| g == required) => Ok(()),
+        Some(groups) if groups.iter().any(|g| required.iter().any(|r| r == g)) => Ok(()),
         Some(_) => Err(AuthError(format!(
-            "access denied: {username} is not in group '{required}'"
+            "access denied: {username} is in none of the accepted groups ({listed})"
         ))),
         None => Err(AuthError(
             "introspection did not include a groups claim — cannot verify group membership"
@@ -484,7 +514,7 @@ mod tests {
                 "https://app.example/auth/callback".into(),
                 "https://app-public.example/auth/callback".into(),
             ],
-            required_group: "Infra".into(),
+            required_groups: vec!["Infra".into()],
         }
     }
 
@@ -668,17 +698,57 @@ mod tests {
 
     #[test]
     fn group_gate_fails_closed_without_the_groups_claim() {
-        let err = enforce_group("Infra", "cjdell", None).unwrap_err();
+        let accepted = ["Infra".to_string()];
+        let err = enforce_groups(&accepted, "cjdell", None).unwrap_err();
         assert!(err.0.contains("did not include a groups claim"));
     }
 
     #[test]
-    fn group_gate_admits_only_the_required_group() {
+    fn group_gate_admits_the_named_group_and_refuses_others() {
         let members = vec!["everyone".to_string(), "Infra".to_string()];
         let outsiders = vec!["everyone".to_string(), "pgina".to_string()];
-        assert!(enforce_group("Infra", "cjdell", Some(&members)).is_ok());
-        let err = enforce_group("Infra", "cjdell", Some(&outsiders)).unwrap_err();
-        assert_eq!(err.0, "access denied: cjdell is not in group 'Infra'");
+        let accepted = ["Infra".to_string()];
+        assert!(enforce_groups(&accepted, "cjdell", Some(&members)).is_ok());
+        let err = enforce_groups(&accepted, "cjdell", Some(&outsiders)).unwrap_err();
+        assert_eq!(
+            err.0,
+            "access denied: cjdell is in none of the accepted groups (Infra)"
+        );
+    }
+
+    /// The reason the gate is a list: authentik's `groups` claim is direct
+    /// membership only, so a member whose account sits in `Members` and an admin
+    /// whose account sits only in `Infra` must both be admissible in one gate.
+    #[test]
+    fn group_gate_admits_any_of_the_accepted_groups() {
+        let accepted: Vec<String> = ["Members", "Infra", "Directors", "Trusted"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        // A paying member, per the live shape of the claim.
+        let member = vec!["Members".to_string()];
+        assert!(enforce_groups(&accepted, "jeff", Some(&member)).is_ok());
+        // An admin who is in Infra only (hack_admin, measured 2026-11-29).
+        let admin = vec!["Infra".to_string()];
+        assert!(enforce_groups(&accepted, "hack_admin", Some(&admin)).is_ok());
+        // In neither: the error names every accepted group, because the person
+        // reading it needs to know which group to ask for.
+        let outsider = vec!["Public".to_string()];
+        let err = enforce_groups(&accepted, "doug", Some(&outsider)).unwrap_err();
+        assert_eq!(
+            err.0,
+            "access denied: doug is in none of the accepted groups (Members, Infra, Directors, Trusted)"
+        );
+    }
+
+    #[test]
+    fn empty_group_gate_admits_nobody() {
+        let claim = vec!["Infra".to_string(), "Members".to_string()];
+        let err = enforce_groups(&[], "cjdell", Some(&claim)).unwrap_err();
+        assert!(err.0.contains("no accepted login group"));
+        // And a missing claim is still not a reason to let the empty list slide.
+        let err = enforce_groups(&[], "cjdell", None).unwrap_err();
+        assert!(err.0.contains("no accepted login group"));
     }
 
     #[test]

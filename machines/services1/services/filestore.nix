@@ -11,8 +11,11 @@
 # the icon grid, generated on demand and cached in temporary storage (/run, tmpfs)
 # under a key hashed from the file's identity, so a thumbnail is never stale.
 #
-# Login is OIDC against authentik restricted to the `Infra` group (same
-# recipe as gocardless-dashboard); the client id/secret live in the shared
+# Login is OIDC against authentik, gated on the **member** groups (same recipe
+# as gocardless-dashboard, wider gate: `Members`, plus the three rings that nest
+# inside it, because the `groups` claim is direct membership only — see
+# `crates/filestore/src/main.rs`'s `DEFAULT_REQUIRED_GROUPS` and the receipts in
+# `docs/authentik-oidc-notes.md`); the client id/secret live in the shared
 # env-file sops secret.  nginx fronts it under **two** names —
 # `filestore.int.leighhack.org` (LAN) and `filestore.leighhack.org` (public) —
 # both answered by the router from `common/int-dns.nix` / served from
@@ -44,6 +47,17 @@
   thumbCacheDir = "/run/filestore-thumbs";
   thumbMaxSide = 128;
   thumbCacheMaxBytes = 256 * 1024 * 1024; # 256M
+
+  # Who may log in, spelled out here rather than left to the binary's default,
+  # for the same reason `--max-upload` is spelled out: the unit is where the
+  # question "why can this member not log in?" gets answered, and it should not
+  # have to go and read Rust to find out.  Membership of **any** one admits a
+  # session.  It is four names rather than `Members` alone because authentik's
+  # `groups` claim is `request.user.groups.all()` — direct membership, no walk up
+  # the hierarchy — so the staff accounts that reach `Members` only by nesting
+  # (`Infra ⊂ Members`) would be excluded by naming one group.  `Public` is not
+  # here on purpose: it is the ring outside membership (`Public ⊃ Members`).
+  loginGroups = ["Members" "Infra" "Directors" "Trusted"];
 
   # The Dioxus SPA and the binary that embeds it — one call to `CRANE.spaApp`, whose
   # comments are the story of the shape (pinned wasm-bindgen-cli, the wasm recipe, the
@@ -96,6 +110,8 @@ in {
         CONFIG.ENV_FILE
         "--port"
         "8096"
+        "--required-groups"
+        "${lib.concatStringsSep "," loginGroups}"
         "--max-upload"
         "${toString maxUploadBytes}"
         "--thumb-cache"

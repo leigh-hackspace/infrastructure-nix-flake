@@ -60,6 +60,8 @@ No column, no attribute, and `redis-cli dbsize` is **0** — so nothing persists
 
 So `Public` reaches nobody who is not a direct member of it.  Measured before and after sssd config changes, and confirmed against the group's own `member` list.
 
+**And the OIDC side behaves the same way, by a different route** (measured 2026-11-29, while opening filestore's login to the membership): the token's `groups` claim is `[group.name for group in request.user.groups.all()]` from authentik's stock `profile` mapping — direct memberships, no walk up `parents` — so an app-level gate naming `Members` admits exactly its direct members and none of the accounts that reach it through `Infra`/`Directors`/`Trusted`. The upshot for anything that gates on a group is the same in both worlds: name every group you mean, never one group and the tree. `docs/authentik-oidc-notes.md` ("What the `groups` claim actually contains") has the probe and the counts.
+
 Separately: **all 105 users have a `gidNumber` with no group object behind it** (each user's primary gid is their own uid).  That is what sssd is logging about, it means every process has a primary group with no name and no members, and it makes group-based sharing impossible — `id Catryan` prints `gid=2019` with no name next to it.
 
 ### F4 — The bind secret is public by construction, and here is exactly what it buys
