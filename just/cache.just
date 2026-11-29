@@ -92,12 +92,12 @@ cache-warm machine="all":
             'nix build --no-link --print-out-paths ".#nixosConfigurations.$m.config.system.build.toplevel"' \
             | base64 -w0)
         echo "=== $m: warming on the hub as $unit (engines parked for the duration)"
-        timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
             "echo $body | base64 -d > $rscript.sh && printf '%s\n' 'set -uo pipefail' 'bash $rscript.sh $here $repo $m' > $rscript"
-        timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
             "sudo -n systemd-run --collect --unit=$unit --property=Type=oneshot --property=TimeoutStartSec=6h infra-offload-run $rscript" > /dev/null
         just _offload-wait "$unit"
-        timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
+        timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
     done
     just cache-status || true
 
@@ -112,13 +112,13 @@ offload-build command:
     unit="infra-offload-$$"
     rscript="/var/tmp/infra-offload-$$"
     body=$(printf '%s\n' 'set -uo pipefail' 'export PATH="/run/current-system/sw/bin:/run/current-system/sw/sbin:$PATH"' 'cd ~/Projects/infrastructure-nix-flake' {{ quote(command) }} | base64 -w0)
-    timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+    timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
         "echo $body | base64 -d > $rscript.sh && printf '%s\n' 'set -uo pipefail' 'bash $rscript.sh' > $rscript"
     echo "=== running on the hub as $unit (engines parked)"
-    timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+    timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
         "sudo -n systemd-run --collect --unit=$unit --property=Type=oneshot --property=TimeoutStartSec=6h infra-offload-run $rscript" > /dev/null
     just _offload-wait "$unit"
-    timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
+    timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
 
 # Poll a parked build to completion, then show its log.  Three missed probes and this gives
 # up with the unit named, because "the hub stopped answering" must not look like "still
@@ -128,7 +128,7 @@ _offload-wait unit:
     set -uo pipefail
     misses=0
     while :; do
-        state=$(timeout 20 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        state=$(timeout 90 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
             "systemctl is-active {{ quote(unit) }}" 2>/dev/null) || true
         case "$state" in
             active|activating) misses=0; echo "  $state"; sleep 30; continue ;;
@@ -142,7 +142,7 @@ _offload-wait unit:
         fi
         sleep 30
     done
-    timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+    timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
         "journalctl -u {{ quote(unit) }} --no-pager -o cat | tail -14 | sed 's/^/    /'"
 
 # Park aibox's AI workload by hand, for at most the watchdog's stale window.
