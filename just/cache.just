@@ -179,3 +179,67 @@ why-rebuild machine="" since="1 hour ago":
     else
         bash common/why-rebuild.sh {{ quote(since) }}
     fi
+
+# Evaluate every machine's toplevel on the hub, with this working tree applied — and build nothing.
+#
+# `just check-eval` deliberately evaluates **no machine** (that is the router's whole deal, AGENTS
+# rule 22), and `just check` is not eval-only and refuses on `gw`. So between those two there is no
+# gate at all that ever evaluates a machine config on the box where work is done — which is how
+# three bugs in one afternoon got as far as a deploy: a module nothing enabled, `lib.strings.
+# boolToString`, and a bare `literalExpression` in a `defaultText`. Each was caught by hand, by
+# fetching this box's `main` into a scratch worktree on the hub, applying the dirty tree over it,
+# and evaluating `system.build.toplevel.drvPath` — instantiation only, nothing compiled, on a box
+# that is allowed to compile anyway. This recipe is that procedure, so the next person does not
+# re-invent it at 16:00 with a live deploy in flight.
+#
+# It evaluates the *working tree*, staged and unstaged: new files must be `git add`ed first (rule 5
+# — an untracked file is invisible to the flake, and so to this).
+check-machines machine="all":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    want={{ quote(machine) }}
+    case "$want" in
+        all) machines="services1 services2 services3 aibox gw pi-room-sys" ;;
+        *) machines="$want" ;;
+    esac
+    repo=$(git rev-parse --show-toplevel)
+    if ! git diff --quiet --ignore-submodules HEAD 2>/dev/null; then
+        echo "  working tree is dirty: applying it over the hub's checkout (stage new files first — rule 5)"
+        dirty=1
+    else
+        dirty=0
+    fi
+    here=$(hostname); case "$here" in gw) hkey=router ;; *) hkey=$here ;; esac
+    here_addr=$(nix eval --impure --raw --expr "let h = import ./common/hosts.nix; in if builtins.hasAttr \"$hkey\" h then h.$hkey else \"\"")
+    news=$(git diff HEAD --name-only --diff-filter=A | tr '\n' ' ')
+    pw=$(mktemp); git diff HEAD > "$pw"
+    timeout 120 cat "$pw" | timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 \
+        "leigh-admin@{{ HUB }}" "cat > /tmp/check-machines.patch"
+    rm -f "$pw"
+    body=$(printf '%s\n' \
+        'set -uo pipefail' \
+        'w=/tmp/check-machines-wt' \
+        'cd ~/Projects/infrastructure-nix-flake || exit 1' \
+        'here=$1; repo=$2; dirty=$3; news=$4; shift 4' \
+        'git worktree remove --force "$w" 2>/dev/null' \
+        'GIT_SSH_COMMAND="ssh -i $HOME/.ssh/agent-hop-key -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5" git fetch -q "ssh://leigh-admin@$here$repo" main || git fetch -q origin' \
+        'git worktree add -f --detach "$w" FETCH_HEAD >/dev/null 2>&1 || exit 1' \
+        'cd "$w" || exit 1' \
+        'if [ "$dirty" = 1 ]; then git apply /tmp/check-machines.patch || { echo "  patch did not apply: is the hub behind? pass nothing and retry"; exit 1; }; [ -n "$news" ] && git add -N $news; fi' \
+        'echo "  hub worktree at $(git log -1 --format=%h)$([ "$dirty" = 1 ] && echo " + working tree")"' \
+        'rc=0' \
+        'for m in "$@"; do printf "  %-12s " "$m"' \
+        '  if out=$(timeout 900 nix eval --raw ".#nixosConfigurations.$m.config.system.build.toplevel.drvPath" 2>/tmp/cm-err); then' \
+        '      printf "ok  %s\n" "$(basename "${out:-?}" | cut -c1-58)"' \
+        '    else' \
+        '      printf "FAIL\n"; grep -m2 -E "^error|error:" /tmp/cm-err | sed "s/^/      /"' \
+        '      rc=1' \
+        '    fi' \
+        '  done' \
+        'cd ~/Projects/infrastructure-nix-flake && git worktree remove --force "$w" 2>/dev/null' \
+        'exit $rc' \
+        | base64 -w0)
+    timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        "cat /tmp/check-machines.patch >/dev/null 2>&1" || true
+    timeout 1800 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        "echo $body | base64 -d | bash -s '$here_addr' '$repo' '$dirty' '$news' $machines"

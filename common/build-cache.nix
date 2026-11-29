@@ -313,7 +313,7 @@ in {
       publishMaxPathSize = lib.mkOption {
         type = lib.types.ints.unsigned;
         default = 1073741824; # 1 GiB
-        defaultText = literalExpression "1073741824";
+        defaultText = lib.literalExpression "1073741824";
         description = ''
           Store paths whose `narSize` exceeds this are never published: they stay on the box
           that built them and are dropped from the spool like anything else published.  The
