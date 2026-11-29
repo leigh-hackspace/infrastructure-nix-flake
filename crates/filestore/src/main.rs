@@ -192,7 +192,8 @@ async fn main() {
     // `--required-groups` is a flag, not an env key, because it is not a secret
     // and the unit is where somebody looks for "why can this person not log in"
     // (the old `FILESTORE_REQUIRED_GROUP` env override was never set anywhere and
-    // is gone — dead config is deleted, not parked).
+    // is gone — dead config is deleted, not parked).  Proof it took: the startup
+    // line below, read back with `journalctl -u filestore -b | grep "accepted groups"`.
     let mut required_groups = split_list(&arg(
         &args,
         "--required-groups",
