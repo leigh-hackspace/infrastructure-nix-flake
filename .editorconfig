@@ -1,0 +1,25 @@
+# editorconfig — the one place a rule about how a file is *stored* can be written so that most
+# editors obey it without a plugin. `just check` cannot see your editor, so this is a courtesy
+# and not the gate: the gate is common/check-markdown.nix (`just check-md`, run by
+# `just check-eval`) plus alejandra (`just fmt-check`) and `just check-source-size`.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.rs]
+indent_size = 4
+
+# AGENTS.md rule 34, and the only setting here an editor could silently violate: markdown in this
+# tree is **one line per paragraph**, because the wrap column is a property of whoever is looking
+# and not of the file. `max_line_length = off` is what stops the editors that read this file
+# re-flowing prose at 80 or 100 characters; that reflow is invisible in a diff and turns a
+# one-word change into a churned paragraph, in a tree whose guards report `file:line`.
+[*.{md,markdown}]
+max_line_length = off
+word_wrap = true

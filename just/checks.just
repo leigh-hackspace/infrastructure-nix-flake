@@ -7,14 +7,29 @@
 
 # --- checks and the test surface ---
 
-# Nix-level checks: the flake evaluates, the machines' option assertions hold, the
-# hand-rolled config serializers and the generated printer-state tables match their
-# expectations, and every tracked .nix file is alejandra-clean.  Fast (no compilation) —
-# except that its `nix flake check` step is not eval-only in practice and is skipped on `gw`
-# with the reason printed, so read that recipe before assuming what a green `just check` on
-# the router covered.  The rest of the test surface: `just test` (cargo tests),
-# `just clippy` (lints), `just filestore-test` (headless-browser suite) and
-# `just check-build` (the deploy-readiness build).
+# The markdown linter.  Enforced here rather than by markdownlint for the same reason as the
+# assertion evals below — `just check-eval` is the router's gate and must realise no derivation,
+# and every linter anyone would otherwise reach for (`markdownlint-cli2` is npm, `mdl` is a gem)
+# is a build.  There is deliberately no line-length rule: the wrap column belongs to the viewer,
+# and the header of `common/check-markdown.nix` owns what it checks, what it refuses to check,
+# and why.  `just check-eval` runs it as a step.
+#
+# Lint every `*.md`: one line per paragraph, no forced breaks, no glued blocks (AGENTS.md rule 34).
+check-md:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "    $(git ls-files '*.md' | wc -l) markdown files linted (there is no line-length rule; see the header)"
+    nix eval --impure --raw -f common/check-markdown.nix
+
+# Nix-level checks: the flake evaluates, the machines' option assertions hold, the hand-rolled
+# config serializers and the generated printer-state tables match their expectations, and every
+# tracked `.nix` file is alejandra-clean.  Fast (no compilation) — except that its `nix flake
+# check` step is not eval-only in practice and is skipped on `gw` with the reason printed, so read
+# that recipe before assuming what a green `just check` on the router covered.  The rest of the
+# test surface: `just test` (cargo tests), `just clippy` (lints), `just filestore-test`
+# (headless-browser suite) and `just check-build` (the deploy-readiness build).
+#
+# The full gate: `check-eval` plus `nix flake check --no-build`, which on `gw` is skipped out loud.
 check: check-eval
     #!/usr/bin/env bash
     set -euo pipefail
@@ -37,11 +52,12 @@ check: check-eval
     # `check-eval` exists as the half you can always trust.
     nix flake check --no-build
 
-# The eval-only half of `just check`, and the whole gate on `gw`: the assertion evals and the
-# formatter check.  None of it evaluates a *machine*, so none of it can be made to build
-# something by a crane helper that reads sources at eval time — the property that makes this
-# the honest thing to run on the router, where evaluation is paid for by the box that answers
-# DNS for the network (AGENTS.md, "Don't build on the router").
+# The eval-only half of `just check`, and the whole gate on `gw`: none of it evaluates a
+# *machine*, so none of it can be made to build something by a crane helper that reads sources at
+# eval time — the property that makes this the honest thing to run on the router, where evaluation
+# is paid for by the box that answers DNS for the network (AGENTS.md rule 22).
+#
+# The gate you can always run: assertion evals, markdown lint, file sizes, formatter.
 check-eval:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -72,12 +88,16 @@ check-eval:
     nix eval --impure --raw -f common/check-radio-tables.nix
     # The instructions themselves: every `just <name>` in AGENTS.md/README.md/justfile and the
     # `just/` modules the justfile imports is a recipe, every repo path they name exists,
-    # every docs/*.md is linked from somewhere, and AGENTS.md does not call the router a
-    # shadow. Eval-only, like the
-    # three above, so it is safe on gw — which is the reason it is a Nix evaluator and
-    # not the compiled linter the audit proposed (see its header).
-    echo "=== doc pointers (recipes, paths, docs, the router's own status)"
+    # every docs/*.md is linked from somewhere, AGENTS.md does not call the router a shadow,
+    # and AGENTS.md has not outgrown its line budget (rule 35 — the budget ratchets *down* when
+    # the file gets shorter, so "temporarily longer" is not a state it can be in).
+    echo "=== doc pointers (recipes, paths, docs, the router's own status, AGENTS.md's budget)"
     nix eval --impure --raw -f common/check-doc-pointers.nix
+    # Every `*.md` in the tree is one line per paragraph, with no forced break and no glued
+    # block (AGENTS.md rule 34).  Pure eval over the working tree, ~1 s, so it belongs in this
+    # half and runs on the router like everything else here.
+    echo "=== markdown lint (hard wraps, forced breaks, glued blocks, table shape)"
+    nix eval --impure --raw -f common/check-markdown.nix
     # The gatus endpoint guard is a module assertion in
     # machines/services1/services/monitoring.nix, so `check`'s `nix flake check` step
     # already runs it: every https *.int endpoint in common/monitoring-endpoints.nix

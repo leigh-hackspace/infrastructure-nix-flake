@@ -490,7 +490,8 @@
     };
 
     /*
-    The five hand-written assertion files, as flake checks (§2.6).
+    The hand-written assertion files, as flake checks (§2.6) — `ls common/check-*.nix` plus
+    `machines/gw/lib/check-*.nix` is the list, and `just check-eval` runs the same ones.
 
     They are plain functions rather than modules — `nix eval --impure --raw -f
     <file>` runs them, which is what `just check` does because that form *prints*
@@ -533,6 +534,14 @@
       # no code touched at all — which is exactly how `just dns-sync-sync` survived in
       # rule 14 for months after the recipe was deleted.
       doc-pointers = asCheck "doc-pointers" (import ./common/check-doc-pointers.nix);
+
+      # Every `*.md` in the tree: one line per paragraph, no forced break, no glued heading,
+      # list or fence, no ragged table, no unclosed fence (AGENTS.md rule 34).  It is here as
+      # well as in `just check-eval` for the same reason as the others — a stranger typing
+      # `nix flake check` must not get a green light on a tree whose documentation is
+      # hand-wrapped again, because the next person to edit such a file pays for it in a diff
+      # that hides a one-word change inside nine reflowed lines.
+      markdown = asCheck "markdown" (import ./common/check-markdown.nix);
 
       # The 802.15.4 radios: exactly one Zigbee coordinator, at most one Thread radio, no two
       # rows claiming one USB node, every plugged-in dongle named by its /dev/serial/by-id path,

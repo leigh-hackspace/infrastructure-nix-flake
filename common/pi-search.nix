@@ -201,7 +201,7 @@ in {
     ];
 
     # The key itself. Runtime-only: nothing here goes through `config.sopsSecretText`,
-    # so no part of it reaches the store (`common/sops.nix`, AGENTS.md "Secrets").
+    # so no part of it reaches the store (`common/sops.nix`, AGENTS.md rule 13).
     sops.secrets.${cfg.secretName} = {
       mode = "0440";
       group = "brave-search-readers";

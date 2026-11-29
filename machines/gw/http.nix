@@ -140,7 +140,7 @@ in {
     certs.${certDomain} = {
       # The DO token is `DO_AUTH_TOKEN` inside the shared env-file secret, read by the acme
       # unit from this path at runtime. ./sops.nix renders it; the token is never printed,
-      # copied, or embedded in a derivation (AGENTS.md, "Secrets") — which is the whole
+      # copied, or embedded in a derivation (AGENTS.md rule 13) — which is the whole
       # reason this is `environmentFile` and not `config.sopsSecretText`.
       environmentFile = CONFIG.ENV_FILE;
 

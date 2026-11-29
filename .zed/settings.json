@@ -2,6 +2,16 @@
   "languages": {
     "Nix": {
       "language_servers": ["nixd", "!nil"]
+    },
+    // Markdown in this tree is stored as one line per paragraph (AGENTS.md rule 34), so wrap it
+    // to the pane and keep no preferred column for it to be cut to: `preferred_line_length` is
+    // what Zed's reflow actions use, and a re-wrapped paragraph is invisible in a diff while it
+    // costs the next reader a churned block. `common/check-markdown.nix` (run by `just
+    // check-eval`) is the enforcement; `.editorconfig` says the same to every other editor.
+    "Markdown": {
+      "soft_wrap": "editor_width",
+      "preferred_line_length": 1000000,
+      "column_width": 1000000
     }
   },
   "lsp": {

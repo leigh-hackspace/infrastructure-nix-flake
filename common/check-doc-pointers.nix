@@ -47,6 +47,18 @@
 #      "co-exist"/"coexist" outside a line that is *about* the deletion. That sentence
 #      was not stale documentation, it was an inverted safety model for the box that
 #      leases every address in the building, and it was written with total confidence.
+#   5. AGENTS.md fits its line budget, and the budget fits the file: a ceiling nobody
+#      tightens is a number that drifts back up. This is the only guard against the file
+#      becoming a log again — every other reason it grew was plausible at the time, and the
+#      2026-11-29 pass that cut it from 1326 lines to under 110 found almost nothing in it
+#      that the doc it pointed at did not already own (measured before deleting: of the
+#      receipt-shaped tokens in the old file — paths, versions, numbers — all but one
+#      appeared elsewhere in the tree, and the one was `40 derivations/102 s`, which
+#      `docs/building-rust-code.md` records as the same measurement in its own table).
+#
+# Its sibling is ../check-markdown.nix, the markdown linter: that one owns how every `.md` in
+# the tree is *shaped* (no hand-wrapped lines, no glued blocks), this one owns what the
+# instruction files *point at*, and this file's size. Both are eval-only for the same reason.
 #
 # What it does not check: the dated write-ups in docs/, which are properly full of files
 # that no longer exist — that is what a post-mortem is. Only the instruction files are
@@ -309,7 +321,42 @@ let
   in
     walk (linesOf (read "AGENTS.md")) 1;
 
-  findings = recipeFindings ++ pathFindings ++ orphanFindings ++ shadowFindings;
+  # --- check 5: AGENTS.md stays a screen of rules and pointers, not a log ------------------
+  #
+  # The budget is a hard ceiling *and* a ratchet: a file that gets shorter must have its ceiling
+  # lowered in the same pass, or the number stops describing anything and the next growth is
+  # "within budget". `just check-eval` prints this line's findings like the others.
+  agentsBudget = 110;
+  # Counted the way `wc -l` counts, so a finding names the number anyone can reproduce: the
+  # empty element a final trailing newline produces is not a line.
+  agentsText = read "AGENTS.md";
+  agentsTrailingNL = let
+    l = builtins.stringLength agentsText;
+  in
+    l > 0 && builtins.substring (l - 1) 1 agentsText == "\n";
+  agentsLines =
+    builtins.length (builtins.filter builtins.isString (builtins.split "\n" agentsText))
+    - (
+      if agentsTrailingNL
+      then 1
+      else 0
+    );
+  sizeFindings = let
+    over = agentsLines > agentsBudget;
+    slack = agentsLines * 5 < agentsBudget * 4; # more than 20 % under: tighten it
+  in
+    (
+      if over
+      then ["AGENTS.md is ${toString agentsLines} lines, over its budget of ${toString agentsBudget}: this file is rules and pointers, and the receipt for each is already in the doc it names — move the narrative there (rule 35)"]
+      else []
+    )
+    ++ (
+      if slack && !over
+      then ["AGENTS.md is ${toString agentsLines} lines and the budget is still ${toString agentsBudget}: lower it to the new size, or the ceiling is a number nobody maintains"]
+      else []
+    );
+
+  findings = recipeFindings ++ pathFindings ++ orphanFindings ++ shadowFindings ++ sizeFindings;
 in
   if findings == []
   then "ok\n"

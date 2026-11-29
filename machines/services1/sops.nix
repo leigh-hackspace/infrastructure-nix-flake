@@ -9,7 +9,7 @@
 # each one saying why the secret has to be *inside* a generated file — is the list. So:
 # what is declared below is what lands in /run/secrets on this box; what is in
 # `infra.buildTimeSecrets` is what the nix store can see, and the eval enforces both
-# directions of that sentence. See AGENTS.md, "Secrets", for what build-time decryption
+# directions of that sentence. See AGENTS.md rule 13, for what build-time decryption
 # costs.
 {
   sops.secrets = {

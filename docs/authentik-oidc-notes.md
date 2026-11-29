@@ -1,15 +1,10 @@
 # Authentik — OIDC provider notes (moved out of AGENTS.md 2026-10-08)
 
-The rules an agent needs day to day are in `AGENTS.md` (the Authentik section: admin
-access, the PKCE contract, "read this **before** minting a new OIDC app"). This file
-holds the detail that only matters when creating or debugging a provider, and the
-deployed-integrations table (provider pks, client ids, where each secret lives) — read
-it **before** minting a new OIDC app, every part of it has bitten once.
+The rules an agent needs day to day are in `AGENTS.md` (the Authentik section: admin access, the PKCE contract, "read this **before** minting a new OIDC app"). This file holds the detail that only matters when creating or debugging a provider, and the deployed-integrations table (provider pks, client ids, where each secret lives) — read it **before** minting a new OIDC app, every part of it has bitten once.
 
 ## Minting an admin API token
 
-The default `akadmin` user is disabled; real admins are in the superuser groups
-`Infra` (or `pgina`), e.g. `cjdell`.
+The default `akadmin` user is disabled; real admins are in the superuser groups `Infra` (or `pgina`), e.g. `cjdell`.
 
 ```bash
 # Since the 2026-10-28 migration the IdP is the **podman** stack on services1 and the
@@ -25,10 +20,7 @@ t.save(); print(t.key)   # shown once — delete the token when done
 PY
 ```
 
-The admin REST API is **not** usable from the box (the box's nginx proxies
-`/api/v3/...` collection endpoints to the UI SPA — they 404 with HTML), so manage
-everything through the ORM shell above. `ak shell` prints a banner and swallows
-tracebacks unless you keep stderr and filter the log noise:
+The admin REST API is **not** usable from the box (the box's nginx proxies `/api/v3/...` collection endpoints to the UI SPA — they 404 with HTML), so manage everything through the ORM shell above. `ak shell` prints a banner and swallows tracebacks unless you keep stderr and filter the log noise:
 
 ```bash
 sudo podman exec -i authentik-server ak shell 2>&1 <<'PY' | grep -viE "imported related module" | grep -vE '"level": "(debug|info)"'
@@ -38,18 +30,9 @@ sudo podman exec -i authentik-server ak shell 2>&1 <<'PY' | grep -viE "imported 
 
 All three of these bites are invisible until login is tried.
 
-1. Copy `authentication_flow` / `authorization_flow` / `invalidation_flow` /
-   `signing_key` from a known-good provider (Grafana, pk 3). Redirect URIs match
-   **strictly**.
-2. Duration fields (`access_code_validity`, `access_token_validity`,
-   `refresh_token_validity`) must be the `key=value` format, e.g. `"minutes=5"`
-   (what `authentik.lib.utils.time.timedelta_from_string` parses). ISO-8601
-   values like `"5m"` save fine but crash `/application/o/authorize/` with a 500
-   (`ValueError` in `timedelta_from_string`).
-3. Custom scopes need a **ScopeMapping child row** (multi-table inheritance). A
-   plain `PropertyMapping` attached to the provider silently does not advertise
-   its scope — the token is issued without it (log line: "Application requested
-   scopes not configured, setting to overlap"). Create it with:
+1. Copy `authentication_flow` / `authorization_flow` / `invalidation_flow` / `signing_key` from a known-good provider (Grafana, pk 3). Redirect URIs match **strictly**.
+2. Duration fields (`access_code_validity`, `access_token_validity`, `refresh_token_validity`) must be the `key=value` format, e.g. `"minutes=5"` (what `authentik.lib.utils.time.timedelta_from_string` parses). ISO-8601 values like `"5m"` save fine but crash `/application/o/authorize/` with a 500 (`ValueError` in `timedelta_from_string`).
+3. Custom scopes need a **ScopeMapping child row** (multi-table inheritance). A plain `PropertyMapping` attached to the provider silently does not advertise its scope — the token is issued without it (log line: "Application requested scopes not configured, setting to overlap"). Create it with:
 
    ```python
    from authentik.core.models import PropertyMapping
@@ -63,30 +46,17 @@ All three of these bites are invisible until login is tried.
    # then include pm in provider.property_mappings.set([...])
    ```
 
-   `get_or_create(propertymapping_ptr=...)` does NOT work (it tries to insert a
-   second parent row → IntegrityError). The stock OpenID mappings
-   (openid/email/profile) are regular scope mappings already present.
+   `get_or_create(propertymapping_ptr=...)` does NOT work (it tries to insert a second parent row → IntegrityError). The stock OpenID mappings (openid/email/profile) are regular scope mappings already present.
 
-There is no `code_challenge_methods` field on this version's `OAuth2Provider`
-(AttributeError) — S256 PKCE is just available.
+There is no `code_challenge_methods` field on this version's `OAuth2Provider` (AttributeError) — S256 PKCE is just available.
 
 ## Client-side OIDC contract
 
-What `gocardless-dashboard` (and `filestore`) implement; keep new clients
-consistent: authorization-code flow with **S256 PKCE**, where the challenge must
-be **unpadded** base64url — authentik recomputes
-`urlsafe_b64encode(sha256(verifier)).replace("=","")` and compares equality, so a
-padded challenge fails at token time with `invalid_grant` ("Code challenge not
-matching"). Scopes `openid profile email groups`; group claims come from the
-groups scope mapping, not a user profile attribute.
+What `gocardless-dashboard` (and `filestore`) implement; keep new clients consistent: authorization-code flow with **S256 PKCE**, where the challenge must be **unpadded** base64url — authentik recomputes `urlsafe_b64encode(sha256(verifier)).replace("=","")` and compares equality, so a padded challenge fails at token time with `invalid_grant` ("Code challenge not matching"). Scopes `openid profile email groups`; group claims come from the groups scope mapping, not a user profile attribute.
 
 ## Debugging
 
-`sudo podman logs authentik-server` is JSON; `system_exception` events carry full
-tracebacks, `authentik.asgi` lines carry request + status. OIDC endpoints:
-`/application/o/authorize/` (browser GET), `/application/o/token/` (client POST).
-A POST to `/application/o/authorize/` with an API token 403s on CSRF — expected,
-not a bug.
+`sudo podman logs authentik-server` is JSON; `system_exception` events carry full tracebacks, `authentik.asgi` lines carry request + status. OIDC endpoints: `/application/o/authorize/` (browser GET), `/application/o/token/` (client POST). A POST to `/application/o/authorize/` with an API token 403s on CSRF — expected, not a bug.
 
 ## Database
 
@@ -94,59 +64,27 @@ not a bug.
 
 ## ORM names on 2026.8.1 (several things renamed since the snippets above)
 
-`ak shell` on 2026.8.1 differs from the older snippets in this file. Hit while
-creating the `switch-gui` provider (pk 35) on 2026-10-12:
+`ak shell` on 2026.8.1 differs from the older snippets in this file. Hit while creating the `switch-gui` provider (pk 35) on 2026-10-12:
 
-- `OAuthProvider` → **`OAuth2Provider`** (still in
-  `authentik.providers.oauth2.models`; `Provider.__subclasses__()` is the quick
-  way to find a renamed model).
-- `redirect_urls` → **`redirect_uris`**, and it is a list of `RedirectURI`
-  dataclasses, not strings:
-  `RedirectURI(url=…, matching_mode=RedirectURIMatchingMode.STRICT,
-  redirect_uri_type=RedirectURIType.AUTHORIZATION)`.
-- `Event.type` → **`Event.action`** (filter with `action__in=["login",
-  "login_failed"]`; `type` raises `FieldError` listing the real fields).
+- `OAuthProvider` → **`OAuth2Provider`** (still in `authentik.providers.oauth2.models`; `Provider.__subclasses__()` is the quick way to find a renamed model).
+- `redirect_urls` → **`redirect_uris`**, and it is a list of `RedirectURI` dataclasses, not strings: `RedirectURI(url=…, matching_mode=RedirectURIMatchingMode.STRICT, redirect_uri_type=RedirectURIType.AUTHORIZATION)`.
+- `Event.type` → **`Event.action`** (filter with `action__in=["login", "login_failed"]`; `type` raises `FieldError` listing the real fields).
 - `Flow.binding_set` → **`Flow.bindings`**.
-- `Application` has **no `launch_url`** — it is `meta_launch_url` (plus
-  `meta_description`, `meta_icon`, …).
+- `Application` has **no `launch_url`** — it is `meta_launch_url` (plus `meta_description`, `meta_icon`, …).
 - `User.active` → `User.is_active`; `RadiusProvider` has no `slug`.
-- Duration fields still must be `key=value` (`minutes=5`), and copying them from
-  a working provider is the safe move.
+- Duration fields still must be `key=value` (`minutes=5`), and copying them from a working provider is the safe move.
 
-**`client_secret` is readable through the ORM** even though the UI treats it as
-write-only. So never dump a whole provider (`values()` / `print(obj)`) into a
-terminal or a log you will keep — read the specific fields you need. A provider
-dump is a secret leak; rotate anything you have exposed.
+**`client_secret` is readable through the ORM** even though the UI treats it as write-only. So never dump a whole provider (`values()` / `print(obj)`) into a terminal or a log you will keep — read the specific fields you need. A provider dump is a secret leak; rotate anything you have exposed.
 
-**A fresh `groups` ScopeMapping cannot be made the way this file used to say.**
-`PropertyMapping.objects.create(name=…)` followed by `ScopeMapping(pk=pm.pk,
-scope_name="groups").save()` dies on
-`duplicate key value violates unique constraint "authentik_core_propertymapping_name_…_uniq"`
-with `Key (name)=() already exists` — the child write lands an empty name, and
-empty-named rows already exist. Reusing an existing `groups` ScopeMapping row is
-fine (providers already share the OpenID default mappings), so that is what
-`switch-gui` does. Creating one properly means the web UI or the real API.
+**A fresh `groups` ScopeMapping cannot be made the way this file used to say.** `PropertyMapping.objects.create(name=…)` followed by `ScopeMapping(pk=pm.pk, scope_name="groups").save()` dies on `duplicate key value violates unique constraint "authentik_core_propertymapping_name_…_uniq"` with `Key (name)=() already exists` — the child write lands an empty name, and empty-named rows already exist. Reusing an existing `groups` ScopeMapping row is fine (providers already share the OpenID default mappings), so that is what `switch-gui` does. Creating one properly means the web UI or the real API.
 
 ## An app served under two names: the redirect URI is per-name
 
-`filestore` is the one client app here with two names — `filestore.int.leighhack.org`
-(LAN) and `filestore.leighhack.org` (public, added 2026-11-28). The provider has
-one client id/secret pair for both, but **one redirect URI is not enough**: the
-browser has to come back to the name it left from, and a public client sent to
-`filestore.int…` is sent to a private address (the LAN's resolver answers it that
-way, and the tailnet's split DNS does too). So the app presents the URI belonging
-to the request's `Host` (`redirect_uri_for` in `crates/common-rs/oidc`, chosen at
-`/authorize/` time and replayed at the token exchange, where a mismatch is an
-`invalid_grant`), and the provider must list **both**.
+`filestore` is the one client app here with two names — `filestore.int.leighhack.org` (LAN) and `filestore.leighhack.org` (public, added 2026-11-28). The provider has one client id/secret pair for both, but **one redirect URI is not enough**: the browser has to come back to the name it left from, and a public client sent to `filestore.int…` is sent to a private address (the LAN's resolver answers it that way, and the tailnet's split DNS does too). So the app presents the URI belonging to the request's `Host` (`redirect_uri_for` in `crates/common-rs/oidc`, chosen at `/authorize/` time and replayed at the token exchange, where a mismatch is an `invalid_grant`), and the provider must list **both**.
 
-Two things make that safe rather than a host-header trap: only a URI in the app's
-configured set can ever be presented — a spoofed `Host` selects the default, which
-is registered — and authentik's `STRICT` matching is the second gate, so the worst
-case is a failed login, never a bypass.
+Two things make that safe rather than a host-header trap: only a URI in the app's configured set can ever be presented — a spoofed `Host` selects the default, which is registered — and authentik's `STRICT` matching is the second gate, so the worst case is a failed login, never a bypass.
 
-`redirect_uris` is an **embedded list on the provider row**, not a relation: there
-is no `RedirectURI` table to `create()` into and no `.all()` on the attribute (a
-list, so `p.redirect_uris.all()` raises `AttributeError`). Read it:
+`redirect_uris` is an **embedded list on the provider row**, not a relation: there is no `RedirectURI` table to `create()` into and no `.all()` on the attribute (a list, so `p.redirect_uris.all()` raises `AttributeError`). Read it:
 
 ```python
 from authentik.providers.oauth2.models import (
@@ -155,20 +93,9 @@ p = OAuth2Provider.objects.get(pk=34)
 print([(r.url, str(r.matching_mode), str(r.redirect_uri_type)) for r in p.redirect_uris])
 ```
 
-(measured 2026-11-28: `[('https://filestore.int.leighhack.org/auth/callback',
-'strict', 'authorization')]` — and **both names are registered now**, after the public name
-was landed the same day: the list is now the `.int` callback plus
-`https://filestore.leighhack.org/auth/callback`, both `strict`/`authorization`. The proof that
-distinguishes "registered" from "the provider happens to be lenient" is the pair of requests
-against `/application/o/authorize/`: a registered callback 302s into
-`default-authentication-flow` carrying that exact `redirect_uri`, and a callback the provider
-does not know is a **400 with an error** — so run the unregistered one as the control, or the
-302 proves nothing. `Application.objects.get(slug="filestore").provider`
-is **not** the way in: `.provider` is the base `Provider` row and has no
-`redirect_uris` — go through `OAuth2Provider` by pk.
+(measured 2026-11-28: `[('https://filestore.int.leighhack.org/auth/callback', 'strict', 'authorization')]` — and **both names are registered now**, after the public name was landed the same day: the list is now the `.int` callback plus `https://filestore.leighhack.org/auth/callback`, both `strict`/`authorization`. The proof that distinguishes "registered" from "the provider happens to be lenient" is the pair of requests against `/application/o/authorize/`: a registered callback 302s into `default-authentication-flow` carrying that exact `redirect_uri`, and a callback the provider does not know is a **400 with an error** — so run the unregistered one as the control, or the 302 proves nothing. `Application.objects.get(slug="filestore").provider` is **not** the way in: `.provider` is the base `Provider` row and has no `redirect_uris` — go through `OAuth2Provider` by pk.
 
-Append by rebuilding the list and saving the provider; mutating the list in place
-saves nothing:
+Append by rebuilding the list and saving the provider; mutating the list in place saves nothing:
 
 ```python
 p.redirect_uris = list(p.redirect_uris) + [RedirectURI(
@@ -179,40 +106,23 @@ p.redirect_uris = list(p.redirect_uris) + [RedirectURI(
 p.save()
 ```
 
-The same list is in the app (`FILESTORE_REDIRECT_URIS`, whose default carries
-both names — `crates/filestore/src/main.rs`) and both names are rows in
-`common/front-door.nix`. Three places, no guard: `just check` can see the rows and
-the app's default, cannot see the provider, and a name missing from the provider
-fails *at login*, far from any of them. When a name is added or removed, all three
-move together, and `journalctl -u filestore -b | head` prints what the running
-binary knows.
+The same list is in the app (`FILESTORE_REDIRECT_URIS`, whose default carries both names — `crates/filestore/src/main.rs`) and both names are rows in `common/front-door.nix`. Three places, no guard: `just check` can see the rows and the app's default, cannot see the provider, and a name missing from the provider fails *at login*, far from any of them. When a name is added or removed, all three move together, and `journalctl -u filestore -b | head` prints what the running binary knows.
 
 ## Debugging RADIUS (the switch/AP logins, not the web UI)
 
-The outpost is its own container: `docker logs ak-outpost-radius-outpost`. It
-logs every packet at **info**, which is the fastest way to tell "the NAS/switch
-never reached us" from "we refused it":
+The outpost is its own container: `docker logs ak-outpost-radius-outpost`. It logs every packet at **info**, which is the fastest way to tell "the NAS/switch never reached us" from "we refused it":
 
 ```
 {"code":"Access-Request","event":"Radius Request","ip":"10.3.1.2", …}
 ```
 
-The outcome is not in that line — look for the matching `login_failed` event
-(`Event.objects.filter(action="login_failed", client_ip="10.3.1.2")`); its
-`context` names the stage that rejected, and `model_name:
-"identificationstage"` means plain bad credentials. Note that a RADIUS login
-never produces the interactive flow's `rad_*` context keys, so grepping events
-for `rad` finds nothing.
+The outcome is not in that line — look for the matching `login_failed` event (`Event.objects.filter(action="login_failed", client_ip="10.3.1.2")`); its `context` names the stage that rejected, and `model_name: "identificationstage"` means plain bad credentials. Note that a RADIUS login never produces the interactive flow's `rad_*` context keys, so grepping events for `rad` finds nothing.
 
-`RadiusProvider` (pk 7, application `Switches`) has `authentication_flow = None`
-yet the flow used is `radius-authentication-flow` — resolved from the outpost,
-not the provider, so do not read that `None` as "no flow is running".
+`RadiusProvider` (pk 7, application `Switches`) has `authentication_flow = None` yet the flow used is `radius-authentication-flow` — resolved from the outpost, not the provider, so do not read that `None` as "no flow is running".
 
 ## Deployed integrations
 
-Provider pks, where each secret lives, and what it gates.  Client ids are
-identifiers, not secrets; the secrets themselves are never in this repo — the sops
-key names are.
+Provider pks, where each secret lives, and what it gates.  Client ids are identifiers, not secrets; the secrets themselves are never in this repo — the sops key names are.
 
 | App | Provider pk | Client id | Secret location | Gate |
 | --- | --- | --- | --- | --- |
@@ -222,13 +132,6 @@ key names are.
 | switch-gui | 35 | in `switch_gui_env_file` as `SWITCH_GUI_OIDC_CLIENT_ID` | `switch_gui_env_file`: `SWITCH_GUI_OIDC_CLIENT_SECRET` | `Infra` |
 | Switches (RADIUS) | `RadiusProvider` pk 7 | — | — | see "Debugging RADIUS" above |
 
-The three client-side apps all implement the same contract (above) through
-`crates/common-rs/oidc`, so a bug in one is a bug in three — and a new one should
-reuse that crate rather than re-implementing the flow.
+The three client-side apps all implement the same contract (above) through `crates/common-rs/oidc`, so a bug in one is a bug in three — and a new one should reuse that crate rather than re-implementing the flow.
 
-`switch-gui` (pk 35) was copied from gocardless-dashboard's provider on 2026-10-12:
-strict redirect `https://switch.int.leighhack.org/auth/callback`, the three OpenID
-mappings plus a `groups` scope, and the same flows and `signing_key`.  Its `groups`
-scope **reuses gocardless-dashboard's ScopeMapping row** rather than owning one —
-creating a fresh child row through the ORM trips the unique-violation described
-above.
+`switch-gui` (pk 35) was copied from gocardless-dashboard's provider on 2026-10-12: strict redirect `https://switch.int.leighhack.org/auth/callback`, the three OpenID mappings plus a `groups` scope, and the same flows and `signing_key`.  Its `groups` scope **reuses gocardless-dashboard's ScopeMapping row** rather than owning one — creating a fresh child row through the ORM trips the unique-violation described above.

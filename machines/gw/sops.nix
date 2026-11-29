@@ -67,7 +67,7 @@
     # the token that answers for the zone moved here together).  It is a *runtime* file
     # read by PID 1 at issuance time, so the token
     # reaches no derivation and no process listing, and it is never printed or copied
-    # off services1 (AGENTS.md, "Secrets").
+    # off services1 (AGENTS.md rule 13).
     #
     # Say why, because the file is the network's shared one: it is a dozen unrelated
     # `KEY=value` secrets, so this line grants the router read access to all of them

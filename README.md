@@ -1,7 +1,6 @@
 # Leigh Hackspace Infrastructure Nix Flake
 
-Provides the configuration for various servers running Leigh Hackspack
-infrastructure.
+Provides the configuration for various servers running Leigh Hackspack infrastructure.
 
 ## Layout
 
@@ -22,39 +21,29 @@ machines/      one directory per machine; services/ one file per service
                (`pi-room-sys/` is the image aibox netboots the Pi Room with, so it
                runs on no box of its own, and `gw/` **is** the network's router —
                live at 10.3.1.1 since 2026-10-21, machines/gw/README.md)
+cameras/       the camera fleet's own notes and pins (the firmware is documented in
+               the firmware's own repository — AGENTS.md rule 30)
+radios/        `firmware-pins.json`: the OpenThread RCP firmware pinned by digest
+               (the binaries live outside the flake source; see AGENTS.md rule 30
+               and `docs/thread-border-router-2026-11-26.md`)
 secrets/       sops-encrypted
 just/          the recipes, one file per job, imported by the root `justfile`
                (AGENTS.md rule 26: the single justfile was 2338 lines and rule 26's own
                 guard could not see it — `git ls-files` was given extensions, and a bare
                 justfile has none. It scans `justfile` and `just/*.just` now.)
-docs/          reference docs (services, builds, DNS, switches, backups) plus the
-               write-ups, post-mortems and audits the backstory points to
+docs/          reference docs, write-ups and post-mortems — the index of every one of
+               them, with what each owns, is the table at the bottom of this file
 ```
 
-A name that exists in `machines/<m>/` **shadows** the same name in `common/` —
-`import ./containers.nix` inside `machines/services1/` means that machine's file, while
-the `./common/containers.nix` in `flake.nix` is the other one. `containers.nix`,
-`int-dns.nix`, `networking.nix`, `configuration.nix`, `status.nix`, `strata.nix` and
-`sops.nix` all exist on both sides of that rule.
+A name that exists in `machines/<m>/` **shadows** the same name in `common/` — `import ./containers.nix` inside `machines/services1/` means that machine's file, while the `./common/containers.nix` in `flake.nix` is the other one. `containers.nix`, `int-dns.nix`, `networking.nix`, `configuration.nix`, `status.nix`, `strata.nix` and `sops.nix` all exist on both sides of that rule.
 
-Build anything in `crates/` with `cargo build -p <name>` from there; `just test`
-and `just clippy` run the whole workspace. `AGENTS.md` is the rules file — the
-detail it points at lives in `docs/` (services, builds, DNS, switches, backups,
-follow-ups).
+Build anything in `crates/` with `cargo build -p <name>` from there; `just test` and `just clippy` run the whole workspace. `AGENTS.md` is the rules file — the detail it points at lives in `docs/` (services, builds, DNS, switches, backups, follow-ups).
 
 ## Where a fact lives
 
-The question a first change has to answer is "where does this setting come from", and
-the answer is a five-layer chain: `flake.nix` (the machine list, the inputs, the
-shared module list) → `machines/<m>/default.nix` (hostName, build farm, the import
-list) → `machines/<m>/configuration.nix` (stateVersion, kernel, what differs) →
-`common/base.nix` (timezone, bootloader, sudo, autoRollback) →
-`machines/<m>/services/*.nix` (the apps). All five can define the same option, and
-`flake.nix`'s module list is the only place that says which of them a machine gets.
+The question a first change has to answer is "where does this setting come from", and the answer is a five-layer chain: `flake.nix` (the machine list, the inputs, the shared module list) → `machines/<m>/default.nix` (hostName, build farm, the import list) → `machines/<m>/configuration.nix` (stateVersion, kernel, what differs) → `common/base.nix` (timezone, bootloader, sudo, autoRollback) → `machines/<m>/services/*.nix` (the apps). All five can define the same option, and `flake.nix`'s module list is the only place that says which of them a machine gets.
 
-So: one fact, its owner, the other places it is written, and what catches a mistake.
-Three rows say `nothing`, which is the honest answer and the reason the check cells
-matter.
+So: one fact, its owner, the other places it is written, and what catches a mistake. Three rows say `nothing`, which is the honest answer and the reason the check cells matter.
 
 | Fact | Owned by | Also written in | Caught by |
 | --- | --- | --- | --- |
@@ -79,45 +68,14 @@ just switch     # build + apply + sudo nixos-confirm, chained, on THIS machine
 just deploy m   # the same, on machine `m`: ssh in, fetch the commit, build and confirm THERE
 ```
 
-`just switch` resolves the machine from **`hostname`** — nixos-rebuild-ng's default attr is
-this box's name — and a session may be running on any box of the fleet, so read `hostname`
-before anything sshs: every flake machine has this repo and the hop key, so a hop to the box
-you are standing on succeeds silently into a shell that kept none of the state you had read
-outside it. `docs/nix-dev-workflow.md` ("Which box am I on?") and AGENTS.md rule 27.
+`just switch` resolves the machine from **`hostname`** — nixos-rebuild-ng's default attr is this box's name — and a session may be running on any box of the fleet, so read `hostname` before anything sshs: every flake machine has this repo and the hop key, so a hop to the box you are standing on succeeds silently into a shell that kept none of the state you had read outside it. `docs/nix-dev-workflow.md` ("Which box am I on?") and AGENTS.md rule 27.
 
 Two things bite, and both are load-bearing:
 
-- **`just check`, not `nix flake check`.** The bare flake idiom *builds* — the
-  devShells, `packages.strata`, `strata-cuda` and `whisper-ws`, ~10 minutes on a lock
-  bump — and a build on `gw` is a compile on the box that answers DNS for the network.
-  `just check` runs the standalone assertion evals, `nix fmt -- --check`, and
-  `nix flake check --no-build`. **That last step is not eval-only in practice**: evaluating
-  the machines reads a derivation (the crane SPA source stubs — the lock-file half closed
-  2026-10-25), so on a flake source nothing has evaluated yet it needs one trivial source
-  copy, and `--no-build` refuses to do it. Which means it fails on *any* box with a cold
-  store for that source, and permanently on `gw`, which refuses builds by design — so `just
-  check` **skips it on `gw` and prints why**, and `just check-eval` (the evals + format, no
-  machine evaluated) is the router's real gate. A green `just check` on `gw` therefore covers
-  less than a green one on aibox; say so when you quote one. `docs/nix-dev-workflow.md`,
-  "Closed 2026-10-25", has the class, the honest detector, and the decision not to buy the
-  dependency wiring that would close it. The build-shaped recipes
-  (`just check-build`, `just test`, `just clippy`, `just build-frontend`,
-  `just filestore-*`, `just switch-gui-test`, `just network-status-test`) refuse to run on
-  `gw` via `_build-host-guard`. `nix develop` itself now builds nothing — the pinned
-  wasm-bindgen-cli that the five Dioxus bundles need lives in `nix develop .#wasm`,
-  which is a cargo build on a cold box — so `nix develop` at least is safe on the router.
-- **Confirm in the same shell invocation as the switch.** Every deployable machine
-  sets `system.autoRollback.enable = true`: activating arms a five-minute timer that
-  reboots into the last *confirmed* generation. `just switch` chains
-  `sudo nixos-confirm` with `&&` for exactly that reason; a confirm in a later session
-  can mark the old generation good, and a confirm of a failed activation disarms the
-  only safety net. `readlink /run/current-system /nix/var/nix/profiles/system-good`
-  prints equal paths when the box is safe.
+- **`just check`, not `nix flake check`.** The bare flake idiom *builds* — the devShells, `packages.strata`, `strata-cuda` and `whisper-ws`, ~10 minutes on a lock bump — and a build on `gw` is a compile on the box that answers DNS for the network. `just check` runs the standalone assertion evals, `nix fmt -- --check`, and `nix flake check --no-build`. **That last step is not eval-only in practice**: evaluating the machines reads a derivation (the crane SPA source stubs — the lock-file half closed 2026-10-25), so on a flake source nothing has evaluated yet it needs one trivial source copy, and `--no-build` refuses to do it. Which means it fails on *any* box with a cold store for that source, and permanently on `gw`, which refuses builds by design — so `just check` **skips it on `gw` and prints why**, and `just check-eval` (the evals + format, no machine evaluated) is the router's real gate. A green `just check` on `gw` therefore covers less than a green one on aibox; say so when you quote one. `docs/nix-dev-workflow.md`, "Closed 2026-10-25", has the class, the honest detector, and the decision not to buy the dependency wiring that would close it. The build-shaped recipes (`just check-build`, `just test`, `just clippy`, `just build-frontend`, `just filestore-*`, `just switch-gui-test`, `just network-status-test`) refuse to run on `gw` via `_build-host-guard`. `nix develop` itself now builds nothing — the pinned wasm-bindgen-cli that the five Dioxus bundles need lives in `nix develop .#wasm`, which is a cargo build on a cold box — so `nix develop` at least is safe on the router.
+- **Confirm in the same shell invocation as the switch.** Every deployable machine sets `system.autoRollback.enable = true`: activating arms a five-minute timer that reboots into the last *confirmed* generation. `just switch` chains `sudo nixos-confirm` with `&&` for exactly that reason; a confirm in a later session can mark the old generation good, and a confirm of a failed activation disarms the only safety net. `readlink /run/current-system /nix/var/nix/profiles/system-good` prints equal paths when the box is safe.
 
-Then, when anything is built rather than just evaluated, `just check-build` (`nix
-build` of all five deployable machines' system toplevels — compiles everything,
-activates nothing, writes no boot entry; it is *not* `nixos-rebuild dry-build`, which
-builds nothing). Budget ~75 min for a nixpkgs bump.
+Then, when anything is built rather than just evaluated, `just check-build` (`nix build` of all five deployable machines' system toplevels — compiles everything, activates nothing, writes no boot entry; it is *not* `nixos-rebuild dry-build`, which builds nothing). Budget ~75 min for a nixpkgs bump.
 
 ## Applying Config
 
@@ -139,40 +97,82 @@ list-generations        # The last "good", the current, and what was booted
 
 Path: `machines/services1`
 
-Various hackspace services for members. See
-[README.md](machines/services1/README.md).
+Various hackspace services for members. See [README.md](machines/services1/README.md).
 
 ### AI Box
 
 Path: `machines/aibox`
 
-Experimental machine with LLMs and Stable Diffusion. Was the network's build machine
-from 2026-10-17 to 2026-11-23 — it is the 59 GiB box the Strata engine lives on now, and
-that is what the builds were competing with ([STRATA.md](machines/aibox/STRATA.md)).
-Always hosts the netboot server for the Pi Room computers.
+Experimental machine with LLMs and Stable Diffusion. Was the network's build machine from 2026-10-17 to 2026-11-23 — it is the 59 GiB box the Strata engine lives on now, and that is what the builds were competing with ([STRATA.md](machines/aibox/STRATA.md)). Always hosts the netboot server for the Pi Room computers.
 
 ### Services 2
 
 Path: `machines/services2`
 
-Strata's CUDA engine on the RTX 3060, plus its own status dashboard. Its RAM is the
-engine's; it was the network's build machine until 2026-10-17, and every box has built for
-itself since 2026-11-23. See
-[README.md](machines/services2/README.md) and
-[STRATA.md](machines/services2/STRATA.md).
+Strata's CUDA engine on the RTX 3060, plus its own status dashboard. Its RAM is the engine's; it was the network's build machine until 2026-10-17, and every box has built for itself since 2026-11-23. See [README.md](machines/services2/README.md) and [STRATA.md](machines/services2/STRATA.md).
 
 ### The router
 
 Path: `machines/gw`
 
-**The** router since 2026-10-21, at 10.3.1.1: dnsmasq and nftables generated from the
-shared network tables, the AAISP tunnel, the tailnet client. It leases every address in
-the building, so read [README.md](machines/gw/README.md) before changing anything here.
+**The** router since 2026-10-21, at 10.3.1.1: dnsmasq and nftables generated from the shared network tables, the AAISP tunnel, the tailnet client. It leases every address in the building, so read [README.md](machines/gw/README.md) before changing anything here.
 
 ### The Pi Room netboot image
 
 Path: `machines/pi-room-sys`
 
-A real `nixosConfiguration` that runs on no box: aibox builds it and serves its kernel,
-initrd and store over iPXE + NFS. See [README.md](machines/pi-room-sys/README.md).
+A real `nixosConfiguration` that runs on no box: aibox builds it and serves its kernel, initrd and store over iPXE + NFS. See [README.md](machines/pi-room-sys/README.md).
 
+## The docs
+
+One row per file in `docs/`, which is the whole point: `common/check-doc-pointers.nix` refuses an evaluation where a doc is referenced by nothing, so a write-up cannot be created and then forgotten. `AGENTS.md` is the rules file and its table points at most of these from the task that needs them; this is the map of all of them. A dated write-up whose headline has been falsified, whose hardware is gone, or whose experiment ended in "don't" is **deleted**, with its durable facts folded into the doc that owns the topic first — `git log --diff-filter=D -- docs/<name>.md` is the archive, and `docs/follow-ups.md` is where an open item survives instead.
+
+Every `.md` in this tree, including `AGENTS.md` and this file, is stored as **one line per paragraph**: `common/check-markdown.nix` (`just check-md`, and a step of `just check-eval`) refuses hand-wrapped lines, forced breaks, glued headings/lists/fences and ragged tables. Soft wrap is the viewer's job — the lines are long on purpose and there is no line-length cap — and `.editorconfig` tells editors not to re-flow the source.
+
+| Doc | What it owns, and when to read it |
+| --- | --- |
+| `services.md` | What runs where — every service by crate, its flags, ports and deploy shape. Read before changing any service's behaviour |
+| `building-rust-code.md` | How Rust reaches the store: crane, the transitive `sharedCrates` list, `subSource`, the SPA bundles, and why a one-line edit rebuilt 40 derivations before it was fixed |
+| `nix-dev-workflow.md` | What `just check` actually does on each box, the two secret models, the big lock and its holders, detached builds, "which box am I on", the five-minute rollback window, and "never replace a file a daemon has open" |
+| `network-upgrade-runbook.md` | A full-fleet repin and deploy, in order, with the gates and what must not move |
+| `follow-ups.md` | The open items, one section per topic — the backlog this tree actually keeps, and where a spent post-mortem's durable facts land |
+| `work-log-2026-11.md` | This month's log. A closed month is deleted, not archived |
+| `router-and-dns.md` | The DNS/DHCP tables, the VLAN blocks, which uplink each VLAN leaves by, the wildcard cert and its checks |
+| `router-front-door-migration.md` | The door/origin split as deployed (`gw` terminates, `services1` is a plain-HTTP origin), phase by phase, with the deploy findings |
+| `router-ha.md` | Whether the router can be redundant: what CARP-style HA maps to on Linux, the AAISP question that is the real gate, and the four things it does not fix |
+| `wan-manager-2026-11-09.md` | Every WAN: how each is discovered, ranked, and re-installed every 5 s, and the break-glass path |
+| `netd-2026-11-26.md` | The dnsmasq replacement — built and **not deployed**: the four faults it makes inexpressible, the config contract, the cutover runbook |
+| `procurve-switches.md` | The three switches: access, privilege, and the RADIUS root cause behind `Can't reach RADIUS server.` |
+| `nas-and-borg.md` | The NAS appliance, its passwordless-sudo trap, and the borg pipeline |
+| `monster-proxmox.md` | The hypervisor, its VMs and their storage — nothing there is declarative, and "the flake no longer references it" is not "it is off" |
+| `monster-powercut-runbook.md` | What to do with `monster1` and its VMs after an outage |
+| `unifi-os-server.md` | The UniFi controller, and why its `.unf` backups are encrypted with a key that is not on disk |
+| `pbx-on-services1-2026-11-16.md` | The intercom: five extensions, two handsets, eight WAVs, and no trunk — never was one |
+| `home-assistant-on-services1-2026-11-16.md` | HA as a podman unit on services1, the legacy-address forwarder, and the clients it catches dialling `10.3.1.30` |
+| `home-side-hackspace-v6-2026-11-19.md` | The home-side IPv6 note |
+| `space-calendar.md` | The space calendar: an event from a ticket page to the public feed, and why the file is not where you write one |
+| `events-sync-plan-2026-11-24.md` | The open events plan (Eventbrite as a source, HA as the merge point, `/events` vs `/calendar`) — read before building any second calendar |
+| `paper-printers.md` | The two paper printers and the CUPS queues on the netboot image, and why a queue exists whether or not its printer does |
+| `printer-servers.md` | The two 3D print servers and why their exporter dials fixed IPv4 |
+| `thread-border-router-2026-11-26.md` | Thread/Matter: the radios, the channel rules, the firmware pins, the unit-level traps, and why the flag stays off |
+| `pi-agent-models.md` | Which inference endpoints pi may dial, and where every number in its config comes from |
+| `pi-web-search.md` | The Brave key, the pinned pi package, and the `"!cat /run/secrets/…"` source that keeps the secret out of the store |
+| `slack-agent-2026-11-16.md` | The hackspace Slack bot: design, build receipt, and the two behaviours that must never go through an LLM |
+| `voice-assistant-2026-11-16.md` | The voice pipeline, its latency table, and what is proven versus guessed |
+| `esp32-voice-satellites.md` | The wire contract for any new audio endpoint — what the gateway offers and what does not exist |
+| `llm-hub.md` | The inference inventory: what models are served, the largest context each takes, and what a green guard does not prove |
+| `frigate-false-positives-2026-11-12.md` | The measured anatomy of Frigate's false `person` tracks, why a Pascal card can never be this build's detector, and the one lever that measures |
+| `homeassistant-frigate-via-device-2026-11-02.md` | Why HA's `via_device` became fatal, and which camera entities it took with it |
+| `mqtt-int-legacy-answer-2026-11-02.md` | The socket behind a `*.int` name, the three dials in off-flake runtime files, and the group that answers it now |
+| `camera-thingino-migration-2026-10-31.md` | The thingino units: where their endpoints moved to, the mandatory data-partition wipe, and the overlay-shadowing failure mode |
+| `camera-thingino-build-deploy-2026-10-31.md` | This repo's half of thingino: the pins, the artifact hashes, the verbs, and what a payload update costs |
+| `camera-wifi-cells-2026-10-31.md` | Why two identical cameras delivered 22× different throughput: read the cell before the camera |
+| `camera-sd-card-firmware-flash.md` | The OpenIPC flash procedure, measured, including what each U-Boot command destroys |
+| `camera-wifi-recovery.md` | An OpenIPC camera that boots with no WiFi |
+| `authentik-container-migration.md` | The IdP as the podman stack on services1: the procedure, the receipts, and the four things that are easy to get wrong |
+| `authentik-oidc-notes.md` | Every OIDC provider here and the three invisible bites — read before creating any app |
+| `auth-posix-logins.md` | How authentik becomes Unix accounts, and why every uid is the ACL on somebody's home directory |
+| `component-library.md` | The vendored Dioxus primitives, what was measured and rejected, and the gate a new module must pass |
+| `filestore-gotchas-2026-10-05.md` | The dioxus 0.7 + wasm traps, which apply to all five SPAs, not just filestore |
+| `grep-dropin.md` | `grep` as ugrep in compat mode: the four classes of difference from gnugrep, and the receipt behind each |
+| `ups-and-fleet-shutdown.md` | The UPS, `upssched`'s countdown, the fleet shutdown order, and the wall notice that did not arrive on 2026-11-28 |

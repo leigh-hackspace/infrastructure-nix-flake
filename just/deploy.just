@@ -93,7 +93,7 @@ switch-unconfirmed:
 # Confirm the generation this box is running: `nixos-confirm` stops the
 # auto-rollback timer and points `system-good` at `/run/current-system`.  This then
 # *compares* the two paths rather than printing them for the operator to eyeball —
-# equal is the only evidence a box has decided to stay (AGENTS.md, Deploying) — and
+# equal is the only evidence a box has decided to stay (AGENTS.md rule 4) — and
 # refuses if the timer is somehow still running, so a confirm that did not take is a
 # failure here instead of a reboot five minutes later.
 #

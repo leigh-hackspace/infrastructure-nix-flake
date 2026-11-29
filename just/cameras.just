@@ -180,7 +180,7 @@ cam-init name script action:
 # never prints it, and must never learn it — rule 13).  dropbear (2022.82 on
 # these boxes) reads the same authorized_keys OpenSSH does; `/root/.ssh` is a
 # symlink to /etc/dropbear on these devices.  The key line is the fleet's, not
-# a secret to this repo: AGENTS.md, "SSH between machines".
+# a secret to this repo: AGENTS.md rules 25 and 32.
 cam-key name:
     #!/usr/bin/env bash
     set -euo pipefail
