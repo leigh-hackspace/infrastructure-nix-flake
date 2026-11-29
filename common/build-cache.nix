@@ -298,9 +298,14 @@ in {
 
     # Absolute identity, scoped to this unit: `~` in the ssh config is `/root` for the
     # daemon (header), and an exported `NIX_SSHOPTS` reaches the GitHub remote (rule 32).
-    systemd.services.nix-daemon.serviceConfig.Environment = lib.optionals cfg.asSubstituter [
-      ''NIX_SSHOPTS=-i /home/leigh-admin/.ssh/agent-hop-key -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5''
-    ];
+    #
+    # Set it through the attrset, **not** `serviceConfig.Environment = [ "VAR=… …" ]`: a
+    # value with spaces in that list is tokenised by systemd, and the first deploy of this
+    # module produced `NIX_SSHOPTS=-i BatchMode=yes IdentitiesOnly=yes ConnectTimeout=5` —
+    # every path and every `-o` silently eaten, so the daemon was told to ssh with no
+    # identity and no options. `environment.<NAME>` is quoted by the unit builder, and
+    # `systemctl show nix-daemon -p Environment --value` is the read-back that proves it.
+    systemd.services.nix-daemon.environment.NIX_SSHOPTS = lib.mkIf cfg.asSubstituter "-i /home/leigh-admin/.ssh/agent-hop-key -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5";
 
     # --- the hub side -------------------------------------------------------------------
     systemd.tmpfiles.rules =
