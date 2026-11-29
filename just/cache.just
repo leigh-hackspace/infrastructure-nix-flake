@@ -96,7 +96,19 @@ cache-warm machine="all":
             '    git fetch -q origin && git merge -q --ff-only origin/main || echo "  hub cannot fetch origin: building its own HEAD"' \
             'fi' \
             'echo "  hub at $(git log -1 --format=%h)"' \
-            'nix build --no-link --print-out-paths ".#nixosConfigurations.$m.config.system.build.toplevel"' \
+            'out=$(nix build --no-link --print-out-paths ".#nixosConfigurations.$m.config.system.build.toplevel") || exit 1' \
+            'echo "$out"' \
+            '# `nix build --no-link` leaves no GC root, so a warm is reachable by nothing but its' \
+            '# own recency — and this box GCs on a timer. 2026-11-29: after warming three' \
+            '# systems, `nix store gc --dry-run` named 9,474 paths for deletion, all three' \
+            '# toplevels among them. One link per machine, replaced by the next warm; common/' \
+            '# build-cache.nix owns warmRootsDir and why it is never swept.' \
+            'wroot=/nix/var/nix/gcroots/infra-warm' \
+            'if mkdir -p "$wroot" 2>/dev/null && ln -sfn "$out" "$wroot/$m" 2>/dev/null; then' \
+            '    echo "  rooted: $wroot/$m"' \
+            'else' \
+            '    echo "  NOT ROOTED — the hub can collect this closure before the fleet fetches it"' \
+            'fi' \
             | base64 -w0)
         echo "=== $m: warming on the hub as $unit (engines parked for the duration)"
         # Best-effort by design, and the reason is measured: on a hub that is compiling five

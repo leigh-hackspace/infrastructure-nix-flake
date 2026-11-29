@@ -300,6 +300,28 @@ in {
         description = "Where the hub links published store paths so its GC keeps them.";
       };
 
+      warmRootsDir = lib.mkOption {
+        type = lib.types.str;
+        default = "/nix/var/nix/gcroots/infra-warm";
+        description = ''
+          Where the hub links the system toplevels `just cache-warm` builds, one link per
+          machine, replaced by the next warm of that machine.
+
+          This exists because `nix build --no-link` creates no GC root: a warmed toplevel is
+          reachable by nothing but its own recency, so the hub was free to collect the very
+          closure the fleet was about to fetch — measured 2026-11-29 during the nixpkgs bump,
+          where `nix store gc --dry-run` named 9,474 paths including the three systems the hub
+          had just spent an hour building (`…-nixos-system-pxeclient-27.05…` and its squashfs
+          among them). The runbook's Phase 3 says the same thing about `just check-build`: a
+          GC between the gate and the deploy deletes the gate, and the deploy recompiles as
+          though it had never run. Rooting is what makes a warm survive its own hub.
+
+          Deliberately *not* swept by `infra-cache-sweep`: a warm root is the machine's current
+          answer, not a dated artifact, and dropping it would re-arm the same hole. It costs
+          one closure per machine, which is what a warm was always going to cost.
+        '';
+      };
+
       retentionDays = lib.mkOption {
         type = lib.types.ints.positive;
         default = 5;
@@ -417,6 +439,10 @@ in {
         # symbolic link … Permission denied`, a unit that still exits 0, and a cache holding
         # nothing.
         "d ${cfg.rootsDir} 0775 leigh-admin users - -"
+        # Same ownership lesson as the roots above, one directory later: the warm links here as
+        # the publishing user, and 0755 root would have it fail with `Permission denied` in a
+        # script that carries on and reports success.
+        "d ${cfg.warmRootsDir} 0775 leigh-admin users - -"
       ]
       ++ lib.optionals cfg.push [
         "d ${spoolDir} 0775 leigh-admin users - -"
