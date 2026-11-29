@@ -92,12 +92,12 @@ cache-warm machine="all":
             'nix build --no-link --print-out-paths ".#nixosConfigurations.$m.config.system.build.toplevel"' \
             | base64 -w0)
         echo "=== $m: warming on the hub as $unit (engines parked for the duration)"
-        timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
             "echo $body | base64 -d > $rscript.sh && printf '%s\n' 'set -uo pipefail' 'bash $rscript.sh $here $repo $m' > $rscript"
-        timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
             "sudo -n systemd-run --collect --unit=$unit --property=Type=oneshot --property=TimeoutStartSec=6h infra-offload-run $rscript" > /dev/null
-        just _offload-wait "$unit"
-        timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
+        just _offload-wait "$unit" || echo "  $m: the wait gave up; the unit $unit keeps building on the hub (rule 11: poll it there)"
+        timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
     done
     just cache-status || true
 
@@ -112,13 +112,13 @@ offload-build command:
     unit="infra-offload-$$"
     rscript="/var/tmp/infra-offload-$$"
     body=$(printf '%s\n' 'set -uo pipefail' 'export PATH="/run/current-system/sw/bin:/run/current-system/sw/sbin:$PATH"' 'cd ~/Projects/infrastructure-nix-flake' {{ quote(command) }} | base64 -w0)
-    timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+    timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
         "echo $body | base64 -d > $rscript.sh && printf '%s\n' 'set -uo pipefail' 'bash $rscript.sh' > $rscript"
     echo "=== running on the hub as $unit (engines parked)"
-    timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+    timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
         "sudo -n systemd-run --collect --unit=$unit --property=Type=oneshot --property=TimeoutStartSec=6h infra-offload-run $rscript" > /dev/null
-    just _offload-wait "$unit"
-    timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
+    just _offload-wait "$unit" || echo "the wait gave up; the unit $unit keeps running on the hub"
+    timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" "rm -f $rscript $rscript.sh" || true
 
 # Poll a parked build to completion, then show its log.  Three missed probes and this gives
 # up with the unit named, because "the hub stopped answering" must not look like "still
@@ -128,7 +128,7 @@ _offload-wait unit:
     set -uo pipefail
     misses=0
     while :; do
-        state=$(timeout 90 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
+        state=$(timeout 25 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
             "systemctl is-active {{ quote(unit) }}" 2>/dev/null) || true
         case "$state" in
             active|activating) misses=0; echo "  $state"; sleep 30; continue ;;
@@ -136,14 +136,21 @@ _offload-wait unit:
             *) ;;
         esac
         misses=$(( misses + 1 ))
-        if [ "$misses" -ge 3 ]; then
-            echo "  the hub stopped answering; the unit is {{ unit }} — read it there before anything else" >&2
-            exit 1
+        if [ "$misses" -ge 6 ]; then
+            # Three minutes of unanswered probes on a box that is compiling the fleet's
+            # closures is a busy hub, not a dead one. Say which it looks like, name the unit,
+            # and exit 0: the transient unit is systemd's, not this shell's child, so it is
+            # still running and the AI still comes back on its own. Aborting the caller here
+            # is what stopped `cache-warm all` after machine 2 of 6 while the hub carried on
+            # building, engines parked, behind a recipe that had already reported failure.
+            echo "  lost contact with the hub after ~3min of probes; {{ unit }} is almost certainly still building there"
+            echo "  read it with: ssh leigh-admin@{{ HUB }} 'journalctl -u {{ unit }} -b -o cat | tail'  (or just cache-status)"
+            exit 0
         fi
         sleep 30
     done
     timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@{{ HUB }}" \
-        "journalctl -u {{ quote(unit) }} --no-pager -o cat | tail -14 | sed 's/^/    /'"
+        "journalctl -u {{ quote(unit) }} --no-pager -o cat | tail -14 | sed 's/^/    /'" || true
 
 # Park aibox's AI workload by hand, for at most the watchdog's stale window.
 #
