@@ -100,7 +100,27 @@ in {
     defaults = {
       dnsProvider = "digitalocean";
       email = "admin@leighhack.org";
-      dnsPropagationCheck = true;
+
+      # `dnsPropagationCheck` was one bool; on 2026-11-29's nixpkgs it is two, and the new
+      # pair does **not** default to what the old one did. Measured against both modules:
+      # old `dnsPropagationCheck = true` added neither `--dns.propagation.disable-ans` nor
+      # `--dns.propagation.disable-rns` (nixpkgs 2074cc6, acme/default.nix:255), i.e. both
+      # checks ran; the new defaults are authoritative **true** but recursive **false**
+      # (nixpkgs ebe7efa, :255-259, :886, :896). So taking the defaults would have quietly
+      # turned off half of a check this box was configured around — which is why both are
+      # named here rather than the line being deleted.
+      #
+      # Which check is which, and why both were kept: **authoritative** asks the zone's own
+      # nameservers (DigitalOcean's, discovered from the NS records) whether the TXT landed;
+      # **recursive** asks the resolvers named below. An upgrade is not the window to change
+      # how the front door renews its certificate, so this preserves behaviour exactly.
+      # Turning the recursive check *off* is probably the better config here — the measured
+      # failure below is a public resolver holding a stale answer, and the authoritative
+      # check has no cache in its path — but that is a deliberate change with a forced
+      # renewal in front of it (`just front-door-cert-check` reads the issuer), not a
+      # side effect of an option rename. `docs/follow-ups.md` carries it.
+      dnsAuthoritativePropagationCheck = true;
+      dnsRecursivePropagationCheck = true;
 
       # **The one pair of lines that is not a copy of services1, and the reason they are
       # both here.** lego has to ask whether the TXT it wrote to DigitalOcean has arrived,

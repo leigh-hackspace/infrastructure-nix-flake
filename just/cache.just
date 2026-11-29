@@ -223,7 +223,23 @@ check-machines machine="all":
     want={{ quote(machine) }}
     case "$want" in
         all) machines="services1 services2 services3 aibox gw pi-room-sys" ;;
-        *) machines="$want" ;;
+        *)
+            # Reject a bad name here, in a second. `just check-machines machine=all` is how this
+            # was first mistyped (just hands `name=value` to a positional), and the mistake cost a
+            # full pass over the fleet before the hub reported that no attribute called
+            # `machine=all` exists. The list is the flake's own `nixosConfigurations`, asked with
+            # `flake show` (which prints the type without evaluating the config, so it is seconds)
+            # — *not* `common/hosts.nix`, whose key for the router is `router`, not `gw`.
+            valid=$(timeout 120 nix flake show --json 2>/dev/null | jq -r '.nixosConfigurations | keys_unsorted | join(" ")' 2>/dev/null || echo "")
+            if [ -n "$valid" ]; then
+                case " $valid " in
+                    *" $want "*) machines="$want" ;;
+                    *) echo "  '$want' is not a machine. Names: $valid (or all)"; exit 1 ;;
+                esac
+            else
+                machines="$want"   # could not ask the flake; let the hub give the real answer
+            fi
+            ;;
     esac
     repo=$(git rev-parse --show-toplevel)
     if ! git diff --quiet --ignore-submodules HEAD 2>/dev/null; then
@@ -255,7 +271,7 @@ check-machines machine="all":
         '  if out=$(timeout 900 nix eval --raw ".#nixosConfigurations.$m.config.system.build.toplevel.drvPath" 2>/tmp/cm-err); then' \
         '      printf "ok  %s\n" "$(basename "${out:-?}" | cut -c1-58)"' \
         '    else' \
-        '      printf "FAIL\n"; grep -m2 -E "^error|error:" /tmp/cm-err | sed "s/^/      /"' \
+        '      printf "FAIL\n"; tail -14 /tmp/cm-err | sed "s/^/      /"' \
         '      rc=1' \
         '    fi' \
         '  done' \
