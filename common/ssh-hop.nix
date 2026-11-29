@@ -170,8 +170,15 @@ in {
   # and where this should go next time it is touched: a dedicated store-transport keypair per
   # box, secret half in sops, public half authorised — one purpose, one credential, instead of
   # root borrowing the operator's key (AGENTS rule 33's argument, applied to the machine).
+  # The comma is load-bearing and this was learned expensively: `Match host a b c` is not a
+  # list, it is `host a` followed by a criterion called `b`, and OpenSSH answers
+  # `Unsupported Match attribute 10.3.1.21` — then, because this is the *system* client
+  # config, `/etc/ssh/ssh_config line 1: Bad Match condition … terminating`, which breaks
+  # every outbound ssh on the box for every user, not just the one this block was for. A
+  # `just deploy aibox` completed before activation, so it looked fine, and the first
+  # symptom was the verification command failing to run ssh at all.
   programs.ssh.extraConfig = ''
-    Match user root host ${HOSTS.services1} ${HOSTS.services2} ${HOSTS.services3} ${HOSTS.aibox} ${HOSTS.router} ${HOSTS.nas}
+    Match user root host ${lib.concatStringsSep "," (with HOSTS; [services1 services2 services3 aibox router nas])}
       IdentityFile /home/leigh-admin/.ssh/agent-hop-key
       IdentitiesOnly yes
   '';
