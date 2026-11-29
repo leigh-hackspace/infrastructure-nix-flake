@@ -66,6 +66,19 @@
 # than `retentionDays` so the normal collector can reclaim them. `just cache-status` prints
 # what that directory holds; its size *is* the cache's disk cost.
 #
+# That cost is bounded by two settings, and both exist because of one measured hour: with the
+# module live and unbounded, aibox went from 71 G to 14 G free (99% of a 907 G root) while
+# `sudo nix-store --gc --print-dead` could name **611 paths and 28 MB** — the collector had
+# nothing left to take, because `post-build-hook` spools every output and the push rooted
+# every one of them, six 7.2 GB netboot squashfs images among them: 43 GB of artefacts that
+# one box builds, asks for once, and never substitutes. So `publishMaxPathSize` (1 GiB)
+# keeps the fat one-offs on the box that built them — the dependency layer this cache exists
+# to share is ~1 GB *total* and nothing in it comes near the cap — and
+# `hubMinFreeMegabytes` (20 G) makes the push refuse outright rather than become the reason
+# the hub cannot build, netboot, or serve the engine. Deleting the old GGUFs on that box
+# (`~/Models`, 144 G of superseded models, none mapped by any process) is the other half of
+# that hour's story: `free` on a hub is not a fact you get to assume.
+#
 # The last piece is that a *fetch* has to be reachable without anyone typing it. `just
 # deploy`'s pre-pull (`common/pull-toplevel.sh`) is one way; the other is the hub in
 # `nix.settings.substituters`, so every missing path on every box is looked up on the hub
@@ -102,6 +115,7 @@
     pkgs.findutils
     pkgs.gnugrep
     pkgs.gnused
+    pkgs.jq
     pkgs.openssh
     config.nix.package
   ];
@@ -140,6 +154,44 @@
     [ -r ${spoolFile} ] || exit 0
     mapfile -t paths < <(sort -u ${spoolFile} | tail -n 400)
     [ ''${#paths[@]} -gt 0 ] || exit 0
+    doneFile=${spoolDir}/pushed
+    : > "$doneFile"
+
+    # Publish only what is worth shipping, and never when the hub is tight. This is a
+    # measurement, not a hedge: on the first day this was live aibox went from 71 G free to
+    # 14 G (99% of a 907 G root) while `nix-store --gc --print-dead` could name only 611 paths
+    # and 28 MB — because `post-build-hook` spools *every* output, so six 7.2 GB netboot
+    # squashfs images had been copied to the hub and rooted: 43 GB of artefacts that exactly
+    # one box ever asks for, rebuilt rather than substituted, and unreachable to the
+    # collector. A cache that fills the disk of the box hosting the engine, the netboot server
+    # and five systems' closures is worse than no cache, so size caps the first and a free
+    # floor the second.
+    overcap=${spoolDir}/over-cap
+    timeout 300 ${nix} path-info --json "''${paths[@]}" 2>/dev/null \
+      | jq -r --argjson cap ${toString cfg.publishMaxPathSize} '.[] | select(.narSize > $cap) | .path' > "$overcap" 2>/dev/null
+    if [ -s "$overcap" ]; then
+      printf 'cache push: %s path(s) over %s MiB stay local (infra.buildCache.publishMaxPathSize)\n' \
+        "$(wc -l < "$overcap")" "$(( ${toString cfg.publishMaxPathSize} / 1048576 ))"
+      cat "$overcap" >> "$doneFile"
+      mapfile -t kept < <(printf '%s\n' "''${paths[@]}" | grep -v -F -x -f "$overcap")
+      paths=()
+      [ ''${#kept[@]} -gt 0 ] && paths=("''${kept[@]}")
+    fi
+    rm -f "$overcap"
+    [ ''${#paths[@]} -gt 0 ] || exit 0
+
+    # The hub's own free space, asked of the hub (or read here, if this box *is* the hub).
+    if [ "${lib.boolToString selfIsHub}" = "true" ]; then
+      hub_free_mb=$(df --output=avail -BM / 2>/dev/null | tail -1 | tr -dc 0-9)
+    else
+      hub_free_mb=$(timeout 60 ${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=5 \
+        -o IdentitiesOnly=yes leigh-admin@${cfg.hub} 'df --output=avail -BM / | tail -1 | tr -dc 0-9' 2>/dev/null)
+    fi
+    if [ -n "$hub_free_mb" ] && [ "$hub_free_mb" -lt ${toString cfg.hubMinFreeMegabytes} ]; then
+      printf 'cache push: hub has %sM free, under the %sM floor — not publishing\n' \
+        "$hub_free_mb" "${toString cfg.hubMinFreeMegabytes}"
+      exit 0
+    fi
 
     hold_roots() {
       # $1: "local" to link here, anything else to link over the hop. One ssh round trip
@@ -169,6 +221,7 @@
       printf 'cache: this box is the hub — holding %s path(s) locally\n' "''${#paths[@]}"
       hold_roots local
       : > ${spoolFile}
+      rm -f "$doneFile"
       exit 0
     fi
 
@@ -177,9 +230,9 @@
     if timeout 1800 ${nix} copy --to ${hubUrl} "''${paths[@]}"; then
       hold_roots remote
       # Drop what went out, keep anything the copy did not manage.
-      printf '%s\n' "''${paths[@]}" > ${spoolDir}/pushed
-      comm -23 <(sort -u ${spoolFile}) <(sort -u ${spoolDir}/pushed) > ${spoolFile}.new \
-        && mv ${spoolFile}.new ${spoolFile} && rm -f ${spoolDir}/pushed
+      printf '%s\n' "''${paths[@]}" >> "$doneFile"
+      comm -23 <(sort -u ${spoolFile}) <(sort -u "$doneFile") > ${spoolFile}.new \
+        && mv ${spoolFile}.new ${spoolFile} && rm -f "$doneFile"
     else
       rc=$?
       # A hub that is down must not grow the spool forever: keep the newest lines.
@@ -249,8 +302,37 @@ in {
 
       retentionDays = lib.mkOption {
         type = lib.types.ints.positive;
-        default = 14;
-        description = "How long the hub keeps a published path reachable.";
+        default = 5;
+        description = ''
+          How long the hub keeps a published path reachable.  Days, not months: the point is
+          to bridge a change from the box that built it to the boxes that deploy next, and the
+          hub's own disk is the budget (`publishMaxPathSize` is the other half of that).
+        '';
+      };
+
+      publishMaxPathSize = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 1073741824; # 1 GiB
+        defaultText = literalExpression "1073741824";
+        description = ''
+          Store paths whose `narSize` exceeds this are never published: they stay on the box
+          that built them and are dropped from the spool like anything else published.  The
+          number is a measurement, not a guess — see the header's disk paragraph.  The whole
+          dependency layer this cache exists to share is ~1 GB *in total* and no single path
+          in it comes near 1 GiB, so the cap costs nothing on the useful side and 43 GB on the
+          useless one.
+        '';
+      };
+
+      hubMinFreeMegabytes = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 20480;
+        description = ''
+          Refuse to publish when the hub has less than this free.  The cache must never be the
+          reason a box runs out of disk, and a push that fills the hub takes the hub's builds,
+          the netboot server and the engine down with it.  A refused push is a normal outcome,
+          not an error: the spool keeps its newest lines and the timer tries again.
+        '';
       };
 
       trustedPublicKeys = lib.mkOption {
