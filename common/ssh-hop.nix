@@ -177,8 +177,14 @@ in {
   # every outbound ssh on the box for every user, not just the one this block was for. A
   # `just deploy aibox` completed before activation, so it looked fine, and the first
   # symptom was the verification command failing to run ssh at all.
+  # …and `localuser`, not `user`: in the **client** config `Match user` is the *remote* user
+  # name, so `Match user root` matched exactly one case — root sshing to root — and not the
+  # one that matters, the daemon connecting to `leigh-admin@<hub>`. Measured both ways:
+  # with `user`, `sudo ssh -G 10.3.1.32` did list the absolute identity (the remote user
+  # defaults to the local one) while a `nix copy` to `leigh-admin@…` still died on auth;
+  # with `localuser`, root's resolution carries it and the operator's does not.
   programs.ssh.extraConfig = ''
-    Match user root host ${lib.concatStringsSep "," (with HOSTS; [services1 services2 services3 aibox router nas])}
+    Match localuser root host ${lib.concatStringsSep "," (with HOSTS; [services1 services2 services3 aibox router nas])}
       IdentityFile /home/leigh-admin/.ssh/agent-hop-key
       IdentitiesOnly yes
   '';
