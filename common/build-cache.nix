@@ -143,7 +143,7 @@
     }
 
     # This box *is* the hub: nothing to copy, but the paths still need holding.
-    if [ "${lib.strings.boolToString selfIsHub}" = "true" ]; then
+    if [ "${lib.boolToString selfIsHub}" = "true" ]; then
       printf 'cache: this box is the hub — holding %s path(s) locally\n' "''${#paths[@]}"
       hold_roots local
       : > ${spoolFile}
