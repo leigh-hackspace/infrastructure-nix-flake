@@ -45,6 +45,7 @@
   # never ran a build. The trap worked; the PATH did not. Anything that runs under systemd
   # says what it needs (`just check-source-size` cannot catch this; only the journal can).
   toolpath = lib.makeBinPath [
+    pkgs.bash
     pkgs.coreutils
     pkgs.findutils
     pkgs.gnugrep
