@@ -72,10 +72,13 @@
 # before it is compiled — which is rule 22's "substitution is not building" finally
 # exercised. It costs one thing that must be said out loud: a substituter is contacted by
 # the **daemon**, as root, and `common/ssh-hop.nix`'s `IdentityFile ~/.ssh/agent-hop-key`
-# resolves `~` to `/root`, where that key does not exist (`docs/nix-dev-workflow.md`). So
-# the daemon gets an absolute `NIX_SSHOPTS` in its own environment — absolute, and scoped to
-# `nix-daemon.service`, never exported globally: the exported form is how the LAN key ends
-# up on the GitHub remote (rule 32).
+# resolves `~` to `/root`, where that key does not exist — so the daemon's ssh offers
+# nothing and every root-initiated copy dies on `Too many authentication failures` while an
+# operator's copy of the same path works. There is no per-invocation escape hatch any more:
+# nix 2.35 ignores `NIX_SSHOPTS` (measured 2026-11-29 — the string is in no binary of the
+# package, and a fake `ssh` on `PATH` showed the daemon exec'ing it with no identity options
+# at all), so the identity lives in `/etc/ssh/ssh_config`, in `ssh-hop.nix`'s `Match user
+# root` block, and the read-back is `sudo ssh -G <hub> | grep -i identities`.
 {
   config,
   lib,
@@ -315,16 +318,13 @@ in {
 
     nix.settings.substituters = lib.optionals cfg.asSubstituter [hubUrl];
 
-    # Absolute identity, scoped to this unit: `~` in the ssh config is `/root` for the
-    # daemon (header), and an exported `NIX_SSHOPTS` reaches the GitHub remote (rule 32).
-    #
-    # Set it through the attrset, **not** `serviceConfig.Environment = [ "VAR=… …" ]`: a
-    # value with spaces in that list is tokenised by systemd, and the first deploy of this
-    # module produced `NIX_SSHOPTS=-i BatchMode=yes IdentitiesOnly=yes ConnectTimeout=5` —
-    # every path and every `-o` silently eaten, so the daemon was told to ssh with no
-    # identity and no options. `environment.<NAME>` is quoted by the unit builder, and
-    # `systemctl show nix-daemon -p Environment --value` is the read-back that proves it.
-    systemd.services.nix-daemon.environment.NIX_SSHOPTS = lib.mkIf cfg.asSubstituter "-i /home/leigh-admin/.ssh/agent-hop-key -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5";
+    # No `NIX_SSHOPTS` here, deliberately: nix 2.35 ignores it (measured 2026-11-29 — the
+    # string is in none of the package's binaries or libraries, and a fake `ssh` on `PATH`
+    # showed the daemon exec'ing `ssh <user>@<hub> -x -oPermitLocalCommand=yes … -- nix-store
+    # --serve --write`, with no identity options of any kind). The daemon's identity therefore
+    # lives in `/etc/ssh/ssh_config`, in the `Match user root` block of `./ssh-hop.nix`, and
+    # the read-back is `sudo ssh -G <hub> | grep -i identities` — not a unit property. See
+    # `docs/nix-dev-workflow.md`, "Sharing the store is not delegating".
 
     # --- the hub side -------------------------------------------------------------------
     systemd.tmpfiles.rules =

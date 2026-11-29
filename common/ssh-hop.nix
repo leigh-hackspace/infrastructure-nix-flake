@@ -137,4 +137,42 @@ in {
       ConnectTimeout = 5;
     };
   };
+
+  # …and the half of it that claim above got wrong, measured 2026-11-29: **`~` is not the
+  # calling user's home when the caller has one.** It is `/root` for root, and
+  # `/root/.ssh/agent-hop-key` does not exist — so the daemon's ssh offers nothing, sshd
+  # answers `Too many authentication failures`, and nix's `ssh://` store silently degrades
+  # to "build it locally". That is how the cache hub failed on aibox: the operator's fetch
+  # worked, and twenty root-initiated ones from a single `nixos-rebuild` did not.
+  #
+  # The usual answer, `NIX_SSHOPTS`, is **gone from nix 2.35**: the string appears nowhere in
+  # the package's binaries or libraries, and a fake `ssh` on `PATH` proved what the daemon
+  # actually execs —
+  #
+  #     ssh leigh-admin@10.3.1.32 -x -oPermitLocalCommand=yes -oLocalCommand=echo started -- nix-store --serve --write
+  #
+  # no identity options at all, so ssh resolves them from this file or not at all. Which
+  # makes this stanza the only possible place for it, and the earlier `IdentityFile ~` claim
+  # the reason it was missing rather than a wrong-file bug.
+  #
+  # Why a `Match user root` block instead of an absolute path in the stanza above: `hosts` is
+  # keyed by host pattern and cannot name a user, so the alternative to a Match is putting an
+  # absolute identity in front of *every* account on these addresses — the standing objection
+  # in `docs/follow-ups.md` (the NAS's other accounts have never been checked against
+  # `IdentitiesOnly`). `Match` answers exactly that objection: same addresses, root only, and
+  # root is the account `nix-daemon` runs as. `IdentityFile` accumulates across matching
+  # blocks, so the non-existent `/root/.ssh/agent-hop-key` is simply skipped.
+  #
+  # Read-back, and it is worth typing once after any switch here, because nothing in the tree
+  # can assert it: `sudo ssh -G <aibox address> | grep -iE 'identities|identitiesonly'` must
+  # list `/home/leigh-admin/.ssh/agent-hop-key`, and the real proof is a substitution that
+  # happens (`just why-rebuild` shows `copied in` instead of `built here`). The better shape,
+  # and where this should go next time it is touched: a dedicated store-transport keypair per
+  # box, secret half in sops, public half authorised — one purpose, one credential, instead of
+  # root borrowing the operator's key (AGENTS rule 33's argument, applied to the machine).
+  programs.ssh.extraConfig = ''
+    Match user root host ${HOSTS.services1} ${HOSTS.services2} ${HOSTS.services3} ${HOSTS.aibox} ${HOSTS.router} ${HOSTS.nas}
+      IdentityFile /home/leigh-admin/.ssh/agent-hop-key
+      IdentitiesOnly yes
+  '';
 }
