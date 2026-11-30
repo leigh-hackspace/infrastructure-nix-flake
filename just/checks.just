@@ -112,7 +112,7 @@ check-eval:
     # The rows the inference inventory asks, against the DNS and front-door tables: a name
     # the router does not answer, or a door row that injects no engine key, is a card on
     # `llm.int` that reads as an engine being down. Eval-only, so the router can run it; the
-    # same guard is a module assertion in `machines/services1/services/llm-hub.nix` and a
+    # same guard is a module assertion in `machines/gw/llm-hub.nix` and a
     # flake check (`docs/llm-hub.md`).
     echo "=== llm-hub endpoint rows (table <-> int-dns <-> front door)"
     nix eval --impure --raw -f common/check-llm-hub-endpoints.nix

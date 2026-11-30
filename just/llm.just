@@ -2,7 +2,7 @@
 # its prober writes. The facts on the page are discovered from the engines, so these
 # recipes do not answer "what is the context window" — they ask the running hub what the
 # engines said, and when. `docs/llm-hub.md` owns the design and the receipts;
-# `machines/services1/services/llm-hub.nix` owns the units, the paths and the port.
+# `machines/gw/llm-hub.nix` owns the units, the paths and the port.
 #
 # None of them duplicates a path or a port: the two units and their arguments are the
 # authority, so the port is read out of the rendered unit rather than copied here, which

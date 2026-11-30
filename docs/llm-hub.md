@@ -1,16 +1,17 @@
-# The inference inventory — `llm.int.leighhack.org`
+# The inference router — `llm.int.leighhack.org`
 
-Built and wired on **2026-11-28**, and **not yet deployed**: the units exist (`machines/services1/services/llm-hub.nix`, `infra.llmHub.enable = true`), the crate and its guard compile, and **no unit has run on any machine** — no generation carrying them has been switched, so `llm.int.leighhack.org` does not resolve. That is a narrower statement than "untested": the whole loop was run **by hand** against the live engines with the flake-rendered endpoint file, and §7 is that receipt.
+Built on **2026-11-28** as an inventory, **deployed on 2026-11-30 on `gw`** as a router: `machines/gw/llm-hub.nix` (`infra.llmHub.enable = true`), running `--route`, and `llm.int.leighhack.org` is a `direct` row on the door (`common/front-door.nix`) instead of an origin one. It offers four pseudo-models (§8) and switches services2's single RTX 3060 between two of them on request, so Qwen Coder and Inkling 2 Mini are both reachable at one endpoint even though only one of them is ever resident.
 
-Every number below was measured on 2026-11-28 from services1 through the front door; the phrase "measured" means exactly that. Everything else is a design decision, and says so.
+§1–§7 are the inventory half as designed on the 28th — where "measured" still means measured *then*, from services1 through the front door — and §8 is the deployed router and what real traffic corrected in it. The Inkling numbers (decode, prefill, batch, what DSpark and `--turbo-max` actually do) are in `docs/work-log-2026-11.md`; a design doc keeps the decisions, not the sweep.
 
-The one question it answers: **what models do we have, and what is the largest context each one takes?** — where "have" means *an engine answers `GET /v1/models` for it right now*, and the answer is keyed to the endpoint that served it, not to the model.
-
-* The service: `machines/services1/services/llm-hub.nix` (units, paths, port, account).
-* The crate: `crates/llm-hub` — `endpoints.rs` (what to ask), `snapshot.rs` (one pass, and the state file that survives a restart), `page.rs` (the HTML), `main.rs` (the three modes, the loopback gate, the atomic write).
+* The service: `machines/gw/llm-hub.nix` (units, paths, port, account), `machines/services2/llm-node.nix` (what the other end of the hop may run, and why the account is not the boundary), `common/llm-hub-identity.nix` (the key, and why it is not the hop key).
+* The crate: `crates/llm-hub` — `endpoints.rs` (what to ask), `snapshot.rs` (one pass, and the state file that survives a restart), `page.rs` (the HTML), `plan.rs` (the menu), `route.rs` (the switch, the readiness wait, the forward), `main.rs` (the modes, the loopback gate, the atomic write).
+* The other end: `crates/llm-node` — one engine at a time on one card, and a record of which.
 * The reader: `crates/common-rs/llm` — the two dialects, `/props`, and the provenance field every number rides with. Shared with `crates/pi-agent-sync` (AGENTS.md rule 2).
-* The rows: `common/llm-hub-endpoints.nix`; the guard: `common/check-llm-hub-endpoints.nix`.
+* The rows: `common/llm-hub-endpoints.nix` (what the probe asks) and `common/llm-plans.nix` (what the menu offers, and the address each box is dialled at); the guards: `common/check-llm-hub-endpoints.nix`, `common/check-llm-plans.nix`.
 * The verbs: `just llm-hub-probe`, `just llm-hub-status`, `just llm-hub-door`.
+
+The one question the inventory half answers: **what models do we have, and what is the largest context each one takes?** — where "have" means *an engine answers `GET /v1/models` for it right now*, and the answer is keyed to the endpoint that served it, not to the model. The router half adds the second question a person actually has: **which name do I put in `model` to get it** — and that is the pseudo-model id, §8.
 
 ---
 
@@ -145,3 +146,26 @@ Two things that only a real run could show:
 * `/state`'s `keptSinceUnix` was `null` on all three cards, and the summary said **`0 carried over`** — the honest report of a fleet that answered, which is the same sentence in the machine-readable shape a check reads.
 
 And one thing a real run could not show: a **carried** answer, a 502 mid-ask, or an engine loading a model. Those are the paths §3's tests cover against a dead socket and the captured front-door page, and they stay the part of this that has never met the real door.
+
+---
+
+## 8. The router: one endpoint, one card, two models (deployed 2026-11-30)
+
+`llm-hub serve --route` answers `/v1/models` with the **menu** and `/v1/chat/completions` by switching the card and then forwarding. The menu is the join of what the flake declares (`common/llm-plans.nix`) and what the probe last saw, joined **outer in both directions**: a declared row nothing reported is listed with `state: "not reported"` rather than hidden, and a reported endpoint nothing planned is listed under *unplanned* and is **not** routable. Hiding either half is how an inventory becomes a lie — the first makes a missing box look absent rather than down, the second lets a box that grew a card quietly become invisible to the thing people dial.
+
+The ids are `<box>/<pack>`, and they are pseudo-models for one reason: OpenAI clients send exactly one `model` string, so a fleet with two cards running the same pack has to smuggle the box in the model name. Today's four: `services2/inkling-2-mini`, `services2/qwen3.8-flash-next-coder-iq1m`, `services3/qwen3.8-flash-next-coder-iq1m`, `aibox/qwen3.8-flash-next-iq2xs`.
+
+**Resolution, and the refusal to choose.** A qualified id must match one row. A bare id is accepted only when exactly one row answers it; `qwen3.8-flash-next-coder-iq1m` matches two, so it is refused with both named, and that 404 is the whole design: the user picks the box, always. An unknown name is refused listing the menu. A down box is a 502 that names **only** that box — a message mentioning another machine would be a failover this router does not do. There is no ranking, no fallback, no "fastest", no cost model; a queue of `--queue-depth` (default 10) per box exists to shed load, and over depth is a 429, not a wait.
+
+**The hop, and where the boundary actually is.** To load a model the router sshs to the box and runs three verbs (`status`, `packs`, `ensure <pack>`) through a forced command; `common/llm-hub-identity.nix` has the key and the reasoning, `machines/services2/llm-node.nix` has the wrapper. The router dials the **address** from `common/hosts.nix`, carried in the plan file as `addr`, never the box label: this process runs on the box that answers every `*.int` name in the fleet, so a router that resolved labels would be one DNS edit away from telling the wrong machine to move its GPU. It then forwards the completion to the **door** name with `--resolve` pinning the door's address, so no LLM credential lives in the router and `strataBearer` still does its job (§1).
+
+**Loaded, not loaded, and no idle unload.** A pack is either provided by a systemd unit (`strata.service` for the Coder pack — the controller only stops and starts it, so a broken controller cannot take down the endpoint the pi agents and Slack use) or started as a child it supervises (Inkling). State is `loaded`/`idle`/`dead` plus what was loaded last and when; nothing ever unloads to save the card, because the alternative is a 55 s surprise for whoever asks next.
+
+**What only real traffic taught it.** Four findings, none of them visible to any test:
+
+* `Command::spawn()` **inherits** stdout, so `wait_with_output()` read two empty pipes while `-w %{http_code}` went into the unit's journal: every forwarded completion was reported as "no HTTP response" for an engine that had just answered it. `output()` pipes for you; this path writes the body after the spawn, so it must pipe by hand.
+* `--data-binary @/dev/stdin` cannot read a pipe — curl wants `@-`.
+* `llm-node ensure` answers when the process is *started*, which is ~2 s from Inkling answering and ~55 s from the Coder pack (`machines/services2/strata.nix`, time to `ready:`). Forwarding into that window connects to a port that does not exist. So the router polls `/v1/models` through the door before it forwards, bounded by the cold-load cost the menu already publishes plus a margin, and the failure is a named 504 about a load rather than a connection error about a dead box.
+* Root's `authorized_keys` on services2 is owned by a sops-fed tmpfiles rule and **no** declarative route reaches it, so the router's key sits in the operator account and the wrapper reaches root with `sudo -n`. See `machines/services2/llm-node.nix` — the account is not the boundary there, the forced command is.
+
+**Owed.** The page at `/` still renders the inventory (§3) and does not print the four dial ids, so the menu is only machine-readable — the first thing a person asks for. Streaming (`stream: true`) is passed through but the readiness wait and the queue are request-shaped, not chunk-shaped, so a streamed switch holds a slot for the whole generation. And the probe still asks `common/llm-hub-endpoints.nix`, a second list of the same boxes: the join hides the duplication, does not remove it (§6 is that debt, still open).
