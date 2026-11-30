@@ -35,6 +35,11 @@ pub struct Combo {
     /// and the only form this endpoint accepts as unambiguous.
     pub key: String,
     pub box_id: String,
+    /// The address to dial for this box. Shipped in the file rather than derived from
+    /// `box_id`, because `box_id` is a *label* and the router must not be in the business of
+    /// resolving labels: `common/hosts.nix` is the address table, and the recipe that deploys
+    /// anything reads the address out of it for the same reason.
+    pub addr: String,
     pub pack: String,
     pub title: String,
     pub note: String,
@@ -95,6 +100,17 @@ fn combo_of(r: &Json) -> Combo {
     Combo {
         key: s(r, "key"),
         box_id: s(r, "box"),
+        // A row with no address falls back to its label rather than dialling an empty host:
+        // the fallback is visible in the error text, and an empty address is a connection
+        // attempt to nothing.
+        addr: {
+            let a = s(r, "addr");
+            if a.is_empty() {
+                s(r, "box")
+            } else {
+                a
+            }
+        },
         pack: s(r, "pack"),
         title: s(r, "title"),
         note: s(r, "note"),
@@ -172,6 +188,7 @@ mod tests {
         Combo {
             key: key.into(),
             box_id: box_id.into(),
+            addr: format!("10.0.0.{}", box_id.len()),
             pack: pack.into(),
             title: key.into(),
             note: String::new(),

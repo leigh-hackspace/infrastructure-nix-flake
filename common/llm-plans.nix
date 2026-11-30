@@ -46,6 +46,11 @@
 # that instead of trusting it, because the failure it prevents is quiet: a `via` row without
 # the injected header 401s, which reads as a dead engine.
 let
+  # The address each box is dialled at. Computed here, into the rendered file, rather than
+  # written per row: `common/hosts.nix` is the one address table, and a router that resolved
+  # box *labels* itself is one DNS edit away from telling the wrong machine to move its GPU.
+  HOSTS = import ./hosts.nix;
+
   # Menu order, left to right. A scan order for a person, not a preference — nothing reads
   # this list to choose.
   order = [
@@ -124,6 +129,7 @@ in {
       map (key: {
         inherit key;
         box = combos.${key}.box;
+        addr = HOSTS.${combos.${key}.box} or combos.${key}.box;
         pack = combos.${key}.pack;
         title = combos.${key}.title;
         note = combos.${key}.note;

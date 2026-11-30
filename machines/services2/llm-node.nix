@@ -21,19 +21,26 @@
 #
 # ## How `gw` reaches this box, and how far it can go
 #
-# One accepted key, in root's `authorized_keys`, with `restrict` and a **forced command**:
-# the only program it can ever run is `/etc/llm-node/ctl`, which accepts three verbs and two
-# pack ids and executes nothing else. That is what makes handing root's authorized_keys to a
-# network-facing unit defensible: `restrict` kills forwarding, pty, agent, X11 and user rc;
-# the forced command kills choice. It is a deliberate deviation from "re-use the agent hop
-# key" and the reason is rule 33 — the hop key is a root shell on every machine on the LAN,
-# and the router should hold something narrower, not something equally dangerous that is
-# already in use elsewhere. See `common/llm-hub-identity.nix`.
+# One accepted key, with `restrict` and a **forced command**: the only program it can ever run
+# is `/etc/llm-node/ctl`, which accepts three verbs and two pack ids and executes nothing else.
+# `restrict` kills forwarding, pty, agent, X11 and user rc; the forced command kills choice.
+# It is a deliberate deviation from "re-use the agent hop key", and rule 33 is the reason — the
+# hop key is root on every machine on the LAN, and the router should hold something narrower.
+# See `common/llm-hub-identity.nix`.
 #
-# **The account is root**, and the reason is a permission bit: the model files live under
-# `/home/leigh-admin`, whose mode is `0700`, and the engines already run as root — so any
-# other account fails at `open()` on a 10 GB pack before it can fail at anything more
-# interesting. Containment is the forced command, not the user.
+# **The account is the operator's, and the controller runs through `sudo -n`.** Not by
+# preference: root's `authorized_keys` on this box is not a file any module writes — it is
+# seeded by `/etc/tmpfiles.d/ssh-root-provision.conf` from the sops secret
+# `ssh.authorized_keys.root` with an `f^` rule, and both attempts to add a key there produced
+# nothing at all (the key was absent from the built system; the file did not exist after a
+# successful switch). It has to be measured rather than assumed, because the failure mode is a
+# deploy that reports success.
+#
+# The engines run as root and the model files sit under a `0700` home, so the process that
+# starts them still has to be root — hence `sudo -n` inside the wrapper, which that account has
+# already. **So the account is not the boundary and the wrapper is**, and the honest comparison
+# is with the hop key rather than with a perfect design: this key reaches one account on one box
+# and can execute one file that knows three verbs, where the hop key is a root shell everywhere.
 #
 # ## Two things to re-verify before trusting a fresh box
 #
@@ -184,19 +191,24 @@
     # The only thing the router's key can execute on this box. No shell, no globbing, no
     # eval: the argument list is compared against a fixed set and then handed over verbatim.
     set -u
+    # The controller runs as root, through the account the key reached: the engines are root
+    # processes and the packs are under a `0700` home. Absolute paths because sshd's PATH is
+    # not a login shell's, and a tool that fails to start must read as "the router could not
+    # reach this box", never as "this box is down".
+    SUDO=/run/wrappers/bin/sudo
     NODE=/run/current-system/sw/bin/llm-node
     PACKS=${packsJson}
     STATE=/var/lib/llm-node/state.json
     case "$SSH_ORIGINAL_COMMAND" in
       "status")
-        exec "$NODE" status --packs "$PACKS" --state "$STATE"
+        exec "$SUDO" -n "$NODE" status --packs "$PACKS" --state "$STATE"
         ;;
       "packs")
-        exec "$NODE" packs --packs "$PACKS" --state "$STATE"
+        exec "$SUDO" -n "$NODE" packs --packs "$PACKS" --state "$STATE"
         ;;
       "ensure qwen3.8-flash-next-coder-iq1m" | "ensure inkling-2-mini")
         # shellcheck disable=SC2086
-        exec "$NODE" ensure "${SSH_ORIGINAL_COMMAND#ensure }" --packs "$PACKS" --state "$STATE"
+        exec "$SUDO" -n "$NODE" ensure "''${SSH_ORIGINAL_COMMAND#ensure }" --packs "$PACKS" --state "$STATE"
         ;;
       "")
         echo "llm-node-ctl: no command (expected: status | packs | ensure <pack>)" >&2
@@ -260,8 +272,21 @@ in {
       "llm-node/ctl".source = "${ctl}/bin/llm-node-ctl";
     };
 
+    # The router's key, in the operator account's `authorized_keys` — the one mechanism here
+    # that demonstrably writes the file (`common/users.nix`'s list, which this appends to via
+    # the usual list merge; nothing hand-written in that account's `authorized_keys` survives a
+    # switch either, so a key added here or there, not in both).
+    #
+    # `restrict` first, then the forced command. The path named is `environment.etc`, a name
+    # that survives every rebuild: a store path in this line would stop the router dead on the
+    # first upgrade, which reads as a broken network — the lesson `common/ssh-hop.nix` records
+    # for the client half.
+    users.users.leigh-admin.openssh.authorizedKeys.keys = [
+      ''restrict,command="/etc/llm-node/ctl" ${ID.publicKey}''
+    ];
+
     # Where the controller writes its record of what ran. Not a `StateDirectory`: `llm-node`
-    # is invoked by sshd as root and is not a unit, so nothing would create this for it, and a
+    # is invoked over ssh and is not a unit, so nothing would create this for it, and a
     # controller that cannot write its state reports `idle` about a box running a model.
     systemd.tmpfiles.rules = ["d /var/lib/llm-node 0755 root root - -"];
   };

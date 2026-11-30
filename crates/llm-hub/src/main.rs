@@ -474,7 +474,7 @@ impl Router {
                 }
                 route::Admit::In => {}
             }
-            let outcome = route::ensure(&self.cfg, &combo.box_id, &combo.pack);
+            let outcome = route::ensure(&self.cfg, &combo);
             guard.release(&combo.box_id);
             let (switched, load_ms) = match outcome {
                 route::Loaded::Already => ("no", 0u64),

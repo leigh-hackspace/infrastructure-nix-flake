@@ -174,8 +174,11 @@ fn menu_of(rows: &[Row]) -> String {
 /// The box's own controller, as one ssh round trip. Returns its JSON, or the reason it
 /// could not be had — and the reason is always reported, because "the box said nothing" and
 /// "the box refused the key" are different incidents.
-pub fn node_json(cfg: &Config, box_id: &str, verb: &str, pack: &str) -> Result<serde::Json, String> {
-    let target = format!("{}@{}", cfg.node_user, box_id);
+pub fn node_json(cfg: &Config, combo: &Combo, verb: &str, pack: &str) -> Result<serde::Json, String> {
+    // The address, never the label: a router that resolves box names is one DNS edit away
+    // from telling the wrong machine to move its GPU, and the wrong machine is the one that
+    // answers with the model someone is waiting for.
+    let target = format!("{}@{}", cfg.node_user, combo.addr);
     let remote = if pack.is_empty() {
         format!("/run/current-system/sw/bin/llm-node {verb}")
     } else {
@@ -197,16 +200,17 @@ pub fn node_json(cfg: &Config, box_id: &str, verb: &str, pack: &str) -> Result<s
             &remote,
         ])
         .output()
-        .map_err(|e| format!("{}: ssh {e}", box_id))?;
+        .map_err(|e| format!("{}: ssh {e}", combo.box_id))?;
     if !out.status.success() {
         return Err(format!(
             "{}: llm-node {verb} exited {}: {}",
-            box_id,
+            combo.box_id,
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    parse(&String::from_utf8_lossy(&out.stdout)).map_err(|e| format!("{}: bad llm-node json: {e}", box_id))
+    parse(&String::from_utf8_lossy(&out.stdout))
+        .map_err(|e| format!("{}: bad llm-node json: {e}", combo.box_id))
 }
 
 /// Ask the box to run `pack`. A switch in flight is a *refusal*, not an error: the other
@@ -220,8 +224,8 @@ pub enum Loaded {
     Failed(String),
 }
 
-pub fn ensure(cfg: &Config, box_id: &str, pack: &str) -> Loaded {
-    match node_json(cfg, box_id, "ensure", pack) {
+pub fn ensure(cfg: &Config, combo: &Combo) -> Loaded {
+    match node_json(cfg, combo, "ensure", &combo.pack) {
         Ok(j) => {
             let action = j.get("action").and_then(|v| v.as_str()).unwrap_or("");
             match action {
@@ -332,6 +336,7 @@ mod tests {
             combo: Combo {
                 key: key.into(),
                 box_id: box_id.into(),
+                addr: "10.0.0.9".into(),
                 pack: pack.into(),
                 title: key.into(),
                 note: String::new(),

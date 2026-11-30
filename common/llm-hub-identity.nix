@@ -33,13 +33,20 @@ let
 in {
   inherit publicKey;
 
-  # The account on each GPU box that accepts `publicKey`. It is **root**, and the reason is
-  # a permission bit rather than a preference: the inference engines on services2 run as
-  # root, and the model files live under `/home/leigh-admin`, whose mode is `0700` — so any
-  # other account fails at `open()` on a 10 GB pack before it can fail at anything more
-  # interesting. The blast radius is therefore contained by `restrict` plus the forced
-  # command in `machines/services2/llm-node.nix`, not by the choice of account.
-  nodeUser = "root";
+  # The account on each GPU box that accepts `publicKey`. It is the operator account, because
+  # that is the one this fleet's hop actually uses and whose `authorized_keys` is demonstrably
+  # written — `common/users.nix` is the mechanism, and root's is not: `root`'s authorized_keys
+  # on services2 is seeded by `/etc/tmpfiles.d/ssh-root-provision.conf` from the sops secret
+  # `ssh.authorized_keys.root` with an `f^` rule, so neither
+  # `users.users.root.openssh.authorizedKeys.keys` nor a competing tmpfiles rule put anything
+  # there (both measured 2026-11-30: the key was absent from the built system, and the file did
+  # not exist after a successful switch).
+  #
+  # That means the account has passwordless sudo, so the account is **not** the boundary — the
+  # forced command in `machines/services2/llm-node.nix` is, and it is the only program the key
+  # can execute. Stated plainly because the honest comparison is with the fleet hop key (root on
+  # every box): this key reaches one account on one box and can run three verbs.
+  nodeUser = "leigh-admin";
 
   privateKeyPath = "/var/private/llm-hub/id_ed25519";
 }
