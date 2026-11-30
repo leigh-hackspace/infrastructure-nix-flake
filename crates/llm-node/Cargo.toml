@@ -1,0 +1,30 @@
+# The box's half of the inference router: one small program that owns *one* inference
+# engine as its own child on one GPU box, and switches it when it is told to.
+#
+# It is a CLI and not a daemon, and there is deliberately **no listener here at all**.
+# `llm-hub` (on the router) reaches it the way every other LAN hop in this fleet works —
+# a single `ssh` with a key — so the box's control surface is one account's authorized key
+# and this program's three verbs, instead of a port to authenticate and keep patched. A
+# long-running daemon would also have to survive the engine it supervises, which is the
+# one thing a `fork`+wait model gets for free: the child outlives nothing, it just *is*
+# the state (`docs/llm-hub.md` §"why the box needs a controller").
+#
+# Zero external crates, house style (`crates/llm-hub` keeps the same rule): the four jobs
+# here are argv, JSON, a lock file and `fork`, and `std` has all of them.
+#
+# * `common-json` — the pack file and the state file. Both are read by another program
+#   (`llm-hub` parses the state it finds over ssh), so the parse is the contract.
+# * `common-service` — argv, for the same reason every other crate in the tree uses it.
+
+[package]
+name = "llm-node"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "llm-node"
+path = "src/main.rs"
+
+[dependencies]
+common-json = { path = "../common-rs/json" }
+common-service = { path = "../common-rs/service" }

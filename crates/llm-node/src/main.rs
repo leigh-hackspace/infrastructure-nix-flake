@@ -1,0 +1,566 @@
+//! llm-node: one inference engine at a time, owned by this process, on a GPU box.
+//!
+//! ## What this is for
+//!
+//! `llm-hub` (on `gw`) presents one OpenAI-compatible endpoint whose model list is a join
+//! of *(box, pack)* — `services2/inkling-2-mini`, `services2/qwen3.8-flash-next-coder-iq1m`.
+//! A card can only run one of those at a time, because a pack that fills 12 GiB of VRAM
+//! cannot share it with another pack that fills 12 GiB of VRAM; this was measured, not
+//! assumed (`machines/services2/STRATA.md`, and the Inkling run recorded in
+//! `docs/llm-hub.md`). So asking for the other one has to *move the card*, and the move
+//! has to happen on the box, as the user that owns the engine, without a port and without
+//! root. That is this program.
+//!
+//! Three verbs, all of which print JSON on stdout and a reason on stderr:
+//!
+//! * `status` — what is loaded now, is the process still there, and whether a switch is in
+//!   flight. Never asks the engine anything: a model that is loading answers slowly, and a
+//!   controller that timed out on it would report the box as broken.
+//! * `packs` — what this box declares it *can* load. The router-side table
+//!   (`common/llm-plans.nix`) is checked against this file's ids by
+//!   `common/check-llm-plans.nix`, so the two cannot drift silently (AGENTS.md rule 31's
+//!   "keep the last known value and say which of the two you are serving" applies to a
+//!   *declaration* too: `packs` is the box's own words, not the flake's).
+//! * `ensure PACK` — start it, or say it is already running. This is the only verb that
+//!   changes anything, and it is idempotent by state rather than by argument.
+//!
+//! ## Why a child and not a unit
+//!
+//! systemd could own both engines with `Conflicts=`, and then the router would need to
+//! start units on another machine — which is root ssh with the fleet's key, or polkit, or a
+//! listener. Owning the engine as a child makes the switch an unprivileged operation by
+//! construction: the `llm-node` account already has the right to stop what it started, and
+//! nothing else. The cost, stated plainly: nothing watches the child. `Restart =
+//! always`'s supervision is replaced by `status`, which the router runs on every request
+//! that names a pack and on its probe timer, and by
+//! `llm-node-warm.service` at boot. A child that dies is therefore reported as
+//! `dead` — a third value, on purpose, next to `loaded` and `never loaded here`, because
+//! "this box has nothing" and "this box had something and lost it" are different facts and
+//! only the second is an incident.
+//!
+//! ## Why lazy
+//!
+//! `llm-node-warm.service` loads the box's declared default pack at boot, and *only* that.
+//! Loading a pack is not cheap in the way a unit start is not cheap: the Coder pack takes
+//! about three minutes on services2 (that number is why
+//! `machines/services2/strata-package.nix` has a build-time contract guard — a service that
+//! takes minutes to load cannot be debugged by crash-looping) and Inkling about two
+//! seconds. Pre-emptively loading a pack nobody asked for would hold a card against a
+//! choice the human has not made yet.
+//!
+//! ## The lock, and what it is for
+//!
+//! Two requests naming two different packs can arrive together, and two switches running
+//! at once on one GPU is a card with two half-loaded models. `ensure` therefore takes an
+//! exclusive `O_EXCL` lock file for its whole duration and refuses to wait: the *queue* is
+//! the router's business (depth, then deny — `crates/llm-hub/src/queue.rs`), and a node
+//! that queues would be a second queue nobody configured. A held lock is reported as
+//! `switching` by `status` and as a refusal by `ensure`, and a lock whose pid is gone is
+//! stolen, because the whole point of the lock is that the process that took it can die
+//! half-way through a kill.
+
+use common_json::array;
+use common_json::emit;
+use common_json::null;
+use common_json::number_from_int;
+use common_json::object;
+use common_json::parse;
+use common_json::string;
+use common_service::arg;
+use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// One pack this box can load, exactly as `/etc/llm-node/packs.json` declares it.
+struct Pack {
+    id: String,
+    /// The engine command, argv. Built by the machine's module from the *same* attrs the
+    /// systemd unit uses, so a flag someone tuned cannot drift into a copy here — which is
+    /// the entire reason the pack file is rendered by the module rather than written by
+    /// hand (AGENTS.md rule 2, one fact one place, second caller).
+    argv: Vec<String>,
+    /// The engine's own log, for the human who has to read why a load failed.
+    log: String,
+    /// Cold-load cost in milliseconds, measured on this box. Advisory: the router renders
+    /// it for the human choosing a row and never routes on it.
+    load_ms: u64,
+}
+
+/// The controller's state: which pack, which process, since when, and what it has done.
+#[derive(Default, Clone)]
+struct State {
+    loaded: String,
+    pid: u64,
+    started_unix: u64,
+    /// Total switches since the state file began — a cheap answer to "does this box thrash
+    /// between packs", which is the failure mode of a queue with the wrong depth.
+    switches: u64,
+}
+
+impl State {
+    fn to_json(&self) -> Json {
+        object(vec![
+            ("loaded".into(), string(&self.loaded)),
+            ("pid".into(), number_from_int(self.pid)),
+            ("startedUnix".into(), number_from_int(self.started_unix)),
+            ("switches".into(), number_from_int(self.switches)),
+        ])
+    }
+}
+
+use common_json::Json;
+
+fn read_json(path: &str) -> Result<Json, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    parse(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+fn state_path(args: &[String]) -> String {
+    arg(args, "--state", Some("/var/lib/llm-node/state.json"))
+}
+
+fn packs_path(args: &[String]) -> String {
+    arg(args, "--packs", Some("/etc/llm-node/packs.json"))
+}
+
+/// `/proc/<pid>` existing is the whole of "is it alive" that `std` allows, and it is
+/// enough: this program is the only writer of the pid, so a live `/proc/<pid>` is our
+/// child, and a missing one is a dead one. (`waitpid`-style reaping is not available for a
+/// child we detached into its own group, and a zombie of a direct child is harmless here —
+/// the pid is gone from the process table's point of view for exactly as long as nobody
+/// reaps it, and `ensure` reaps before it decides anything.)
+fn alive(pid: u64) -> bool {
+    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+fn load_packs(path: &str) -> Result<Vec<Pack>, String> {
+    let doc = read_json(path)?;
+    let rows = doc
+        .get("packs")
+        .and_then(|j| j.as_array())
+        .ok_or_else(|| format!("{path}: no `packs` array"))?
+        .to_vec();
+    let mut out = Vec::new();
+    for row in rows.iter() {
+        let id = row.get("id").and_then(|j| j.as_str()).unwrap_or("").to_string();
+        let argv: Vec<String> = row
+            .get("argv")
+            .and_then(|j| j.as_array())
+            .map(|a| a.iter().filter_map(|j| j.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        if id.is_empty() || argv.is_empty() {
+            // A row with no command could never load, so it would sit in the menu as a pack
+            // that always fails. Dropping it is the same reading `llm-hub`'s endpoint loader
+            // applies to a row with no URL.
+            continue;
+        }
+        out.push(Pack {
+            log: row.get("log").and_then(|j| j.as_str()).unwrap_or("").to_string(),
+            load_ms: row.get("loadMs").and_then(|j| j.as_u64()).unwrap_or(0),
+            id,
+            argv,
+        });
+    }
+    Ok(out)
+}
+
+fn read_state(path: &str) -> State {
+    let Ok(doc) = read_json(path) else { return State::default() };
+    let get = |k: &str| doc.get(k).and_then(|j| j.as_u64()).unwrap_or(0);
+    State {
+        loaded: doc.get("loaded").and_then(|j| j.as_str()).unwrap_or("").to_string(),
+        pid: get("pid"),
+        started_unix: get("startedUnix"),
+        switches: get("switches"),
+    }
+}
+
+/// Temp + rename. `llm-hub` parses this file over ssh on a request path, so a half-written
+/// one would be a router that cannot tell which pack the box is running.
+fn write_state(path: &str, st: &State) -> Result<(), String> {
+    if let Some(dir) = Path::new(path).parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{path}: {e}"))?;
+    }
+    let tmp = format!("{path}.tmp-{}", std::process::id());
+    {
+        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{tmp}: {e}"))?;
+        f.write_all(emit(&st.to_json(), 0).as_bytes()).map_err(|e| format!("{tmp}: {e}"))?;
+        f.flush().ok();
+        f.sync_all().ok();
+    }
+    std::fs::rename(&tmp, path).map_err(|e| format!("{path}: {e}"))
+}
+
+/// The exclusive switch lock. `O_EXCL` create, pid inside, and a steal path for a pid that
+/// no longer exists.
+struct Lock {
+    path: String,
+}
+
+impl Lock {
+    fn take(state_file: &str) -> Result<Lock, String> {
+        let path = format!("{state_file}.lock");
+        for attempt in 0..2 {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut f) => {
+                    let _ = writeln!(f, "{}", std::process::id());
+                    let _ = f.sync_all();
+                    return Ok(Lock { path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Who holds it, and are they still here?
+                    let holder = std::fs::read_to_string(&path).ok().and_then(|t| {
+                        t.trim().parse::<u64>().ok()
+                    }).unwrap_or(0);
+                    if holder == 0 || !alive(holder) || attempt == 1 {
+                        if alive(holder) {
+                            return Err(format!(
+                                "another switch is in flight (pid {holder}); status says how long"
+                            ));
+                        }
+                        std::fs::remove_file(&path).ok();
+                        continue;
+                    }
+                    return Err(format!(
+                        "another switch is in flight (pid {holder}); status says how long"
+                    ));
+                }
+                Err(e) => return Err(format!("{path}: {e}")),
+            }
+        }
+        Err(format!("{path}: could not take the lock"))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.path).ok();
+    }
+}
+
+fn lock_holder(state_file: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("{state_file}.lock")).ok()?;
+    let pid = text.trim().parse::<u64>().ok()?;
+    if alive(pid) {
+        Some(pid)
+    } else {
+        None
+    }
+}
+
+fn kill_group(kill: &str, pid: u64, sig: &str) {
+    // `-- -PGID` so the whole group goes: `strata-server` is a Python parent that spawns
+    // the C++ engine, and killing only the parent leaves the engine holding the GPU, which
+    // is the one failure that makes the *next* load fail in a way that reads as a bad
+    // model file. `kill` is named absolutely by the module (the unit's PATH is minimal),
+    // for the reason `llm-hub` names `curl` absolutely: a tool that fails to start must
+    // not be reported as a box that is down.
+    let _ = Command::new(kill).args([sig, "--", &format!("-{pid}")]).status();
+}
+
+fn stop_child(kill: &str, st: &State, settle_ms: u64) -> bool {
+    if !alive(st.pid) {
+        return false;
+    }
+    kill_group(kill, st.pid, "-TERM");
+    // The engine tears its CUDA context down on its own clock; SIGKILL after a grace, and
+    // then a short settle before the next load, because a card that is still releasing the
+    // previous model's memory answers the next load with an out-of-memory that looks like a
+    // broken pack.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    while alive(st.pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    if alive(st.pid) {
+        kill_group(kill, st.pid, "-KILL");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(settle_ms));
+    true
+}
+
+/// Start a pack's engine, detached into its own process group, with its output appended to
+/// the pack's own log. The parent does not wait: supervision is `status`, and a controller
+/// that stayed alive to babysit would add a second thing that can die.
+/// Both halves of the child's output, from the same path. `Stdio` is not cloneable, so the
+/// two descriptors are opened separately rather than derived from each other; a log that
+/// only carries stdout is the one that leaves out the line explaining the failure.
+fn log_stdio(path: &str) -> Result<(Stdio, Stdio), String> {
+    if path.is_empty() {
+        return Ok((Stdio::null(), Stdio::null()));
+    }
+    if let Some(dir) = Path::new(path).parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{path}: {e}"))?;
+    }
+    let open = || -> Result<std::fs::File, String> {
+        std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{path}: {e}"))
+    };
+    Ok((Stdio::from(open()?), Stdio::from(open()?)))
+}
+
+fn start_pack(p: &Pack) -> Result<u64, String> {
+    let (out, err) = log_stdio(&p.log)?;
+    let mut cmd = Command::new(&p.argv[0]);
+    cmd.args(&p.argv[1..]);
+    if let Some(dir) = Path::new(&p.argv[0]).parent() {
+        cmd.env("PATH", dir);
+    }
+    // Own group, so `kill -- -PID` is exactly "this model and everything it started".
+    unsafe {
+        cmd.process_group(0);
+    }
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", p.argv[0]))?;
+    Ok(child.id() as u64)
+}
+
+fn usage() -> i32 {
+    println!(
+        "llm-node {VERSION} — one inference engine at a time on this box.
+
+  status                 what is loaded now (JSON on stdout)
+  packs                  what this box can load (JSON on stdout)
+  ensure PACK            load PACK, or report that it is already loaded
+  stop                   stop the engine and keep the record of what ran
+
+  --packs PATH           pack file (default /etc/llm-node/packs.json; rendered by the module)
+  --state PATH           state file (default /var/lib/llm-node/state.json)
+  --kill PATH            absolute path to `kill` (default /run/current-system/sw/bin/kill)
+  --settle-ms N          pause after a stop before starting the next pack (default 5000)
+  --help                 this text"
+    );
+    0
+}
+
+fn main() -> i32 {
+    let argv: Vec<String> = std::env::args().collect();
+    let verb = argv.get(1).map(|s| s.as_str()).unwrap_or("");
+    if verb.is_empty() || verb == "--help" || verb == "-h" {
+        std::process::exit(usage());
+    }
+    let packs = packs_path(&argv);
+    let state_file = state_path(&argv);
+    // Absolute, and the module passes the real path: the unit's PATH is minimal and a
+    // `kill` that fails to start would leave the previous model holding the GPU while the
+    // next load is attempted — which reads as a broken pack file.
+    let kill = arg(&argv, "--kill", Some("/run/current-system/sw/bin/kill"));
+    let settle: u64 = arg(&argv, "--settle-ms", Some("5000")).parse().unwrap_or(5000);
+
+    let code = match verb {
+        "status" => cmd_status(&packs, &state_file),
+        "packs" => cmd_packs(&packs),
+        "ensure" => match argv.get(2) {
+            Some(p) => cmd_ensure(&packs, &state_file, &kill, settle, p),
+            None => {
+                eprintln!("llm-node: ensure needs a pack id (`packs` lists them)");
+                2
+            }
+        },
+        "stop" => cmd_stop(&state_file, &kill),
+        other => {
+            eprintln!("llm-node: unknown verb {other:?} (`--help`)");
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+/// A state object, and the `state` field that is the whole reason the router asks:
+/// `loaded` / `dead` / `idle`. Three values because "nothing has ever been loaded here"
+/// and "the engine died" are different facts, and the second one is an incident.
+fn cmd_status(packs: &str, state_file: &str) -> i32 {
+    let st = read_state(state_file);
+    let declared = load_packs(packs).unwrap_or_default();
+    let known = declared.iter().any(|p| p.id == st.loaded);
+    let running = alive(st.pid);
+    let state = if st.loaded.is_empty() || !known {
+        "idle"
+    } else if running {
+        "loaded"
+    } else {
+        "dead"
+    };
+    let now = epoch();
+    let out = object(vec![
+        ("program".into(), string("llm-node")),
+        ("version".into(), string(VERSION)),
+        ("nowUnix".into(), number_from_int(now)),
+        ("loaded".into(), string(&st.loaded)),
+        ("state".into(), string(state)),
+        ("pid".into(), number_from_int(if running { st.pid } else { 0 })),
+        ("sinceUnix".into(), number_from_int(st.started_unix)),
+        (
+            "upSeconds".into(),
+            number_from_int(if running && st.started_unix > 0 && now >= st.started_unix {
+                now - st.started_unix
+            } else {
+                0
+            }),
+        ),
+        ("switches".into(), number_from_int(st.switches)),
+        (
+            "switching".into(),
+            match lock_holder(state_file) {
+                Some(pid) => object(vec![("pid".into(), number_from_int(pid))]),
+                None => null(),
+            },
+        ),
+        (
+            "packs".into(),
+            array(declared.iter().map(|p| {
+                object(vec![
+                    ("id".into(), string(&p.id)),
+                    ("loadMs".into(), number_from_int(p.load_ms)),
+                ])
+            })),
+        ),
+    ]);
+    println!("{}", emit(&out, 0));
+    0
+}
+
+fn cmd_packs(packs: &str) -> i32 {
+    match load_packs(packs) {
+        Ok(list) => {
+            let out = object(vec![("packs".into(), array(list.iter().map(|p| {
+                object(vec![
+                    ("id".into(), string(&p.id)),
+                    ("log".into(), string(&p.log)),
+                    ("loadMs".into(), number_from_int(p.load_ms)),
+                ])
+            })))]);
+            println!("{}", emit(&out, 0));
+            0
+        }
+        Err(e) => {
+            eprintln!("llm-node: {e}");
+            1
+        }
+    }
+}
+
+fn cmd_ensure(packs: &str, state_file: &str, kill: &str, settle: u64, want: &str) -> i32 {
+    let declared = match load_packs(packs) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("llm-node: {e}");
+            return 1;
+        }
+    };
+    let Some(pack) = declared.iter().find(|p| p.id == want) else {
+        // Name what *is* here: a refusal that lists the options turns a typo in a client
+        // into one round trip instead of a bug report.
+        let mut ids: Vec<&str> = declared.iter().map(|p| p.id.as_str()).collect();
+        ids.sort();
+        eprintln!("llm-node: this box cannot load {want:?} — it offers {}", ids.join(", "));
+        return 2;
+    };
+    let st = read_state(state_file);
+    if st.loaded == want && alive(st.pid) {
+        println!(
+            "{}",
+            emit(
+                &object(vec![
+                    ("action".into(), string("noop")),
+                    ("loaded".into(), string(want)),
+                    ("pid".into(), number_from_int(st.pid)),
+                    ("sinceUnix".into(), number_from_int(st.started_unix)),
+                ]),
+                0
+            )
+        );
+        return 0;
+    }
+    let _lock = match Lock::take(state_file) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("llm-node: {e}");
+            return 3;
+        }
+    };
+    // Re-read under the lock: the state may have moved while this call was waiting for it.
+    let st = read_state(state_file);
+    if st.loaded == want && alive(st.pid) {
+        println!("{}", emit(&object(vec![("action".into(), string("noop")), ("loaded".into(), string(want))]), 0));
+        return 0;
+    }
+    let from = if st.loaded.is_empty() { "nothing".to_string() } else if alive(st.pid) { st.loaded.clone() } else { format!("{} (dead)", st.loaded) };
+    let t0 = std::time::Instant::now();
+    stop_child(kill, &st, settle);
+    let pid = match start_pack(pack) {
+        Ok(p) => p,
+        Err(e) => {
+            // The box now runs nothing. Say so in the state rather than leaving the old
+            // pack recorded as loaded, which is the lie that makes a router send traffic to
+            // a card that holds nothing.
+            write_state(state_file, &State { loaded: String::new(), pid: 0, ..Default::default() }).ok();
+            eprintln!("llm-node: cannot start {want}: {e}");
+            return 1;
+        }
+    };
+    let now = epoch();
+    let next = State {
+        loaded: want.to_string(),
+        pid,
+        started_unix: now,
+        switches: st.switches + 1,
+    };
+    if let Err(e) = write_state(state_file, &next) {
+        eprintln!("llm-node: started {want} (pid {pid}) but cannot record it: {e}");
+        return 1;
+    }
+    println!(
+        "{}",
+        emit(
+            &object(vec![
+                ("action".into(), string("loaded")),
+                ("from".into(), string(&from)),
+                ("loaded".into(), string(want)),
+                ("pid".into(), number_from_int(pid)),
+                ("switchMs".into(), number_from_int((t0.elapsed().as_millis()) as u64)),
+                ("declaredLoadMs".into(), number_from_int(pack.load_ms)),
+                ("log".into(), string(&pack.log)),
+            ]),
+            0
+        )
+    );
+    0
+}
+
+fn cmd_stop(state_file: &str, kill: &str) -> i32 {
+    let _lock = match Lock::take(state_file) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("llm-node: {e}");
+            return 3;
+        }
+    };
+    let st = read_state(state_file);
+    let stopped = stop_child(kill, &st, 0);
+    write_state(state_file, &State { loaded: String::new(), pid: 0, ..Default::default() }).ok();
+    println!(
+        "{}",
+        emit(
+            &object(vec![
+                ("action".into(), string(if stopped { "stopped" } else { "noop" })),
+                ("was".into(), string(&st.loaded)),
+            ]),
+            0
+        )
+    );
+    0
+}

@@ -1,0 +1,146 @@
+# DATA — plain attrset read by `import` from anywhere in the tree; it is not a module and
+# defines no options.
+#
+# The router's menu: which *(box, pack)* combinations `llm.int.leighhack.org` offers, and
+# what each one costs. `crates/llm-hub/src/plan.rs` reads the rendered form of this file and
+# joins it to what the engines reported, and `common/check-llm-plans.nix` refuses a row the
+# fleet cannot honour.
+#
+# ## The join, and why the row is keyed by box
+#
+# `qwen3.8-flash-next-coder-iq1m` is not a name with one answer: it answers on services2 at
+# 262144 tokens and on services3 at 131072 (measured 2026-11-28, `docs/llm-hub.md` §1). So a
+# menu keyed by model cannot state which window you get, and a client cannot ask. Keying by
+# box and rendering `services2/qwen3.8-flash-next-coder-iq1m` makes every row unambiguous by
+# construction, and it is the same key the state file already uses for the same reason.
+#
+# ## The router makes no decisions, so this file holds none
+#
+# There is no order here, no preference, no failover tier, no "quality" rank. **Do not add
+# one.** `common/llm-endpoints.nix` is the other product — chat failover, first answer wins,
+# deliberately ordered — and its header owns that argument. This table answers one question
+# per row: *can a human ask for this box running this pack, and what happens when they do.*
+# A row that ranked boxes would be a router that quietly serves a different machine from the
+# one that was named, which is worse than an error: the person believes they are on the fast
+# card.
+#
+# ## What may be declared here, and what may never appear
+#
+# **Declared, because no running process can answer it:** which packs a box *can* load (the
+# box's own `/etc/llm-node/packs.json` is checked to agree — the guard, not hope), which
+# engine runs each, where to dial the box, and the cold-load cost. The cost is **advisory
+# display**: the number a human needs in order to choose a row ("this one costs 55 s to
+# switch to"), and the router never routes on it.
+#
+# **Never a model id, a context window or a modality.** Those are what the engine says at
+# run time, through the reader in `crates/common-rs/llm`, on a timer, with the instant
+# stamped (`crates/llm-hub/src/snapshot.rs`). `docs/pi-agent-models.md` is the history of a
+# hand-copied copy of exactly these three facts, and `docs/llm-hub.md` is the receipt that
+# asking is cheaper than remembering. The one exception is `pack` below, and it is not a
+# claim about what is loaded: it is the *join key* the box's own pack file uses, so that the
+# row and the box can be checked against each other.
+#
+# **Never a credential.** `via` is the front-door name to dial, and the door's row for that
+# name injects the engine key (`common/front-door.nix`'s `strataBearer`) — so no key appears
+# in this file, in the router's process, or in any store path it reads. The guard asserts
+# that instead of trusting it, because the failure it prevents is quiet: a `via` row without
+# the injected header 401s, which reads as a dead engine.
+let
+  # Menu order, left to right. A scan order for a person, not a preference — nothing reads
+  # this list to choose.
+  order = [
+    "services2/inkling-2-mini"
+    "services2/qwen3.8-flash-next-coder-iq1m"
+    "services3/qwen3.8-flash-next-coder-iq1m"
+    "aibox/qwen3.8-flash-next-iq2xs"
+  ];
+
+  combos = {
+    # ── services2, the RTX 3060: one card, two packs, switched on request ──────────────
+    #
+    # The only switchable box, and the only one that needs it: the Coder pack and Inkling's
+    # SQ-10 pack each want the whole 12 GiB, so they cannot be resident together. Measured
+    # 2026-11-30 with an ad-hoc CUDA build of `strata-inkling` at the `strata-inkling`
+    # input: SQ-10 loads all 3,072 experts into VRAM in ~1.8 s (trunk 1.87 GB, 1,814 MiB
+    # free afterwards) and decodes 56–79 tok/s against the Coder pack's 31–32.
+
+    "services2/inkling-2-mini" = {
+      box = "services2";
+      pack = "inkling-2-mini";
+      # The name a human reads; the qualified id above is the machine's name for it.
+      title = "Inkling 2 Mini (SQ-10) — Thinking Machines 26.4B looped MoE";
+      note = "Inkling on the RTX 3060; `machines/services2/llm-node.nix`";
+      switchable = true;
+      via = "strata.int.leighhack.org";
+      # Measured 2026-11-30: experts 1.46 s + trunk 0.33 s to a loaded engine.
+      loadMs = 2000;
+    };
+
+    "services2/qwen3.8-flash-next-coder-iq1m" = {
+      box = "services2";
+      pack = "qwen3.8-flash-next-coder-iq1m";
+      title = "Qwen3.8-Flash-Next Coder (IQ1_M) — the coding engine";
+      # The row pi and the Slack bot dial today (`common/llm-endpoints.nix`, first in
+      # `agentOrder`), now also reachable by name through the router.
+      note = "CUDA 13 / sm_86, the tuned engine; `machines/services2/strata.nix`";
+      switchable = true;
+      via = "strata.int.leighhack.org";
+      # `machines/services2/strata.nix`: 55 s to `ready:` after a unit start on this box.
+      # Not the "~3 minutes" in `strata-package.nix`'s prose, which is the full pack
+      # preparation path rather than a service start.
+      loadMs = 55000;
+    };
+
+    # ── the boxes that hold one pack: nothing to switch, so nothing to wait for ────────
+
+    "services3/qwen3.8-flash-next-coder-iq1m" = {
+      box = "services3";
+      pack = "qwen3.8-flash-next-coder-iq1m";
+      title = "Qwen3.8-Flash-Next Coder (IQ1_M) on the GTX 1080 Ti";
+      note = "CUDA 12.8 / sm_61 (Pascal), the same pack as services2, slower; `machines/services3/strata.nix`";
+      switchable = false;
+      via = "strata3.int.leighhack.org";
+      loadMs = 0;
+    };
+
+    "aibox/qwen3.8-flash-next-iq2xs" = {
+      box = "aibox";
+      pack = "qwen3.8-flash-next-iq2xs";
+      title = "Qwen3.8-Flash-Next (IQ2_XS, 125B) on the Radeon iGPU";
+      note = "HIP / gfx1035, the biggest model on the network; `machines/aibox/strata.nix`";
+      switchable = false;
+      via = "strata2.int.leighhack.org";
+      loadMs = 0;
+    };
+  };
+in {
+  inherit order combos;
+
+  # The file `llm-hub` reads, as JSON: the keys `crates/llm-hub/src/plan.rs` reads, and
+  # nothing else. A model id is absent because the menu is not a claim about what any
+  # engine is running.
+  toJSON = builtins.toJSON {
+    combos =
+      map (key: {
+        inherit key;
+        box = combos.${key}.box;
+        pack = combos.${key}.pack;
+        title = combos.${key}.title;
+        note = combos.${key}.note;
+        via = combos.${key}.via;
+        switchable = combos.${key}.switchable;
+        loadMs = combos.${key}.loadMs;
+      })
+      order;
+  };
+
+  # The boxes named here, de-duplicated and sorted. The guard reads this rather than
+  # recomputing it, so a box spelled two ways is one error and not two. Sorted because it
+  # comes out of an attrset; the *menu* order is `order` above, and nothing reads this for
+  # order.
+  boxes = builtins.attrNames (builtins.listToAttrs (map (k: {
+      name = combos.${k}.box;
+      value = null;
+    })
+    order));
+}
