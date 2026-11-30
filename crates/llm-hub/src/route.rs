@@ -327,6 +327,13 @@ pub fn forward(cfg: &Config, via: &str, path: &str, body: &[u8]) -> Result<(u16,
             &format!("https://{via}{path}"),
         ])
         .stdin(std::process::Stdio::piped())
+        // Not inherited. `spawn()` leaves stdout and stderr on the parent's fd, so `-w
+        // %{http_code}` went into the journal (where the `200`s were sitting) while
+        // `wait_with_output()` read back two empty pipes and reported "no HTTP response" for
+        // requests that had succeeded. `output()` pipes them for you; this path cannot use
+        // `output()` because the body has to be written after the spawn.
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("{}: curl {e}", via))?;
     {
