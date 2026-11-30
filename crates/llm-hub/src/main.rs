@@ -28,6 +28,8 @@
 
 mod endpoints;
 mod page;
+mod plan;
+mod route;
 mod snapshot;
 
 use common_service::arg;
@@ -60,6 +62,17 @@ fn usage() -> ! {
   --port N               --serve port (default 8197)
   --curl PATH            curl to ask with (default curl)
   --timeout SECONDS      per request (default 15)
+
+Routing mode — the completion path, off unless --route is given with a plan file:
+
+  --route                answer /v1/models and /v1/chat/completions from the menu
+  --plans PATH           combo file (required with --route; rendered by the flake)
+  --ssh PATH             ssh to tell a box to switch (default /run/current-system/sw/bin/ssh)
+  --key PATH             the router's own key (rule 33: never the fleet's hop key)
+  --node-user NAME       the account on each box that runs llm-node (default llm-node)
+  --door-addr ADDR       the front door's address, pinned for --resolve (never resolved)
+  --queue-depth N        waiters per box before a request is refused (default 10)
+  --completion-timeout S  seconds a forwarded completion may run (default 3600)
   --help
 "
     );
@@ -78,6 +91,47 @@ fn main() {
     let curl = arg(&argv, "--curl", Some("curl"));
     let timeout_s: u64 = arg(&argv, "--timeout", Some("15")).parse().unwrap_or(15);
 
+    // The router half. Absent without `--route`, so the units that only publish the page
+    // cannot reach the ssh or forwarding code at all — the probe path stays what it was.
+    let router = if argv.iter().any(|a| a == "--route") {
+        let plans = arg(&argv, "--plans", None);
+        if plans.is_empty() {
+            eprintln!("llm-hub: --route needs --plans (rendered from common/llm-plans.nix)");
+            std::process::exit(2);
+        }
+        let cfg = route::Config {
+            ssh: arg(&argv, "--ssh", Some("/run/current-system/sw/bin/ssh")),
+            curl: curl.clone(),
+            key: arg(&argv, "--key", Some("")),
+            node_user: arg(&argv, "--node-user", Some("llm-node")),
+            door_addr: arg(&argv, "--door-addr", Some("")),
+            queue_depth: arg(&argv, "--queue-depth", Some("10")).parse().unwrap_or(10),
+            completion_timeout: arg(&argv, "--completion-timeout", Some("3600")).parse().unwrap_or(3600),
+        };
+        if cfg.door_addr.is_empty() || cfg.key.is_empty() {
+            // Both refusals are the security half: without the pin the router resolves its
+            // own name, and without a key of its own it would be holding the fleet's.
+            eprintln!("llm-hub: --route needs --door-addr and --key; see the module header");
+            std::process::exit(2);
+        }
+        match plan::load(&plans) {
+            Ok(combos) => Some(std::sync::Arc::new(Router {
+                queue_depth: cfg.queue_depth,
+                cfg,
+                combos,
+                queue: std::sync::Mutex::new(None),
+            })),
+            Err(e) => {
+                // A menu that cannot be read is not a page that serves no models: it is a
+                // router that would refuse every request, so it fails at start.
+                eprintln!("llm-hub: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+
     if argv.iter().any(|a| a == "--probe") {
         std::process::exit(cmd_probe(&endpoints, &state, &curl, timeout_s));
     }
@@ -92,7 +146,7 @@ fn main() {
             eprintln!("llm-hub: refusing to bind {bind}: this socket's only caller is the front door");
             std::process::exit(2);
         }
-        std::process::exit(cmd_serve(&bind, port, &state));
+        std::process::exit(cmd_serve(&bind, port, &state, router));
     }
     eprintln!("llm-hub: nothing to do — pass --probe, --serve or --status (--help)");
     std::process::exit(2);
@@ -192,7 +246,12 @@ fn cmd_status(state_path: &str) -> i32 {
     0
 }
 
-fn cmd_serve(bind: &str, port: u16, state_path: &str) -> i32 {
+fn cmd_serve(
+    bind: &str,
+    port: u16,
+    state_path: &str,
+    router: Option<std::sync::Arc<Router>>,
+) -> i32 {
     let listener = match TcpListener::bind((bind, port)) {
         Ok(l) => l,
         Err(e) => {
@@ -204,10 +263,15 @@ fn cmd_serve(bind: &str, port: u16, state_path: &str) -> i32 {
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
         let path = state_path.to_string();
+        let r = router.clone();
         std::thread::spawn(move || {
             if let Some(req) = common_web::read_request(&mut stream) {
                 let route = req.path().to_string();
-                let reply = handle(&route, &path);
+                let reply = match (&r, route.as_str()) {
+                    (Some(rt), "/v1/models") => rt.models(&path),
+                    (Some(rt), "/v1/chat/completions") => rt.completion(&path, &req),
+                    _ => handle(&route, &path),
+                };
                 let _ = reply.send(&mut stream);
             }
         });
@@ -269,6 +333,179 @@ fn atomic_write(path: &str, bytes: &[u8]) -> std::io::Result<()> {
         f.sync_all()?;
     }
     std::fs::rename(&tmp, path)
+}
+
+/// The router's state: what the menu declares (read once at start — it is a store path, it
+/// cannot change under a running unit), and the per-box queue.
+///
+/// `queue` is built lazily behind a `Mutex<Option<_>>` rather than at construction because
+/// the depth is one number and `Queue` owns a `Mutex<HashMap>`, and a `Router` has to be
+/// shareable across the per-connection threads (`Arc`) — so the queue is reached under a
+/// lock that only ever guards a pointer.
+pub struct Router {
+    pub cfg: route::Config,
+    pub combos: Vec<plan::Combo>,
+    pub queue_depth: usize,
+    queue: std::sync::Mutex<Option<route::Queue>>,
+}
+
+impl Router {
+    fn queue(&self) -> std::sync::MutexGuard<'_, Option<route::Queue>> {
+        let mut g = match self.queue.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if g.is_none() {
+            *g = Some(route::Queue::new(self.queue_depth));
+        }
+        g
+    }
+
+    /// The menu, joined against the last probe pass — so `/v1/models` and the page cannot
+    /// disagree about what the fleet has, because they read the same file.
+    fn rows(&self, state_path: &str) -> Vec<plan::Row> {
+        plan::join(&self.combos, &read_state(state_path))
+    }
+
+    fn models(&self, state_path: &str) -> common_web::Reply {
+        let rows = self.rows(state_path);
+        let mut items: Vec<common_json::Json> = rows
+            .iter()
+            .map(|r| {
+                common_json::object(vec![
+                    ("id".into(), common_json::string(&r.combo.key)),
+                    ("object".into(), common_json::string("model")),
+                    ("owned_by".into(), common_json::string(&r.combo.box_id)),
+                    ("title".into(), common_json::string(&r.combo.title)),
+                    ("note".into(), common_json::string(&r.combo.note)),
+                    ("state".into(), common_json::string(&r.state)),
+                    (
+                        "context_window".into(),
+                        match r.context_window {
+                            Some(n) => common_json::number_from_int(n),
+                            None => common_json::null(),
+                        },
+                    ),
+                    (
+                        "context_source".into(),
+                        common_json::string(if r.context_source.is_empty() { "not reported" } else { &r.context_source }),
+                    ),
+                    ("input".into(), common_json::string_array(r.input.clone())),
+                    ("switchable".into(), common_json::boolean(r.combo.switchable)),
+                    ("load_ms".into(), common_json::number_from_int(r.combo.load_ms)),
+                    (
+                        "asked_unix".into(),
+                        match r.asked_unix {
+                            Some(n) => common_json::number_from_int(n),
+                            None => common_json::null(),
+                        },
+                    ),
+                ])
+            })
+            .collect();
+        // The unplanned half of the outer join: reported by an engine, named by no row.
+        for (box_id, id) in plan::unplanned(&self.combos, &read_state(state_path)) {
+            items.push(common_json::object(vec![
+                ("id".into(), common_json::string(&format!("{box_id}/{id}"))),
+                ("object".into(), common_json::string("model")),
+                ("owned_by".into(), common_json::string(&box_id)),
+                ("state".into(), common_json::string("unplanned — offered by no row, not routable")),
+                ("switchable".into(), common_json::boolean(false)),
+            ]));
+        }
+        common_web::Reply::json(
+            200,
+            &common_json::emit(
+                &common_json::object(vec![("object".into(), common_json::string("list")), ("data".into(), common_json::array(items))]),
+                0,
+            ),
+        )
+    }
+
+    /// The only route that can change anything: name the row, get that row.
+    fn completion(&self, state_path: &str, req: &common_web::Request) -> common_web::Reply {
+        if req.method != "POST" {
+            return common_web::Reply::json(405, "{\"error\":\"/v1/chat/completions is a POST\"}");
+        }
+        let body = req.body_text();
+        let want = match common_json::parse(&body) {
+            Ok(doc) => doc.get("model").and_then(|j| j.as_str()).unwrap_or("").to_string(),
+            Err(e) => return common_web::Reply::json(400, &common_json::error_object(&format!("unreadable JSON body: {e}"))),
+        };
+        let combo = match route::resolve(&want, &self.rows(state_path)) {
+            route::Decision::Serve(c) => c,
+            route::Decision::Refuse(m) => {
+                // 404 rather than a guess, and the reason carries the menu.
+                return common_web::Reply::json(404, &common_json::error_object(&m));
+            }
+        };
+
+        let served = |code: u16, payload: &str, switched: &str, load_ms: u64| {
+            common_web::Reply::json(code, payload)
+                .header("x-served-by", &combo.box_id)
+                .header("x-model-loaded", &combo.pack)
+                .header("x-switched", switched)
+                .header("x-load-ms", &load_ms.to_string())
+        };
+
+        // Only a box with a controller can be told anything. The others already run the one
+        // pack the row names, so there is nothing to do but forward.
+        if combo.switchable {
+            let depth = std::sync::atomic::AtomicUsize::new(0);
+            let q = self.queue();
+            let guard = match q.as_ref() {
+                Some(q) => q,
+                None => return served(500, "{\"error\":\"router has no queue\"}", "no", 0),
+            };
+            match guard.admit(&combo.box_id, &depth) {
+                route::Admit::Full(b, n) => {
+                    let msg = format!(
+                        "{b} has {n} requests already waiting for a model switch and its depth is {}; refused rather than queueing more",
+                        self.queue_depth
+                    );
+                    return served(429, &common_json::error_object(&msg), "no", 0);
+                }
+                route::Admit::In => {}
+            }
+            let outcome = route::ensure(&self.cfg, &combo.box_id, &combo.pack);
+            guard.release(&combo.box_id);
+            let (switched, load_ms) = match outcome {
+                route::Loaded::Already => ("no", 0u64),
+                route::Loaded::Switched(ms) => ("yes", ms),
+                route::Loaded::Busy(e) => {
+                    return served(409, &common_json::error_object(&e), "no", 0);
+                }
+                route::Loaded::Failed(e) => {
+                    // The box could not be put into the state the name asked for. Report the
+                    // box's own words; do not try another box.
+                    return served(502, &common_json::error_object(&e), "no", 0);
+                }
+            };
+            return self.send(&combo, &body, served, switched, load_ms);
+        }
+        self.send(&combo, &body, served, "no", 0)
+    }
+
+    fn send(
+        &self,
+        combo: &plan::Combo,
+        body: &str,
+        served: impl Fn(u16, &str, &str, u64) -> common_web::Reply,
+        switched: &str,
+        load_ms: u64,
+    ) -> common_web::Reply {
+        let engine_name = combo.pack.clone();
+        let out = match route::rewrite_model(body, &engine_name) {
+            Some(rewritten) => route::forward(&self.cfg, &combo.via, "/v1/chat/completions", rewritten.as_bytes()),
+            None => return served(400, &common_json::error_object("no `model` field to rewrite"), "no", 0),
+        };
+        match out {
+            Ok((code, bytes)) => served(code, &String::from_utf8_lossy(&bytes), switched, load_ms),
+            // The box named in the row, and nothing else: a failure that mentioned another
+            // machine would be the failover this router refuses to do.
+            Err(e) => served(502, &common_json::error_object(&e), "no", 0),
+        }
+    }
 }
 
 #[cfg(test)]

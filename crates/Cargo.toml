@@ -69,6 +69,7 @@ members = [
   "gocardless-dashboard/dto",
   "hackspace-mcp",
   "llm-hub",
+  "llm-node",
   "moonraker-exporter",
   "netd",
   "network-status",

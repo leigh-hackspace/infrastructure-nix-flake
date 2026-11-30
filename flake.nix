@@ -570,6 +570,12 @@
       # `machines/services1/services/llm-hub.nix` and the `just check-eval` step.
       llm-hub-endpoints = asCheck "llm-hub-endpoints" (import ./common/check-llm-hub-endpoints.nix);
 
+      # The router's menu (`common/llm-plans.nix`) against the machine, door and DNS tables, and
+      # against each box's own pack file (`machines/<box>/llm-node-packs.nix"). Same shape as
+      # the row above, and the reason is the same: the menu offering a pack a box cannot load
+      # is invisible on the page and fatal on the request path.
+      llm-plans = asCheck "llm-plans" (import ./common/check-llm-plans.nix);
+
       # The voice assistant's device boundary: the turn logic still knows nothing about what kind
       # of hardware it is bolted to, and the adapters in `crates/voice-assistant/src/drivers/`
       # still exist to know it on its behalf.  Guards an architecture, not a data table — the
