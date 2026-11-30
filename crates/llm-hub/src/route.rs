@@ -179,10 +179,14 @@ pub fn node_json(cfg: &Config, combo: &Combo, verb: &str, pack: &str) -> Result<
     // from telling the wrong machine to move its GPU, and the wrong machine is the one that
     // answers with the model someone is waiting for.
     let target = format!("{}@{}", cfg.node_user, combo.addr);
+    // Verbs, not paths. The box's forced command is what knows where `llm-node` lives
+    // (`machines/services2/llm-node.nix`), so the request carries only the intent — and a
+    // client that sent an absolute path would be refused by that very wrapper, which is the
+    // proof the boundary is working rather than a reason to route around it.
     let remote = if pack.is_empty() {
-        format!("/run/current-system/sw/bin/llm-node {verb}")
+        verb.to_string()
     } else {
-        format!("/run/current-system/sw/bin/llm-node {verb} {pack}")
+        format!("{verb} {pack}")
     };
     let out = Command::new(&cfg.ssh)
         .args([
