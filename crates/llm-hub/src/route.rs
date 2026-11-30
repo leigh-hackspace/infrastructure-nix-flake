@@ -346,11 +346,15 @@ pub fn forward(cfg: &Config, via: &str, path: &str, body: &[u8]) -> Result<(u16,
     std::fs::remove_file(&file).ok();
     std::fs::remove_dir_all(&dir).ok();
     if code == 0 {
-        // `--fail-with-body` exits 22 on a 4xx/5xx *with* the body, which is the normal
-        // path for an engine's own error; a code of 0 means curl itself failed.
+        // Everything curl gave us, because "no HTTP response" with an empty stderr is how a
+        // wrong flag looks, and the previous version of this line could not tell that apart
+        // from a dead engine: exit code, both streams, and whether anything was written.
         return Err(format!(
-            "{via}: no HTTP response: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "{via}: no HTTP response (curl exit {:?}, stdout {:?}, stderr {:?}, body {} bytes)",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr).trim(),
+            body.len()
         ));
     }
     Ok((code, body))
