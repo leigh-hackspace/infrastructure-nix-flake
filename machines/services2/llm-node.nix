@@ -196,7 +196,7 @@
         ;;
       "ensure qwen3.8-flash-next-coder-iq1m" | "ensure inkling-2-mini")
         # shellcheck disable=SC2086
-        exec "$NODE" ensure --packs "$PACKS" --state "$STATE" ''${SSH_ORIGINAL_COMMAND#ensure }
+        exec "$NODE" ensure "${SSH_ORIGINAL_COMMAND#ensure }" --packs "$PACKS" --state "$STATE"
         ;;
       "")
         echo "llm-node-ctl: no command (expected: status | packs | ensure <pack>)" >&2
