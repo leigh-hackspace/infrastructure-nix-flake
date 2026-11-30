@@ -244,6 +244,53 @@ pub fn ensure(cfg: &Config, combo: &Combo) -> Loaded {
     }
 }
 
+/// Wait until the engine behind a door name answers, or give up.
+///
+/// `llm-node` answers "the process is started"; that is not "the model is loaded". On this
+/// fleet the gap is measured and it is not small — the Inkling pack takes ~2 s to read its
+/// weights, the Coder pack about 55 s (`machines/services2/strata.nix`, time to `ready:`) — so
+/// forwarding the instant a switch returns means connecting to a port that does not exist yet,
+/// and the caller gets "no HTTP response" for an engine that was fine. The wait is bounded by
+/// the declared cold-load cost plus a margin, so the number that decides it is the one already
+/// on the menu, and the failure it produces is a named timeout rather than a truncation.
+pub fn wait_ready(cfg: &Config, via: &str, budget_s: u64) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(budget_s.max(10));
+    let resolve = format!("{via}:443:{}", cfg.door_addr);
+    let mut last = String::from("not tried");
+    while std::time::Instant::now() < deadline {
+        let out = Command::new(&cfg.curl)
+            .args([
+                "-sS",
+                "--fail",
+                "--max-time",
+                "5",
+                "--connect-timeout",
+                "3",
+                "--resolve",
+                &resolve,
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                &format!("https://{via}/v1/models"),
+            ])
+            .output();
+        match out {
+            Ok(o) if o.status.success() => return Ok(()),
+            Ok(o) => {
+                last = format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&o.stdout).trim(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                );
+            }
+            Err(e) => last = e.to_string(),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+    }
+    Err(format!("{via} did not answer /v1/models within {budget_s}s (last: {last})"))
+}
+
 /// Forward one completion to the door, and get the engine's answer back verbatim.
 ///
 /// Buffered, deliberately, in this version: `common-rs/web`'s `Reply` is a whole body, and

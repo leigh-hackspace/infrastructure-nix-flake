@@ -488,6 +488,26 @@ impl Router {
                     return served(502, &common_json::error_object(&e), "no", 0);
                 }
             };
+            // "Started" is not "loaded": the model still has to read its weights before
+            // anything answers on the port, and forwarding into that window is a connection
+            // failure reported against a healthy engine. The budget is the cold-load cost
+            // already shown on the menu, plus a margin for the rest of the start-up.
+            let budget = if switched == "yes" {
+                combo.load_ms / 1000 + 90
+            } else {
+                20
+            };
+            if let Err(e) = route::wait_ready(&self.cfg, &combo.via, budget) {
+                return served(
+                    504,
+                    &common_json::error_object(&format!(
+                        "{} is loading and did not answer in time: {}",
+                        combo.key, e
+                    )),
+                    switched,
+                    load_ms,
+                );
+            }
             return self.send(&combo, &body, served, switched, load_ms);
         }
         self.send(&combo, &body, served, "no", 0)
