@@ -59,6 +59,11 @@
 
   # The Qwen3.8-Flash-Next Coder engine on the RTX 3060; see ./strata.nix for
   # the one-time model prep and the memory sizing.
+
+  # The inference router can move this box's card between the two packs it declares
+  # (./llm-node.nix is the header: what it can and cannot touch, and why the Coder pack
+  # stays a systemd unit).
+  infra.llmNode.enable = true;
   services.strata.enable = true;
 
   programs.pi-agent.enable = true;
