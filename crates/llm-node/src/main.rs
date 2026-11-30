@@ -402,7 +402,7 @@ fn usage() -> i32 {
     0
 }
 
-fn main() -> i32 {
+fn main() {
     let argv: Vec<String> = std::env::args().collect();
     let verb = argv.get(1).map(|s| s.as_str()).unwrap_or("");
     if verb.is_empty() || verb == "--help" || verb == "-h" {
