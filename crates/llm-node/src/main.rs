@@ -82,6 +82,7 @@ fn epoch() -> u64 {
 }
 
 /// One pack this box can load, exactly as `/etc/llm-node/packs.json` declares it.
+#[derive(Debug)]
 struct Pack {
     id: String,
     /// The engine command, argv. Built by the machine's module from the *same* attrs the
@@ -204,10 +205,13 @@ fn load_packs(path: &str) -> Result<Vec<Pack>, String> {
             .and_then(|j| j.as_array())
             .map(|a| a.iter().filter_map(|j| j.as_str().map(String::from)).collect())
             .unwrap_or_default();
-        if id.is_empty() || argv.is_empty() {
-            // A row with no command could never load, so it would sit in the menu as a pack
-            // that always fails. Dropping it is the same reading `llm-hub`'s endpoint loader
-            // applies to a row with no URL.
+        let unit = row.get("unit").and_then(|j| j.as_str()).unwrap_or("").to_string();
+        // A row is kept if it can be loaded **somehow**: a command of its own, or a unit that
+        // provides it. Dropping a unit-provided row for having no argv was a real bug, caught
+        // on the box and not in the tests: it removed the pack this box boots with from
+        // `packs`, and so from `ensure` — which would have stranded the card on the other
+        // model with no way back except a human with `systemctl`.
+        if id.is_empty() || (argv.is_empty() && unit.is_empty()) {
             continue;
         }
         out.push(Pack {
@@ -729,7 +733,7 @@ mod tests {
             eprintln!("skipping: no {KILL} in this sandbox");
             return;
         }
-        let (packs, state, systemctl, _d) = fixture("fx-_d");
+        let (packs, state, systemctl, _d) = fixture("fx-1");
         assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "nope"), 2);
     }
 
@@ -742,7 +746,7 @@ mod tests {
             eprintln!("skipping: no {KILL} in this sandbox");
             return;
         }
-        let (packs, state, systemctl, _d) = fixture("fx-_d");
+        let (packs, state, systemctl, _d) = fixture("fx-2");
         assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "qwen"), 0);
         let first = read_state(&state);
         assert!(alive(first.pid), "the child must be running");
@@ -780,7 +784,7 @@ mod tests {
     fn a_box_that_lost_its_engine_reads_as_dead_and_not_idle() {
         // "Nothing has ever been loaded here" and "this box had something and lost it" are
         // different facts, and only the second is an incident.
-        let (packs, state, systemctl, _d) = fixture("fx-_d");
+        let (packs, state, systemctl, _d) = fixture("fx-3");
         write_state(
             &state,
             &State { loaded: "qwen".into(), pid: 999_999_999, started_unix: epoch() - 60, switches: 3 },
@@ -792,6 +796,37 @@ mod tests {
         // box last ran rather than reporting it as blank.
         assert_eq!(st.loaded, "qwen");
         assert_eq!(st.switches, 3);
+    }
+
+    #[test]
+    fn a_pack_with_no_command_but_a_unit_survives_the_loader() {
+        // The bug this pins: the loader treated "no argv" as "cannot load", which silently
+        // deleted the box's boot pack from `packs` and from `ensure`.
+        let d = dir("loader");
+        let p = format!("{d}/packs.json");
+        std::fs::write(
+            &p,
+            r#"{"packs":[{"id":"unitpack","argv":[],"unit":"strata.service"},{"id":"ghost","argv":[]},{"id":"named","argv":[],"unit":"x.service"}]}"#,
+        )
+        .expect("writable");
+        let list = load_packs(&p).expect("loads");
+        let ids: Vec<&str> = list.iter().map(|x| x.id.as_str()).collect();
+        // `unitpack` stays (a unit is a way to load), `ghost` goes (neither command nor unit
+        // could ever be loaded, and a row like that is a menu entry that always fails), and
+        assert_eq!(ids, vec!["unitpack", "named"], "{list:?}");
+        // `ghost` is the only row that goes: neither a command nor a unit means nothing can
+        // load it, and such a row on the menu is an entry that always fails.
+        assert_eq!(list[0].unit, "strata.service");
+        assert!(list[0].argv.is_empty(), "a unit pack legitimately has no command");
+    }
+
+    #[test]
+    fn both_packs_the_box_declares_are_offered_by_packs_and_ensure() {
+        // The same rule, end to end against the fixture the other arms use: the boot pack is
+        // present even though it is provided by a unit.
+        let (packs, _state, _systemctl, _d) = fixture("fx-units");
+        let ids: Vec<String> = load_packs(&packs).expect("loads").iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids, vec!["qwen", "ink"], "both rows survive the loader");
     }
 
     #[test]

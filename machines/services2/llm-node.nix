@@ -260,13 +260,6 @@ in {
       "llm-node/ctl".source = "${ctl}/bin/llm-node-ctl";
     };
 
-    # Root's `authorized_keys` gains the router's key, restricted and forced. `++` on the
-    # existing list so `common/users.nix`'s operator key and the fleet's own hop identity
-    # stay exactly as they were.
-    users.users.root.openssh.authorizedKeys.keys = [
-      ''restrict,command="/etc/llm-node/ctl" ${ID.publicKey}''
-    ];
-
     # Where the controller writes its record of what ran. Not a `StateDirectory`: `llm-node`
     # is invoked by sshd as root and is not a unit, so nothing would create this for it, and a
     # controller that cannot write its state reports `idle` about a box running a model.
