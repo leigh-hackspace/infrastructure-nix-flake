@@ -28,3 +28,11 @@ path = "src/main.rs"
 [dependencies]
 common-json = { path = "../common-rs/json" }
 common-service = { path = "../common-rs/service" }
+
+# The one exception to "`std` is enough", and the reason is a zombie. The engines are our
+# own direct children, and `/proc/<pid>` keeps existing for a process that has died but has
+# never been waited on: `alive()` would therefore report a model we just killed as running, and
+# the router would keep sending a box's traffic to a card holding nothing — the exact class
+  # class of lie this module is built to avoid. `waitpid` is the only way to reap, and it is a
+# syscall.
+libc = "0.2"

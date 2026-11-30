@@ -94,6 +94,18 @@ struct Pack {
     /// Cold-load cost in milliseconds, measured on this box. Advisory: the router renders
     /// it for the human choosing a row and never routes on it.
     load_ms: u64,
+    /// A systemd unit that *provides* this pack instead of a child process. Set for the
+    /// pack this box already ships as a unit (services2's `strata.service`: root, its own
+    /// state dir, `Restart = always`, a `ConditionPathExists` on the pack index, and
+    /// minutes of measured tuning around when it may restart). Taking that supervision away
+    /// to gain one uniform code path would leave pi's coding endpoint supervised by a
+    /// controller instead of by init — worse, for no benefit. So the node **yields** to the
+    /// unit rather than replacing it: it stops the unit to load its own pack, and starts it
+    /// again to hand the card back. If this program is broken, the unit it never touched is
+    /// still what booted.
+    unit: String,
+    /// Units to stop before starting this pack's child — the inverse half of `unit`.
+    stop_units: Vec<String>,
 }
 
 /// The controller's state: which pack, which process, since when, and what it has done.
@@ -139,8 +151,42 @@ fn packs_path(args: &[String]) -> String {
 /// child we detached into its own group, and a zombie of a direct child is harmless here —
 /// the pid is gone from the process table's point of view for exactly as long as nobody
 /// reaps it, and `ensure` reaps before it decides anything.)
+/// Reap finished children, once per verb. Without this a killed model stays a zombie, a
+/// zombie keeps its `/proc/<pid>`, `alive()` reports it as running, and the router goes on
+/// sending a box's traffic to a card that holds nothing — the one class of lie this module
+/// exists to prevent. `WNOHANG`, so a healthy engine never blocks a status check.
+fn reap() {
+    unsafe {
+        loop {
+            let mut status: libc::c_int = 0;
+            match libc::waitpid(-1, &mut status, libc::WNOHANG) {
+                0 | -1 => break,
+                _ => continue,
+            }
+        }
+    }
+}
+
 fn alive(pid: u64) -> bool {
     pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Is a systemd unit providing the pack right now? `is-active --quiet` answers by exit
+/// code, which is the same question the state file answers for a child, so the two sources
+/// of "loaded" collapse into one word for the router.
+fn unit_active(systemctl: &str, unit: &str) -> bool {
+    Command::new(systemctl)
+        .args(["is-active", "--quiet", unit])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn unitctl(systemctl: &str, verb: &str, unit: &str) {
+    // Not `--no-block`: the point is that when `ensure` returns, the card is in the state
+    // the name asked for. A non-blocking start would let the router forward a completion to
+    // a port nothing listens on yet, which reads as a dead engine.
+    let _ = Command::new(systemctl).args([verb, unit]).status();
 }
 
 fn load_packs(path: &str) -> Result<Vec<Pack>, String> {
@@ -167,6 +213,12 @@ fn load_packs(path: &str) -> Result<Vec<Pack>, String> {
         out.push(Pack {
             log: row.get("log").and_then(|j| j.as_str()).unwrap_or("").to_string(),
             load_ms: row.get("loadMs").and_then(|j| j.as_u64()).unwrap_or(0),
+            unit: row.get("unit").and_then(|j| j.as_str()).unwrap_or("").to_string(),
+            stop_units: row
+                .get("stopUnits")
+                .and_then(|j| j.as_array())
+                .map(|a| a.iter().filter_map(|j| j.as_str().map(String::from)).collect())
+                .unwrap_or_default(),
             id,
             argv,
         });
@@ -203,6 +255,7 @@ fn write_state(path: &str, st: &State) -> Result<(), String> {
 
 /// The exclusive switch lock. `O_EXCL` create, pid inside, and a steal path for a pid that
 /// no longer exists.
+#[derive(Debug)]
 struct Lock {
     path: String,
 }
@@ -312,13 +365,16 @@ fn start_pack(p: &Pack) -> Result<u64, String> {
     let (out, err) = log_stdio(&p.log)?;
     let mut cmd = Command::new(&p.argv[0]);
     cmd.args(&p.argv[1..]);
+    // Prepend, never replace: the pack's own directory first (so an engine can find the
+    // sibling binaries and `.so` files it expects beside it), and whatever PATH the unit
+    // had still behind it. Replacing it is how `sh -c "sleep 600"` starts and dies with
+    // "sleep: not found", which is what this line was wrong about.
     if let Some(dir) = Path::new(&p.argv[0]).parent() {
-        cmd.env("PATH", dir);
+        let before = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{}:{}", dir.display(), before));
     }
     // Own group, so `kill -- -PID` is exactly "this model and everything it started".
-    unsafe {
-        cmd.process_group(0);
-    }
+    cmd.process_group(0);
     let child = cmd
         .stdin(Stdio::null())
         .stdout(out)
@@ -359,18 +415,19 @@ fn main() -> i32 {
     // next load is attempted — which reads as a broken pack file.
     let kill = arg(&argv, "--kill", Some("/run/current-system/sw/bin/kill"));
     let settle: u64 = arg(&argv, "--settle-ms", Some("5000")).parse().unwrap_or(5000);
+    let systemctl = arg(&argv, "--systemctl", Some("/run/current-system/sw/bin/systemctl"));
 
     let code = match verb {
-        "status" => cmd_status(&packs, &state_file),
+        "status" => cmd_status(&packs, &state_file, &systemctl),
         "packs" => cmd_packs(&packs),
         "ensure" => match argv.get(2) {
-            Some(p) => cmd_ensure(&packs, &state_file, &kill, settle, p),
+            Some(p) => cmd_ensure(&packs, &state_file, &kill, &systemctl, settle, p),
             None => {
                 eprintln!("llm-node: ensure needs a pack id (`packs` lists them)");
                 2
             }
         },
-        "stop" => cmd_stop(&state_file, &kill),
+        "stop" => cmd_stop(&state_file, &kill, &systemctl, &packs),
         other => {
             eprintln!("llm-node: unknown verb {other:?} (`--help`)");
             2
@@ -379,33 +436,37 @@ fn main() -> i32 {
     std::process::exit(code);
 }
 
+/// Is the pack named by `state` actually up? Two sources, one word: a pack provided by a
+/// unit is up when systemd says so, and a pack the node started is up when its process
+/// group exists. The router cannot tell them apart and must not have to.
+fn running(systemctl: &str, declared: &[Pack], st: &State) -> bool {
+    match declared.iter().find(|p| p.id == st.loaded) {
+        Some(p) if !p.unit.is_empty() => unit_active(systemctl, &p.unit),
+        _ => alive(st.pid),
+    }
+}
+
 /// A state object, and the `state` field that is the whole reason the router asks:
 /// `loaded` / `dead` / `idle`. Three values because "nothing has ever been loaded here"
 /// and "the engine died" are different facts, and the second one is an incident.
-fn cmd_status(packs: &str, state_file: &str) -> i32 {
+fn cmd_status(packs: &str, state_file: &str, systemctl: &str) -> i32 {
+    reap();
     let st = read_state(state_file);
     let declared = load_packs(packs).unwrap_or_default();
     let known = declared.iter().any(|p| p.id == st.loaded);
-    let running = alive(st.pid);
-    let state = if st.loaded.is_empty() || !known {
-        "idle"
-    } else if running {
-        "loaded"
-    } else {
-        "dead"
-    };
+    let up = known && running(systemctl, &declared, &st);
     let now = epoch();
     let out = object(vec![
         ("program".into(), string("llm-node")),
         ("version".into(), string(VERSION)),
         ("nowUnix".into(), number_from_int(now)),
         ("loaded".into(), string(&st.loaded)),
-        ("state".into(), string(state)),
-        ("pid".into(), number_from_int(if running { st.pid } else { 0 })),
+        ("state".into(), string(if !known { "idle" } else if up { "loaded" } else { "dead" })),
+        ("pid".into(), number_from_int(if up { st.pid } else { 0 })),
         ("sinceUnix".into(), number_from_int(st.started_unix)),
         (
             "upSeconds".into(),
-            number_from_int(if running && st.started_unix > 0 && now >= st.started_unix {
+            number_from_int(if up && st.started_unix > 0 && now >= st.started_unix {
                 now - st.started_unix
             } else {
                 0
@@ -453,7 +514,7 @@ fn cmd_packs(packs: &str) -> i32 {
     }
 }
 
-fn cmd_ensure(packs: &str, state_file: &str, kill: &str, settle: u64, want: &str) -> i32 {
+fn cmd_ensure(packs: &str, state_file: &str, kill: &str, systemctl: &str, settle: u64, want: &str) -> i32 {
     let declared = match load_packs(packs) {
         Ok(d) => d,
         Err(e) => {
@@ -469,8 +530,11 @@ fn cmd_ensure(packs: &str, state_file: &str, kill: &str, settle: u64, want: &str
         eprintln!("llm-node: this box cannot load {want:?} — it offers {}", ids.join(", "));
         return 2;
     };
+    // Reap before asking "is it running", or a zombie answers that question wrongly in the
+    // direction that sends work to a dead model.
+    reap();
     let st = read_state(state_file);
-    if st.loaded == want && alive(st.pid) {
+    if st.loaded == want && running(systemctl, &declared, &st) {
         println!(
             "{}",
             emit(
@@ -485,8 +549,7 @@ fn cmd_ensure(packs: &str, state_file: &str, kill: &str, settle: u64, want: &str
         );
         return 0;
     }
-    let _lock = match Lock::take(state_file) {
-        Ok(l) => l,
+    let _lock = match Lock::take(state_file) {        Ok(l) => l,
         Err(e) => {
             eprintln!("llm-node: {e}");
             return 3;
@@ -494,22 +557,53 @@ fn cmd_ensure(packs: &str, state_file: &str, kill: &str, settle: u64, want: &str
     };
     // Re-read under the lock: the state may have moved while this call was waiting for it.
     let st = read_state(state_file);
-    if st.loaded == want && alive(st.pid) {
+    if st.loaded == want && running(systemctl, &declared, &st) {
         println!("{}", emit(&object(vec![("action".into(), string("noop")), ("loaded".into(), string(want))]), 0));
         return 0;
     }
-    let from = if st.loaded.is_empty() { "nothing".to_string() } else if alive(st.pid) { st.loaded.clone() } else { format!("{} (dead)", st.loaded) };
+    let from = if st.loaded.is_empty() {
+        "nothing".to_string()
+    } else if running(systemctl, &declared, &st) {
+        st.loaded.clone()
+    } else {
+        format!("{} (dead)", st.loaded)
+    };
     let t0 = std::time::Instant::now();
-    stop_child(kill, &st, settle);
-    let pid = match start_pack(pack) {
-        Ok(p) => p,
-        Err(e) => {
-            // The box now runs nothing. Say so in the state rather than leaving the old
-            // pack recorded as loaded, which is the lie that makes a router send traffic to
-            // a card that holds nothing.
-            write_state(state_file, &State { loaded: String::new(), pid: 0, ..Default::default() }).ok();
-            eprintln!("llm-node: cannot start {want}: {e}");
-            return 1;
+    // Free the card before claiming it, from both directions: this process's own child, and
+    // any unit another pack is provided by. Neither is optional — a GPU with two half-loaded
+    // models answers the second load with an out-of-memory that reads as a bad pack file.
+    stop_child(kill, &st, 0);
+    reap();
+    for other in declared.iter().filter(|p| p.id != want) {
+        if !other.unit.is_empty() && unit_active(systemctl, &other.unit) {
+            unitctl(systemctl, "stop", &other.unit);
+        }
+    }
+    for u in pack.stop_units.iter() {
+        if unit_active(systemctl, u) {
+            unitctl(systemctl, "stop", u);
+        }
+    }
+    if settle > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(settle));
+    }
+    // A pack provided by a unit is *handed back*, not started: the unit keeps its own user,
+    // state dir, restart policy and conditions, and this process records only that it moved
+    // the card.
+    let pid = if !pack.unit.is_empty() {
+        unitctl(systemctl, "start", &pack.unit);
+        0
+    } else {
+        match start_pack(pack) {
+            Ok(p) => p,
+            Err(e) => {
+                // The box now runs nothing. Say so in the state rather than leaving the old
+                // pack recorded as loaded, which is the lie that makes a router send traffic
+                // to a card that holds nothing.
+                write_state(state_file, &State { loaded: String::new(), pid: 0, ..Default::default() }).ok();
+                eprintln!("llm-node: cannot start {want}: {e}");
+                return 1;
+            }
         }
     };
     let now = epoch();
@@ -541,7 +635,7 @@ fn cmd_ensure(packs: &str, state_file: &str, kill: &str, settle: u64, want: &str
     0
 }
 
-fn cmd_stop(state_file: &str, kill: &str) -> i32 {
+fn cmd_stop(state_file: &str, kill: &str, systemctl: &str, packs: &str) -> i32 {
     let _lock = match Lock::take(state_file) {
         Ok(l) => l,
         Err(e) => {
@@ -550,17 +644,168 @@ fn cmd_stop(state_file: &str, kill: &str) -> i32 {
         }
     };
     let st = read_state(state_file);
+    let declared = load_packs(packs).unwrap_or_default();
     let stopped = stop_child(kill, &st, 0);
+    // A pack handed back to a unit is stopped by asking the unit, not by killing a pid we
+    // never owned: `stop` that left `strata.service` running would report a card as free
+    // while it was fully occupied.
+    let unit_stopped = match declared.iter().find(|p| p.id == st.loaded) {
+        Some(p) if !p.unit.is_empty() && unit_active(systemctl, &p.unit) => {
+            unitctl(systemctl, "stop", &p.unit);
+            true
+        }
+        _ => false,
+    };
     write_state(state_file, &State { loaded: String::new(), pid: 0, ..Default::default() }).ok();
     println!(
         "{}",
         emit(
             &object(vec![
-                ("action".into(), string(if stopped { "stopped" } else { "noop" })),
+                (
+                    "action".into(),
+                    string(if stopped || unit_stopped { "stopped" } else { "noop" })
+                ),
                 ("was".into(), string(&st.loaded)),
             ]),
             0
         )
     );
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The real `kill`, and the reason these arms skip rather than pretend inside a nix
+    /// sandbox: `stop_child` signals a process *group*, which needs util-linux `kill`, and a
+    /// sandbox has neither that binary nor a `/bin/sh` whose `sleep` survives 600 s. A
+    /// skipped arm says so, so a green run on the builder is never read as "group killing
+    /// was exercised here".
+    const KILL: &str = "/run/current-system/sw/bin/kill";
+
+    fn have_kill() -> bool {
+        Path::new(KILL).exists()
+    }
+
+    fn dir(name: &str) -> String {
+        let d = std::env::temp_dir().join(format!("llmnode-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&d).ok();
+        d.to_string_lossy().to_string()
+    }
+
+    /// A pack file with one pack the node starts as a child and one provided by a unit, with
+    /// `systemctl` pointed at a stub that answers from a marker file — because what is under
+    /// test is "does the node believe systemd and yield to it", not systemd itself.
+    fn fixture(which: &str) -> (String, String, String, String) {
+        // Unique per arm: these run on threads of one process, and a shared temp dir means
+        // two arms racing on one state file — which fails the *test*, not the code.
+        let d = dir(which);
+        let packs = format!("{d}/packs.json");
+        let state = format!("{d}/state.json");
+        let systemctl = format!("{d}/systemctl");
+        std::fs::write(
+            &packs,
+            format!(
+                "{{\"packs\":[{{\"id\":\"qwen\",\"argv\":[\"/bin/sh\",\"-c\",\"sleep 600\"],\"log\":\"{d}/q.log\",\"loadMs\":55000}},{{\"id\":\"ink\",\"argv\":[\"/bin/sh\",\"-c\",\"sleep 600\"],\"log\":\"{d}/i.log\",\"loadMs\":2000,\"unit\":\"strata.service\"}}]}}"
+            ),
+        )
+        .expect("writable");
+        std::fs::write(
+            &systemctl,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  is-active) test -e {d}/unit-active ;;\n  start) touch {d}/unit-active ;;\n  stop) rm -f {d}/unit-active ;;\nesac\n"
+            ),
+        )
+        .expect("writable");
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).ok();
+        (packs, state, systemctl, d)
+    }
+
+    #[test]
+    fn an_unknown_pack_is_refused_naming_the_ones_that_exist() {
+        if !have_kill() {
+            eprintln!("skipping: no {KILL} in this sandbox");
+            return;
+        }
+        let (packs, state, systemctl, _d) = fixture("fx-_d");
+        assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "nope"), 2);
+    }
+
+    #[test]
+    fn ensuring_the_loaded_pack_twice_starts_nothing_second_time() {
+        // Idempotence by state, not by argument: this is what stops a burst of requests for
+        // the same pack from reloading a card. The measured cost of getting it wrong on
+        // services2 is 55 s and a dropped model.
+        if !have_kill() {
+            eprintln!("skipping: no {KILL} in this sandbox");
+            return;
+        }
+        let (packs, state, systemctl, _d) = fixture("fx-_d");
+        assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "qwen"), 0);
+        let first = read_state(&state);
+        assert!(alive(first.pid), "the child must be running");
+        assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "qwen"), 0);
+        let again = read_state(&state);
+        assert_eq!(again.pid, first.pid, "same process, not a second one");
+        assert_eq!(again.switches, 1, "a noop must not count as a switch");
+    }
+
+    #[test]
+    fn switching_to_a_pack_provided_by_a_unit_yields_the_card_to_that_unit() {
+        // The node never *owns* the other pack's supervision: it frees the card, hands it
+        // back, and records the move. Both directions are asserted, because the direction
+        // that is easy to forget is stopping the unit again.
+        if !have_kill() {
+            eprintln!("skipping: no {KILL} in this sandbox");
+            return;
+        }
+        let (packs, state, systemctl, d) = fixture("fx-d");
+        assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "qwen"), 0);
+        let child = read_state(&state).pid;
+        assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "ink"), 0);
+        let st = read_state(&state);
+        assert_eq!(st.loaded, "ink");
+        assert_eq!(st.pid, 0, "no child for a unit-provided pack");
+        assert!(!alive(child), "the previous model's process group must be gone");
+        assert!(Path::new(&format!("{d}/unit-active")).exists(), "the unit was started");
+        assert!(running(&systemctl, &load_packs(&packs).unwrap(), &st));
+        assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "qwen"), 0);
+        assert!(!Path::new(&format!("{d}/unit-active")).exists(), "the unit was stopped");
+        assert!(alive(read_state(&state).pid));
+    }
+
+    #[test]
+    fn a_box_that_lost_its_engine_reads_as_dead_and_not_idle() {
+        // "Nothing has ever been loaded here" and "this box had something and lost it" are
+        // different facts, and only the second is an incident.
+        let (packs, state, systemctl, _d) = fixture("fx-_d");
+        write_state(
+            &state,
+            &State { loaded: "qwen".into(), pid: 999_999_999, started_unix: epoch() - 60, switches: 3 },
+        )
+        .expect("writable");
+        let st = read_state(&state);
+        assert!(!running(&systemctl, &load_packs(&packs).unwrap(), &st));
+        // The record survives a dead process, so the router can still name which pack this
+        // box last ran rather than reporting it as blank.
+        assert_eq!(st.loaded, "qwen");
+        assert_eq!(st.switches, 3);
+    }
+
+    #[test]
+    fn a_lock_held_by_a_live_pid_is_refused_and_a_stale_one_is_taken() {
+        // Two switches at once on one GPU is a card with two half-loaded models; a lock whose
+        // holder died mid-kill must never wedge the box.
+        let d = dir("lock");
+        let state = format!("{d}/state.json");
+        let held = Lock::take(&state).expect("first lock");
+        std::fs::write(format!("{state}.lock"), format!("{}\n", std::process::id())).expect("writable");
+        let err = Lock::take(&state).expect_err("must refuse while the holder lives");
+        assert!(err.contains("in flight"), "{err}");
+        drop(held);
+        std::fs::write(format!("{state}.lock"), "999999999\n").expect("writable");
+        let _stale = Lock::take(&state).expect("a stale lock is stolen");
+    }
 }

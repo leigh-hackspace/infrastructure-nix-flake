@@ -121,13 +121,6 @@ impl Queue {
             *n = n.saturating_sub(1);
         }
     }
-
-    pub fn depth_for(&self, box_id: &str) -> usize {
-        match self.waiting.lock() {
-            Ok(g) => g.get(box_id).copied().unwrap_or(0),
-            Err(p) => p.into_inner().get(box_id).copied().unwrap_or(0),
-        }
-    }
 }
 
 /// What a resolved request means the router to do.

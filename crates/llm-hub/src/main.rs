@@ -394,6 +394,13 @@ impl Router {
                     ("switchable".into(), common_json::boolean(r.combo.switchable)),
                     ("load_ms".into(), common_json::number_from_int(r.combo.load_ms)),
                     (
+                        "box_state".into(),
+                        match r.node_state.as_deref() {
+                            Some(s) => common_json::string(s),
+                            None => common_json::string("not asked"),
+                        },
+                    ),
+                    (
                         "asked_unix".into(),
                         match r.asked_unix {
                             Some(n) => common_json::number_from_int(n),
