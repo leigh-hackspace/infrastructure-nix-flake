@@ -112,10 +112,29 @@
       args = [
         "--native"
         "${ink.packDir}/${ink.packFile}"
+        # 64K, not the 128K the pack asks for, and `k8v8` rather than the default fp16.
+        # On a 12 GiB card the auto host-KV offload left only ~6.6K tokens of KV resident
+        # and mapped 124K of context's KV into system RAM, which is the path upstream
+        # Niko1221/Strata#6789 reports as a decode collapse on this exact card and pack
+        # (6.0 -> 28-38 tok/s from these two flags). The pack does not get shorter; the
+        # conversation gets a budget, and the alternative is a card that spends its time
+        # shuttling KV over PCIe instead of generating.
         "--max-context"
-        "131072"
+        "65536"
+        "--kv"
+        "k8v8"
+        # Two slots. With one, any side request (a title, a summary, another tab) replaces
+        # the parked conversation and the next turn re-reads the whole history — upstream
+        # #7083 and `docs/BATCHING.md` say the same thing, and `/props` on this engine
+        # reported `total_slots: 1` until now. Costs ~164 MiB of VRAM per upstream.
+        "--parallel"
+        "2"
         "--draft"
         "auto"
+        # Measured on this card 2026-11-30: 41.1 tok/s with no drafter, 56.2 with DSpark,
+        # 78.9 with DSpark and `--turbo-max`. DSpark is selected by the environment, not by
+        # `--draft` alone (see `env` below), which is why both are here.
+        "--turbo-max"
         # Pictures, when the shard is beside the pack: measured 2026-11-30 on this card with
         # the reader on the CPU (upstream's own rule gives the CPU reader every card under
         # 24 GiB — the GPU reader would keep 1–1.4 GiB the experts are using), 5.0 s for a
@@ -126,6 +145,9 @@
         "--vision-reader"
         "cpu"
       ];
+      # The server counts slots from these args (`--batch|--slots|--parallel`), so the
+      # config has to agree with them rather than be the place that wishes it.
+      parallel = 2;
       cwd = "${ink.packDir}";
       tokenizer = "${ink.packDir}";
       model_name = "inkling-2-mini";
@@ -141,6 +163,14 @@
       # on `LD_LIBRARY_PATH` — the same line and the same reason as `./strata.nix`.
       lib_dirs = ["/run/opengl-driver/lib"];
       env.CUDA_VISIBLE_DEVICES = "0";
+      # Not flags: this engine reads them from the environment.
+      #   STRATA_INK_DRAFTER      selects the DSpark drafter (`--draft auto` does not pick it,
+      #                           which is why the 41 tok/s we measured had no drafter in it).
+      #   STRATA_INKLING_SHARED_PREFIX  the prompt-checkpoint reuse for a *new* request that
+      #                           shares a prefix with an earlier one (upstream #6764); off by
+      #                           default, and without it only an exact continuation is reused.
+      env.STRATA_INK_DRAFTER = "dspark";
+      env.STRATA_INKLING_SHARED_PREFIX = "1";
     }
   );
 
