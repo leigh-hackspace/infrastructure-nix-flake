@@ -529,8 +529,10 @@ impl Router {
         match out {
             Ok((code, bytes)) => served(code, &String::from_utf8_lossy(&bytes), switched, load_ms),
             // The box named in the row, and nothing else: a failure that mentioned another
-            // machine would be the failover this router refuses to do.
-            Err(e) => served(502, &common_json::error_object(&e), "no", 0),
+            // machine would be the failover this router refuses to do. The switch facts are
+            // passed through — a 502 that says "no switch happened" after a 55 s switch is a
+            // false statement about the thing the caller is waiting for.
+            Err(e) => served(502, &common_json::error_object(&e), switched, load_ms),
         }
     }
 }
