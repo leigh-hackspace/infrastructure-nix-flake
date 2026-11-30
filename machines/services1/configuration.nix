@@ -28,11 +28,6 @@
   # crates/voice-assistant/README.md.
   infra.voiceAssistant.enable = true;
 
-  # The inference inventory: `llm.int.leighhack.org`, asked from the three Strata engines
-  # every 5 min. Nothing here is a credential and nothing here is a model id — the page is
-  # what the engines said, with the instant they said it on (`docs/llm-hub.md`).
-  infra.llmHub.enable = true;
-
   # ── Wake-word measurement window, opened 2026-11-17, threshold closed same day ─────
   # Opened because server wake fired far less often than the browser's own detector and
   # every explanation so far was a guess: a score with no bytes behind it cannot be

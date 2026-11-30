@@ -278,7 +278,8 @@
         "nixos-utils": "nixos-utils",
         "nixpkgs": "nixpkgs",
         "sops-nix": "sops-nix",
-        "strata": "strata"
+        "strata": "strata",
+        "strata-inkling": "strata-inkling"
       }
     },
     "sops-nix": {
@@ -314,6 +315,23 @@
       "original": {
         "owner": "Niko1221",
         "repo": "Strata",
+        "type": "github"
+      }
+    },
+    "strata-inkling": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795859076,
+        "narHash": "sha256-D0bjiWpbitgb/ZixLxbAYhsjLlfp62uzqU1HZbzm6II=",
+        "owner": "Niko1221",
+        "repo": "Strata",
+        "rev": "8db8753d55850a1e36cf61db19faf8f08fa90f30",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Niko1221",
+        "repo": "Strata",
+        "rev": "8db8753d55850a1e36cf61db19faf8f08fa90f30",
         "type": "github"
       }
     },

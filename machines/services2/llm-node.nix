@@ -1,0 +1,275 @@
+# `llm-node`: let `gw`'s inference router put **one of this box's packs** on the RTX 3060.
+#
+# services2 has one 12 GiB card and two packs that each want all of it. Measured 2026-11-30:
+# the Coder pack occupies the card and streams its arena from RAM
+# (`machines/services2/STRATA.md`), and Strata's `SQ-10` Inkling pack puts all 3,072 experts
+# in VRAM with **1,814 MiB** of the 11.7 GiB left. There is no configuration in which both
+# are resident, so "offer both" means "move the card", and moving it is this module.
+#
+# ## What is *not* changed, and that is the point
+#
+# `./strata.nix` and its `strata.service` are untouched: still root, still its own state
+# dir, still `Restart = always`, still the `ConditionPathExists` on the pack index, still
+# every restart decision `STRATA.md` measured. For the Coder pack this module declares a
+# **unit**, not a command, and the controller (`crates/llm-node`) *yields* the card to that
+# unit and takes it back. So the failure mode of a broken controller is that Inkling cannot
+# be loaded — and pi, the Slack bot and the voice assistant keep the endpoint they have
+# always had, supervised by init, exactly as they were before this file existed. The
+# alternative (the node owns both engines, `strata.service` off at boot) would have made a
+# new program a dependency of the network's busiest inference path and required both halves
+# to be switched together or booted the box with two engines on one card or none.
+#
+# ## How `gw` reaches this box, and how far it can go
+#
+# One accepted key, in root's `authorized_keys`, with `restrict` and a **forced command**:
+# the only program it can ever run is `/etc/llm-node/ctl`, which accepts three verbs and two
+# pack ids and executes nothing else. That is what makes handing root's authorized_keys to a
+# network-facing unit defensible: `restrict` kills forwarding, pty, agent, X11 and user rc;
+# the forced command kills choice. It is a deliberate deviation from "re-use the agent hop
+# key" and the reason is rule 33 — the hop key is a root shell on every machine on the LAN,
+# and the router should hold something narrower, not something equally dangerous that is
+# already in use elsewhere. See `common/llm-hub-identity.nix`.
+#
+# **The account is root**, and the reason is a permission bit: the model files live under
+# `/home/leigh-admin`, whose mode is `0700`, and the engines already run as root — so any
+# other account fails at `open()` on a 10 GB pack before it can fail at anything more
+# interesting. Containment is the forced command, not the user.
+#
+# ## Two things to re-verify before trusting a fresh box
+#
+# The model data is outside the store like every other pack here (`STRATA.md` owns that
+# argument: it survives parking, GC and bumps because nothing hashes it), so the module
+# cannot prove it is there — and a load that fails on a missing 10 GB file is a slow,
+# confusing failure. Check with:
+#
+#   sha256sum /home/leigh-admin/Models/Inkling-2-Mini-Strata/Inkling-2-Mini-SQ-10.strata
+#     # must print the digest pinned in ./llm-node-packs.nix
+#   sudo -u root /run/current-system/sw/bin/llm-node packs        # what this box offers
+#   sudo -u root /run/current-system/sw/bin/llm-node ensure inkling-2-mini
+#   curl -s -m 60 http://10.3.1.21:8080/v1/models                 # and what answers
+#
+# and hand the router nothing until the last two agree.
+{
+  config,
+  lib,
+  pkgs,
+  CRANE,
+  flakeInputs,
+  ...
+}: let
+  cfg = config.infra.llmNode;
+  PACKS = import ./llm-node-packs.nix;
+  ID = import ../../common/llm-hub-identity.nix;
+  HOSTS = import ../../common/hosts.nix;
+
+  # The Inkling engine: the *same* package file services2's Coder engine is built from, with
+  # its own pinned input (`flakeInputs."strata-inkling"`, which the flake puts in every
+  # module's arguments) and the target list upstream needs to build at all. Both halves of
+  # the override are explained at `flake.nix`'s `packages.strata-inkling-cuda`, where the
+  # same derivation is exposed for building on its own — the `undefined reference to
+  # strata::kernels::cpu::expert_layout()` link failure of the unguarded `pinned_shared_test`
+  # is the reason the targets are named, and `strata`/`strata-device` must stay in the list
+  # because the install phase installs them unconditionally.
+  inklingPkg =
+    (pkgs.callPackage ./strata-package.nix {
+      src = flakeInputs."strata-inkling";
+    }).overrideAttrs
+    (final: prev: {
+      makeFlags = ["strata" "strata-device" "strata-inkling"];
+      postInstall = (prev.postInstall or "") + "\nfor b in strata-inkling; do f=$(find . -name \"$b\" -type f | head -1); if [ -n \"$f\" ]; then install -Dm755 \"$f\" \"$out/bin/$b\"; fi; done\n";
+    });
+
+  P = PACKS.packs;
+  ink = P."inkling-2-mini";
+
+  # The API key the engine demands. Read the *build-time* form, which is what
+  # `./strata.nix` does for the same engine on the same port for the same reason (its header
+  # has the full argument, including why the value is written into JSON unescaped). It is
+  # gated by name through `infra.buildTimeSecrets`; a pack that needs no key is not a reason
+  # to widen who can read this one.
+  apiKey = builtins.readFile (config.sopsSecretText "strata_api_key");
+
+  # The Inkling run config, in the shape `terminal/serve/server.py` reads — the same file
+  # shape `./strata.nix` renders for the Coder pack, and with the same `allowed_hosts`, since
+  # both engines take the card in turn and answer the *same* front-door name on the same
+  # port. `arch = "inkling2_loop"` is what selects the looped-MoE engine inside the server,
+  # and `model_name` is the pack's id from `./llm-node-packs.nix`: **not** a display name and
+  # not free. `common/llm-plans.nix` joins the menu to what an engine reports by matching the
+  # pack id against the reported model id, so renaming this string deletes a row from the
+  # menu while leaving the box perfectly healthy — the drift `docs/pi-agent-models.md` is
+  # about, in the one place this feature could still produce it.
+  inklingConfig = pkgs.writeText "llm-node-inkling.json" (
+    builtins.toJSON {
+      arch = "inkling2_loop";
+      exe = "${inklingPkg}/bin/strata-inkling";
+      args = [
+        "--native"
+        "${ink.packDir}/${ink.packFile}"
+        "--max-context"
+        "131072"
+        "--draft"
+        "auto"
+        # Pictures, when the shard is beside the pack: measured 2026-11-30 on this card with
+        # the reader on the CPU (upstream's own rule gives the CPU reader every card under
+        # 24 GiB — the GPU reader would keep 1–1.4 GiB the experts are using), 5.0 s for a
+        # 224×224 picture end to end, correct answer. Drop the two flags if the file is not
+        # there; the engine then serves text and says so at start.
+        "--vision"
+        "${ink.packDir}/${ink.visionFile}"
+        "--vision-reader"
+        "cpu"
+      ];
+      cwd = "${ink.packDir}";
+      tokenizer = "${ink.packDir}";
+      model_name = "inkling-2-mini";
+      log = ink.log;
+      allowed_hosts = [
+        "10.3.1.21"
+        "services2"
+        "services2.int.leighhack.org"
+        "strata.int.leighhack.org"
+      ];
+      api_key = apiKey;
+      # The driver's `libcuda.so.1`, which NixOS exposes here and the CUDA runtime looks for
+      # on `LD_LIBRARY_PATH` — the same line and the same reason as `./strata.nix`.
+      lib_dirs = ["/run/opengl-driver/lib"];
+      env.CUDA_VISIBLE_DEVICES = "0";
+    }
+  );
+
+  # The two packs, in the one form `crates/llm-node` reads. The Coder pack names a **unit**;
+  # the Inkling pack names a command the node owns. `loadMs` is the measured cold cost, shown
+  # to whoever is choosing a row and never used to choose one for them.
+  packsJson = pkgs.writeText "llm-node-packs.json" (
+    builtins.toJSON {
+      packs = [
+        {
+          id = "qwen3.8-flash-next-coder-iq1m";
+          argv = [];
+          unit = "strata.service";
+          log = "/var/lib/strata/strata.log";
+          loadMs = P."qwen3.8-flash-next-coder-iq1m".loadMs;
+        }
+        {
+          id = "inkling-2-mini";
+          argv = [
+            "${inklingPkg}/bin/strata-server"
+            "--engine"
+            "strata"
+            "--config"
+            "${inklingConfig}"
+            "--host"
+            "${HOSTS.services2}"
+            "--port"
+            "8080"
+          ];
+          # The card has to be empty first, and `strata.service` is what occupies it for the
+          # other pack. `Restart = always` is why stopping the *unit* is the only correct
+          # move: killing the engine process would have systemd start it again mid-switch.
+          stopUnits = ["strata.service"];
+          log = ink.log;
+          loadMs = ink.loadMs;
+        }
+      ];
+    }
+  );
+
+  # The forced command. Written by hand rather than generated from the option tree, because
+  # what it guarantees is a *list*: three verbs, two pack ids, and anything else is a refusal
+  # that quotes what it was given. Every path is absolute because sshd's environment is not a
+  # shell profile, and `llm-node`'s own paths are passed explicitly rather than relying on a
+  # default a future module edit could move.
+  ctl = pkgs.writeShellScriptBin "llm-node-ctl" ''
+    #!/bin/sh
+    # The only thing the router's key can execute on this box. No shell, no globbing, no
+    # eval: the argument list is compared against a fixed set and then handed over verbatim.
+    set -u
+    NODE=/run/current-system/sw/bin/llm-node
+    PACKS=${packsJson}
+    STATE=/var/lib/llm-node/state.json
+    case "$SSH_ORIGINAL_COMMAND" in
+      "status")
+        exec "$NODE" status --packs "$PACKS" --state "$STATE"
+        ;;
+      "packs")
+        exec "$NODE" packs --packs "$PACKS" --state "$STATE"
+        ;;
+      "ensure qwen3.8-flash-next-coder-iq1m" | "ensure inkling-2-mini")
+        # shellcheck disable=SC2086
+        exec "$NODE" ensure --packs "$PACKS" --state "$STATE" ''${SSH_ORIGINAL_COMMAND#ensure }
+        ;;
+      "")
+        echo "llm-node-ctl: no command (expected: status | packs | ensure <pack>)" >&2
+        exit 2
+        ;;
+      *)
+        echo "llm-node-ctl: refused: $SSH_ORIGINAL_COMMAND" >&2
+        exit 2
+        ;;
+    esac
+  '';
+in {
+  options.infra.llmNode = {
+    enable =
+      lib.mkEnableOption ''
+        the inference router's model controller on this box (llm-node)'';
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = CRANE.crate {
+        pname = "llm-node";
+        version = "0.1.0";
+        member = "llm-node";
+        # Transitive, and only the Nix build checks the list (AGENTS.md's `crane` note):
+        # `json` for the pack and state files, `service` for argv. `libc` is the crate's own
+        # dependency and comes through the normal cargo path.
+        sharedCrates = ["json" "service"];
+      };
+      defaultText = lib.literalExpression "CRANE.crate { pname = \"llm-node\"; ... }";
+      description = "The one-engine-at-a-time controller (crates/llm-node).";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        # The menu on `gw` and this box's declaration of what it can load are one fact with
+        # two homes, so they are compared at build time — `common/check-llm-plans.nix` is the
+        # same comparison from the other side, and this is the half that runs when somebody
+        # deploys this box with the check skipped.
+        assertion = (import ../../common/check-llm-plans.nix) == "ok\n";
+        message = "common/llm-plans.nix disagrees with this box's ./llm-node-packs.nix, the machine table or the front door; the throw names the row.";
+      }
+      {
+        # Both packs answer the same name on the same port, which is what lets the front
+        # door's `strata.int` row serve either without knowing anything was swapped. That is
+        # only true while `./strata.nix` still binds this address and port.
+        assertion = HOSTS.services2 == "10.3.1.21";
+        message = "infra.llmNode hardcodes the Coder engine's 10.3.1.21:8080 (the address the front door's strata.int row proxies to); if services2 moved, the Inkling config above must move with it.";
+      }
+    ];
+
+    environment.systemPackages = [cfg.package];
+
+    environment.etc = {
+      "llm-node/packs.json".source = packsJson;
+      # The forced command, at a path that survives every rebuild: sshd is told to run
+      # `/etc/llm-node/ctl`, and `environment.etc` repoints that name at the new store path on
+      # activation. A store path in the authorized_keys line instead would silently stop the
+      # router dead on the first rebuild, which reads as a broken network (rule 32's lesson).
+      "llm-node/ctl".source = "${ctl}/bin/llm-node-ctl";
+    };
+
+    # Root's `authorized_keys` gains the router's key, restricted and forced. `++` on the
+    # existing list so `common/users.nix`'s operator key and the fleet's own hop identity
+    # stay exactly as they were.
+    users.users.root.openssh.authorizedKeys.keys = [
+      ''restrict,command="/etc/llm-node/ctl" ${ID.publicKey}''
+    ];
+
+    # Where the controller writes its record of what ran. Not a `StateDirectory`: `llm-node`
+    # is invoked by sshd as root and is not a unit, so nothing would create this for it, and a
+    # controller that cannot write its state reports `idle` about a box running a model.
+    systemd.tmpfiles.rules = ["d /var/lib/llm-node 0755 root root - -"];
+  };
+}

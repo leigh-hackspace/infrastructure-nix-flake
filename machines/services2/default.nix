@@ -29,6 +29,7 @@
     # measure this box, and ./STRATA.md for the engine.
     ./status.nix
     ./strata.nix
+    ./llm-node.nix
 
     ./configuration.nix
     ./hardware-configuration.nix

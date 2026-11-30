@@ -528,8 +528,24 @@ in {
     # publishes nothing the engines do not publish to any LAN client that can dial them,
     # but it is a *list* of what to dial, and the model ids on it come from
     # `/v1/models` rather than from anything written here (rule 31).
+    # The inference router. **`direct`, not `origin`**: the socket it fronts is loopback-only
+    # by design (`machines/gw/llm-hub.nix` refuses any other bind), and on this box an `origin`
+    # row would be nginx proxying to itself by name — a request that leaves the door and comes
+    # back to the same server block, one edit of `common/int-dns.nix` away from a loop. This is
+    # the mirror of the migration's general rule: `origin` means "some other box's nginx", and
+    # since the router moved onto the door there is no other box to mean.
+    #
+    # The timeouts and the body limit are the completion path's, not the page's, and both come
+    # from measurements rather than from a guess: an agent prompt is routinely over the 1 MiB
+    # default, and an answer from a box that had to load a model first takes minutes (55 s cold
+    # on services2, `machines/services2/strata.nix`). Cutting either turns a slow model into a
+    # network error, which is a lie about which thing is slow — the argument `voice.int`'s row
+    # makes for the same reason one layer up.
     "llm.int.leighhack.org" = {
-      upstream = "origin";
+      upstream = "http://127.0.0.1:8197";
+      bodySize = "64M";
+      timeouts = "3600s";
+      proxyBuffering = false;
     };
     "voice.int.leighhack.org" = {
       upstream = "origin";

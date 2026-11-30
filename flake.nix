@@ -124,6 +124,28 @@
       url = "github:Niko1221/Strata";
       flake = false;
     };
+
+    # The **Inkling-2-Mini engine**, as its own pinned input, on purpose — and for the same
+    # reason `llama-cpp` and `llama-cpp-upstream` are two inputs and not one, whose headers
+    # own that argument. The Inkling shape engine (`engine/src/inkling2`, `strata-inkling`)
+    # landed upstream *after* this flake's `strata` pin, and that pin feeds all three engines
+    # that answer completions today: services2's tuned Coder unit, aibox's 125B, services3's
+    # Pascal arm. Moving it to get Inkling would bump three inference endpoints because of an
+    # unrelated feature, and `machines/aibox/STRATA.md` is the record of what an
+    # unmeasured engine move costs on the box with the biggest model. So: a second input,
+    # pinned to a **rev**, costing one `nix flake update` slot and leaving those three exactly
+    # where their own measurements say they are.
+    #
+    # Rev-pinned rather than `main` because this is a *capability* pin — the `.strata` pack
+    # format and the built-in drafter are the thing, and a moving branch would make the pack
+    # loaded on a box depend on when the build ran. Re-verify the support is still in the
+    # tree with:
+    #   curl -s "https://api.github.com/repos/Niko1221/Strata/git/trees/<rev>?recursive=1" \
+    #     | tr ',' '\n' | grep -c inkling2
+    strata-inkling = {
+      url = "github:Niko1221/Strata/8db8753d55850a1e36cf61db19faf8f08fa90f30";
+      flake = false;
+    };
   };
 
   outputs = {
@@ -477,6 +499,38 @@
         stdenv = pkgsCuda.cudaPackages_13_0.backendStdenv;
         cudaPackages = pkgsCuda.cudaPackages_13_0;
       };
+
+      # `nix build .#strata-inkling-cuda` — the **Inkling-2-Mini** engine for services2's
+      # RTX 3060, from the pinned `strata-inkling` input and the *same* package file: one
+      # build recipe, two source pins (AGENTS.md rule 2, and the reason `strata-package.nix`
+      # already took `src` as an argument instead of fetching its own).
+      #
+      # The `overrideAttrs` is not style, and both halves of it are load-bearing:
+      #
+      #   * upstream registers `pinned_shared_test` **outside** the `STRATA_BUILD_TESTS`
+      #     guard and it fails to link (`undefined reference to
+      #     strata::kernels::cpu::expert_layout()`), so a default-target `make` dies at 48 %
+      #     — measured 2026-11-30, twice, and the only reason the first attempt looked like
+      #     an Inkling problem rather than a test-target one. Naming the targets walks past
+      #     it. This belongs in the package file itself the day the `strata` pin moves too;
+      #     until then it lives here so the pinned-until-measured engines are untouched.
+      #   * the targets must still include `strata` and `strata-device`, because
+      #     `strata-package.nix`'s `installPhase` installs both unconditionally: a pack
+      #     whose loader is missing is a build failure rather than a 3 a.m. surprise.
+      #
+      # What the card answers with this binary, measured 2026-11-30 on the SQ-10 pack: all
+      # 3,072 experts resident with 1,814 MiB of the 11.7 GiB left, ~1.8 s to load, and
+      # 41 / 56 / 79 tok/s decode for no-drafter / DSpark / DSpark+turbo-max.
+      strata-inkling-cuda =
+        (pkgsCuda.callPackage ./machines/services2/strata-package.nix {
+          src = flakeInputs.strata-inkling;
+          stdenv = pkgsCuda.cudaPackages_13_0.backendStdenv;
+          cudaPackages = pkgsCuda.cudaPackages_13_0;
+        }).overrideAttrs
+        (final: prev: {
+          makeFlags = ["strata" "strata-device" "strata-inkling"];
+          postInstall = (prev.postInstall or "") + "\nfor b in strata-inkling; do f=$(find . -name \"$b\" -type f | head -1); if [ -n \"$f\" ]; then install -Dm755 \"$f\" \"$out/bin/$b\"; fi; done\n";
+        });
       # `nix build .#strata-vision` - the **picture reader** (mmproj) of the
       # engine above, CPU-only and its own short build: since 0.2.16 it is
       # Strata's own vision tower and links no ggml, so it needs no CUDA and no

@@ -39,11 +39,6 @@
     # thinking about making that a sops `sopsSecretText`.
     ./hackspace-api.nix
     ./home-assistant.nix
-    # The inference inventory on llm.int: two units (a timer that asks the engines what
-    # they are running, a loopback page that renders the last answer and says how old it
-    # is) and no credential, because the door injects the engine key. Guarded by
-    # common/check-llm-hub-endpoints.nix; design and receipts in ../../docs/llm-hub.md.
-    ./llm-hub.nix
     ./librespeed.nix
     ./matrix.nix
     ./mattermost.nix

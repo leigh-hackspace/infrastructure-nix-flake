@@ -366,7 +366,7 @@
     # no `=~` — gatus has no such comparator. See the grammar block above `list` for the
     # measurement, the two activations this cost, and the probe that got it wrong first.
     (mkHttp {
-      name = "LLM inventory (services1, /state)";
+      name = "LLM router (gw, /state)";
       url = "https://llm.int.leighhack.org/state";
       group = "Inference";
       extraConditions = [''[BODY] == pat(*"cards"*)''];

@@ -13,6 +13,13 @@
   # Changing it is a network-wide act, not a rename.
   networking.hostName = "gw";
 
+  # The inference router and inventory on `llm.int.leighhack.org`, moved here from services1
+  # on 2026-11-30: it routes completions and can make a GPU box switch models, so it lives on
+  # the box that routes everything else. Its door row is `direct` to this box's own loopback
+  # socket (`common/front-door.nix`), and `./llm-hub.nix` is the header that explains why the
+  # router dials nginx instead of the engines and why it holds no LLM credential.
+  infra.llmHub.enable = true;
+
   # **This box builds for itself, and is bounded while doing it.** Until 2026-11-23 it
   # delegated every build to aibox and held `nix.settings.max-jobs = 0`, so that nothing
   # could ever compile here; that arrangement is withdrawn (common/nix-gc.nix's header is
@@ -97,6 +104,7 @@
     ./http.nix
     ./networking.nix
     ./network-status.nix
+    ./llm-hub.nix
     # The two things its `/api/connections` table needs from the machine itself:
     # the conntrack accounting sysctl, and group read access to
     # /proc/net/nf_conntrack for a DynamicUser.  Deployed with it, not inside it,
