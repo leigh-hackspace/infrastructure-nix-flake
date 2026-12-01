@@ -247,17 +247,30 @@ fn item(r: &Row) -> Json {
     // previous ask presented as this one's number (`asked_unix` below is what separates the
     // two).
     if let Some(n) = r.context_window {
-        pairs.push(("meta".to_string(), object(vec![("n_ctx".to_string(), number_from_int(n)])]));
-        pairs.push(("context_source".to_string(), string(if r.context_source.is_empty() { "not reported" } else { &r.context_source })));
+        pairs.push(
+            ("meta".to_string(), object(vec![("n_ctx".to_string(), number_from_int(n))])),
+        );
+        pairs.push(
+            (
+                "context_source".to_string(),
+                string(
+                    if r.context_source.is_empty() { "not reported".to_string() } else { r.context_source },
+                ),
+            ),
+        );
     }
     // The modalities, only when an engine said them; an empty list here would read as
     // "text only", which is a claim about the model rather than an absence of evidence.
     if !r.input.is_empty() {
         let caps: Vec<String> = r.input.iter().map(|s| s.to_string()).collect();
-        pairs.push(("architecture".to_string(), object(vec![("input_modalities".to_string(), string_array(caps))])));
+        pairs.push(
+            ("architecture".to_string(), object(vec![("input_modalities".to_string(), string_array(caps))])),
+        );
     }
     if let Some(s) = status_of(r) {
-        pairs.push(("status".to_string(), object(vec![("value".to_string(), string(s)])]));
+        pairs.push(
+            ("status".to_string(), object(vec![("value".to_string(), string(s))])),
+        );
     }
     pairs.push(("state".to_string(), string(&r.state)));
     pairs.push(("switchable".to_string(), boolean(r.combo.switchable)));

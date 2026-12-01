@@ -555,7 +555,7 @@ impl Router {
         };
         match self.attempt(&combo) {
             Outcome::Ready(switched, load_ms) => {
-                let mut pairs: Vec<(String, common_json.Json)> = vec![
+                let mut pairs: Vec<(String, common_json::Json)> = vec![
                     ("success".to_string(), common_json::boolean(true)),
                     ("model".to_string(), common_json::string(&combo.key)),
                     ("switched".to_string(), common_json::string(switched)),
@@ -824,18 +824,54 @@ mod tests {
     }
 
     /// One card of the state file, in the shape `snapshot.rs` writes: an id, a window, the
-    /// field the window came out of, and whether the engine says it is running it.
-    fn card_json(box: String, model: String, ctx: u64, loaded: bool) -> String {
-        format!(
-            "{\"id\":\"{box}\",\"name\":\"{box}\",\"note\":\"\",\"baseUrl\":\"https://x.int.leighhack.org/v1\",\"modelsUrl\":\"https://x.int.leighhack.org/v1/models\",\"propsUrl\":\"https://x.int.leighhack.org/props\",\"modelsHttp\":\"200\",\"propsHttp\":\"200\",\"askedUnix\":1000000600,\"keptSinceUnix\":null,\"error\":null,\"models\":[{\"id\":\"{model}\",\"contextWindow\":{ctx},\"contextSource\":\"v1/models meta.n_ctx\",\"input\":[\"text\"],\"inputSource\":\"v1/models architecture.input_modalities\",\"reasoning\":true,\"reasoningSource\":\"/props chat_template <think>\",\"loaded\":{loaded}}]}",
+    /// field the window came out of, and whether the engine says it is running it. Built
+    /// through `common_json` rather than a hand-copied literal, because these route tests
+    /// are about the file the prober writes: a second, hand-written shape for the same file
+    /// is the thing that drifts silently, and then the test proves nothing about the service.
+    fn card(boxName: String, model: String, ctx: u64, loaded: bool) -> common_json::Json {
+        let models = common_json::object(
+            vec![
+                ("id".to_string(), common_json::string(&model)),
+                ("contextWindow".to_string(), common_json::number_from_int(ctx)),
+                ("contextSource".to_string(), common_json::string("v1/models meta.n_ctx")),
+                ("input".to_string(), common_json::string_array(vec!["text".to_string()])),
+                ("inputSource".to_string(), common_json::string("v1/models architecture.input_modalities")),
+                ("reasoning".to_string(), common_json::boolean(true)),
+                ("reasoningSource".to_string(), common_json::string("/props chat_template <think>")),
+                ("loaded".to_string(), common_json::boolean(loaded)),
+            ],
+        );
+        common_json::object(
+            vec![
+                ("id".to_string(), common_json::string(&boxName)),
+                ("name".to_string(), common_json::string(&boxName)),
+                ("note".to_string(), common_json::string("")),
+                ("baseUrl".to_string(), common_json::string("https://x.int.leighhack.org/v1")),
+                ("modelsUrl".to_string(), common_json::string("https://x.int.leighhack.org/v1/models")),
+                ("propsUrl".to_string(), common_json::string("https://x.int.leighhack.org/props")),
+                ("modelsHttp".to_string(), common_json::string("200")),
+                ("propsHttp".to_string(), common_json::string("200")),
+                ("askedUnix".to_string(), common_json::number_from_int(1000000600)),
+                ("keptSinceUnix".to_string(), common_json::null()),
+                ("error".to_string(), common_json::null()),
+                ("models".to_string(), common_json::array(vec![models])),
+            ],
         )
     }
 
-    /// One card of the state file, in the shape `snapshot.rs` writes: an id, a window, the
-    /// field the window came out of, and whether the engine says it is running it.
-    fn cards_json(cards: Vec<String>) -> String {
-        let joined = cards.iter().map(|c| c.to_string()).collect::<Vec<String>>().join(",".to_string());
-        format!("{\"generatedUnix\":1000000600,\"cards\":[{joined}]}")
+    /// A whole state file out of those cards, so the route tests read the same envelope the
+    /// prober writes — `generatedUnix` first, because every age on the page and in the menu
+    /// is measured from it.
+    fn cards_json(cards: Vec<common_json::Json>) -> String {
+        common_json::emit(
+            &common_json::object(
+                vec![
+                    ("generatedUnix".to_string(), common_json::number_from_int(1000000600)),
+                    ("cards".to_string(), common_json::array(cards)),
+                ],
+            ),
+            0,
+        )
     }
 
     /// A `POST /models/load` body in llama.cpp's own form.
@@ -844,7 +880,10 @@ mod tests {
             method: "POST".to_string(),
             raw_path: "/v1/models/load".to_string(),
             headers: std::collections::HashMap::new(),
-            body: format!("{{\"model\":\"{model}\"}}").as_bytes().to_vec(),
+            body: common_json::emit(
+                &common_json::object(vec![("model".to_string(), common_json::string(&model))]),
+                0,
+            ).as_bytes().to_vec(),
         }
     }
 
@@ -854,8 +893,8 @@ mod tests {
         // so the window has to travel per row. A single `/props`-shaped answer spread over the
         // menu is the one fact that collapses, and it is why this endpoint refuses `/props`.
         let state = tmp("windows.json");
-        let c_s2 = card_json("s2", "sole", 262144, true);
-        let c_s3 = card_json("s3", "sole", 131072, true);
+        let c_s2 = card("s2", "sole", 262144, true);
+        let c_s3 = card("s3", "sole", 131072, true);
         std::fs::write(&state, cards_json(vec![c_s2, c_s3])).expect("written");
         let body = body_of(router().menu(&state));
         assert!(body.contains("\"n_ctx\":262144"), "{body}");
