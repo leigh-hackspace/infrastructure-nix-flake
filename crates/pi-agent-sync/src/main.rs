@@ -438,6 +438,10 @@ fn write_status(run: &Run) {
     let mut all_warnings: Vec<Json> = run.outcome.warnings.iter().map(|w| string(w.clone())).collect();
     all_warnings.extend(run.warnings.iter().map(|w| string(w.clone())));
 
+    // A provider this run dropped is not "left in the file": the two lists are one report,
+    // and printing the same id in both reads as "kept" on the line a person looks at.
+    let preserved: Vec<String> = run.outcome.preserved.iter().filter(|id| !run.dropped_providers.contains(id)).map(|s| s.clone()).collect();
+
     let doc = object(vec![
         ("tool".into(), string(format!("pi-agent-sync {VERSION}"))),
         ("state".into(), string(run.state)),
@@ -462,7 +466,10 @@ fn write_status(run: &Run) {
             "droppedProviders".into(),
             string_array(run.dropped_providers.clone()),
         ),
-        ("preserved".into(), string_array(run.outcome.preserved.clone())),
+        (
+            "preserved".into(),
+            string_array(preserved.clone()),
+        ),
         // What this run now owns in the two files it merges. The next run reads these
         // back as the only entries it is allowed to remove, so they are load-bearing
         // rather than informative — which is why `--report` prints them.
