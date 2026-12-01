@@ -15,8 +15,11 @@
 #   and writes `/var/lib/llm-hub/state.json` atomically. It exits 0 with dead endpoints on
 #   purpose — the sentence naming the dead engine is the output, and a failed timer buries it.
 # * `llm-hub.service` answers `GET /` (the page), `GET /state` (the same facts as JSON), and —
-#   because `--route` is passed — `GET /v1/models` (the **menu**: every `<box>/<pack>` the
-#   fleet offers, joined against the same state file) and `POST /v1/chat/completions`. It
+#   because `--route` is passed — the menu under **both** names a model-management client asks
+#   (`GET /v1/models` and `GET /models`, one shape, `crates/llm-hub/src/plan.rs`'s `items`),
+#   `POST /v1/chat/completions`, `POST /models/load` (the same switch on its own: the same queue,
+#   the same controller, the same readiness wait), `GET /health`, and a refusal of `GET /props`
+#   that says why. It
 #   reads the state file per request and shares no memory with the prober, so a probe pass
 #   wedged on a dead engine cannot take the page or the router with it.
 #

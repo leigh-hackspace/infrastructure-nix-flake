@@ -268,7 +268,18 @@ fn cmd_serve(
             if let Some(req) = common_web::read_request(&mut stream) {
                 let route = req.path().to_string();
                 let reply = match (&r, route.as_str()) {
-                    (Some(rt), "/v1/models") => rt.models(&path),
+                    // The menu, under both names the dialect serves a model list at: `/v1/models`
+                    // is the OpenAI one, `/models` is where llama.cpp keeps the per-model `meta`,
+                    // status and memory facts, and a client that speaks the model-management
+                    // surface asks for both. Same rows, same file, so the two cannot disagree
+                    // with each other or with the page.
+                    (Some(rt), "/v1/models") | (Some(rt), "/models") => rt.menu(&path),
+                    // The dialect's load verb: the switch this endpoint would otherwise pay as
+                    // a side effect of a completion, asked for on its own. It goes through the
+                    // same queue, the same controller and the same readiness wait, so a client
+                    // that loads before it sends cannot step outside the guards, and a client
+                    // that discovers the switch mid-request sees the same named failure.
+                    (Some(rt), "/v1/models/load") | (Some(rt), "/models/load") => rt.load(&path, &req),
                     (Some(rt), "/v1/chat/completions") => rt.completion(&path, &req),
                     _ => handle(&route, &path),
                 };
@@ -290,6 +301,26 @@ fn handle(route: &str, state_path: &str) -> common_web::Reply {
             // "this hub has never probed" from "this fleet runs no models".
             Err(_) => common_web::Reply::json(503, "{\"error\":\"no probe yet\"}"),
         },
+        // The health probe every model-management client runs before it asks anything else:
+        // a hub that 404s here is a client that reports an unreachable server rather than a
+        // hub that answers nothing. `api_key: false` is the honest answer for this socket —
+        // the front door injects the engine key upstream (`docs/llm-hub.md` §1), and nothing
+        // here holds a credential, so a client reading this line needs no login.
+        "/health" => common_web::Reply::json(200, "{\"status\":\"ok\",\"api_key\":false}"),
+        // `/props` is refused, in both forms, rather than answered. See `plan.rs`'s header for
+        // why: that endpoint states **one loaded model's** settings, and this socket answers
+        // four menu rows over three cards with three context windows, of which at most one is
+        // resident — answering it would put one number on four rows and label them with a
+        // source line for a request that never ran, which is the one fact §1 exists to keep
+        // apart. The body says where the numbers actually are rather than presenting the route
+        // as missing, because a client that reads a bare 404 falls back to a documented default
+        // instead of to "this endpoint cannot tell me".
+        "/props" => common_web::Reply::json(
+            404,
+            &common_json::error_object(
+                "no /props on this endpoint: it describes one loaded model, and this router answers menu rows over several cards with different context windows and at most one resident. Ask /v1/models or /models: every row carries its own data[].meta.n_ctx, its context_source and the instant it was asked.",
+            ),
+        ),
         _ => common_web::Reply::json(404, "{\"error\":\"not found\"}"),
     }
 }
@@ -335,6 +366,14 @@ fn atomic_write(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+// The routes the router answers, and where each fact's shape lives:
+//
+//   GET  /v1/models, GET  /models     the menu, in the dialect's names (`plan.rs::items`)
+//   POST /models/load, /v1/models/load  the switch on its own, through `attempt`
+//   GET  /health                       the probe a model-management client runs first
+//   GET  /props                        refused, with the reason (see `plan.rs`'s header)
+//   POST /v1/chat/completions          resolve, switch, forward
+//
 /// The router's state: what the menu declares (read once at start — it is a store path, it
 /// cannot change under a running unit), and the per-box queue.
 ///
@@ -349,7 +388,90 @@ pub struct Router {
     queue: std::sync::Mutex<Option<route::Queue>>,
 }
 
+/// What asking a box to run a row's pack cost, before anyone composes a reply out of it.
+///
+/// One enum because the two routes that need the switch — `/v1/chat/completions` and the
+/// dialect's `/models/load` — must share the queue, the controller and the readiness wait, and
+/// must not answer in the same shape: a completion's failure carries the switch facts a caller
+/// needs to know whether the engine ever got the request, a load's carries only the load. So
+/// the *decision* is shared and the *reporting* is the caller's, which is the same split
+/// `common-rs/llm`'s header names: the reading is shared, the policy is the caller's.
+pub enum Outcome {
+    /// The row is servable. The tuple is (`switched`, milliseconds the switch took) —
+    /// `"no"` for a row that needed nothing, and for a switch the box refused to start.
+    Ready(String, u64),
+    /// The per-box queue is full. The string is the whole refusal sentence, which `attempt`
+    /// composes once so neither caller can quietly drop the depth from it.
+    Full(String),
+    /// Another switch is in flight on that box (the controller's lock, exit 3).
+    Busy(String),
+    /// The box could not be put into the state the name asked for, in the box's own words.
+    Failed(String),
+    /// The router's own invariant is broken — not the box's, so it is not a 502 about a card.
+    NoQueue,
+    /// The switch started and the engine behind it did not answer in the budget. The tuple is
+    /// (reason, switched, load_ms), and the switch facts stay in the answer because a timeout
+    /// that says "no switch happened" after a 55 s switch is a lie about what the caller is
+    /// waiting for.
+    Timeout(String, String, u64),
+}
+
 impl Router {
+    /// Put one box into the state one row asks for, and wait until the engine behind it
+    /// answers. Shared by `/v1/chat/completions` and `/models/load` on purpose: the queue
+    /// depth, the controller's lock and the readiness wait are the endpoint's rules, not one
+    /// request shape's, and a client that loads a model before it sends a message must not be
+    /// able to step outside them. Nothing here chooses a box (`route::resolve` already refused
+    /// to) and nothing here waits longer than the cost the menu publishes.
+    fn attempt(&self, combo: &plan::Combo) -> Outcome {
+        if !combo.switchable {
+            // Nothing to switch: the box's own unit started this engine, so the row is
+            // servable as it stands, and no ssh is asked.
+            return Outcome::Ready("no", 0);
+        }
+        let depth = std::sync::atomic::AtomicUsize::new(0);
+        let q = self.queue();
+        let guard = match q.as_ref() {
+            Some(q) => q,
+            None => return Outcome::NoQueue,
+        };
+        match guard.admit(&combo.box_id, &depth) {
+            route::Admit::Full(b, n) => {
+                let msg = format!(
+                    "{b} has {n} requests already waiting for a model switch and its depth is {}; refused rather than queueing more",
+                    self.queue_depth
+                );
+                return Outcome::Full(msg);
+            }
+            route::Admit::In => {}
+        }
+        let outcome = route::ensure(&self.cfg, &combo);
+        guard.release(&combo.box_id);
+        let (switched, load_ms) = match outcome {
+            route::Loaded::Already => ("no", 0u64),
+            route::Loaded::Switched(ms) => ("yes", ms),
+            route::Loaded::Busy(e) => return Outcome::Busy(e),
+            route::Loaded::Failed(e) => return Outcome::Failed(e),
+        };
+        // "Started" is not "loaded": the model still has to read its weights before anything
+        // answers on the port, and forwarding into that window is a connection failure reported
+        // against a healthy engine. The budget is the cold-load cost already on the menu, plus
+        // a margin for the rest of start-up.
+        let budget = if switched == "yes" {
+            combo.load_ms / 1000 + 90
+        } else {
+            20
+        };
+        if let Err(e) = route::wait_ready(&self.cfg, &combo.via, budget) {
+            return Outcome::Timeout(
+                format!("{} is loading and did not answer in time: {}", combo.key, e),
+                switched,
+                load_ms,
+            );
+        }
+        Outcome::Ready(switched, load_ms)
+    }
+
     fn queue(&self) -> std::sync::MutexGuard<'_, Option<route::Queue>> {
         let mut g = match self.queue.lock() {
             Ok(g) => g,
@@ -367,66 +489,102 @@ impl Router {
         plan::join(&self.combos, &read_state(state_path))
     }
 
-    fn models(&self, state_path: &str) -> common_web::Reply {
-        let rows = self.rows(state_path);
-        let mut items: Vec<common_json::Json> = rows
-            .iter()
-            .map(|r| {
-                common_json::object(vec![
-                    ("id".into(), common_json::string(&r.combo.key)),
-                    ("object".into(), common_json::string("model")),
-                    ("owned_by".into(), common_json::string(&r.combo.box_id)),
-                    ("title".into(), common_json::string(&r.combo.title)),
-                    ("note".into(), common_json::string(&r.combo.note)),
-                    ("state".into(), common_json::string(&r.state)),
-                    (
-                        "context_window".into(),
-                        match r.context_window {
-                            Some(n) => common_json::number_from_int(n),
-                            None => common_json::null(),
-                        },
-                    ),
-                    (
-                        "context_source".into(),
-                        common_json::string(if r.context_source.is_empty() { "not reported" } else { &r.context_source }),
-                    ),
-                    ("input".into(), common_json::string_array(r.input.clone())),
-                    ("switchable".into(), common_json::boolean(r.combo.switchable)),
-                    ("load_ms".into(), common_json::number_from_int(r.combo.load_ms)),
-                    (
-                        "box_state".into(),
-                        match r.node_state.as_deref() {
-                            Some(s) => common_json::string(s),
-                            None => common_json::string("not asked"),
-                        },
-                    ),
-                    (
-                        "asked_unix".into(),
-                        match r.asked_unix {
-                            Some(n) => common_json::number_from_int(n),
-                            None => common_json::null(),
-                        },
-                    ),
-                ])
-            })
-            .collect();
-        // The unplanned half of the outer join: reported by an engine, named by no row.
-        for (box_id, id) in plan::unplanned(&self.combos, &read_state(state_path)) {
-            items.push(common_json::object(vec![
-                ("id".into(), common_json::string(&format!("{box_id}/{id}"))),
-                ("object".into(), common_json::string("model")),
-                ("owned_by".into(), common_json::string(&box_id)),
-                ("state".into(), common_json::string("unplanned — offered by no row, not routable")),
-                ("switchable".into(), common_json::boolean(false)),
-            ]));
-        }
+    /// The menu, as the dialect every client of this endpoint reads it — `plan::items` owns
+    /// the shape and why each field is there (`meta.n_ctx` per row, `architecture.input_modalities`,
+    /// `status.value` in llama's vocabulary, and the hub's own provenance next to them).
+    /// What is left out is deliberate: an unreported window is absent, never zero, because the
+    /// fallback in every client that reads this is a documented default rather than a refusal.
+    fn menu(&self, state_path: &str) -> common_web::Reply {
+        let cards = read_state(state_path);
+        let rows = plan::join(&self.combos, &cards);
+        let items = plan::items(&rows, &plan::unplanned(&self.combos, &cards));
         common_web::Reply::json(
             200,
             &common_json::emit(
-                &common_json::object(vec![("object".into(), common_json::string("list")), ("data".into(), common_json::array(items))]),
+                &common_json::object(
+                    vec![
+                        ("object".to_string(), common_json::string("list")),
+                        ("data".to_string(), common_json::array(items)),
+                    ],
+                ),
                 0,
             ),
         )
+    }
+
+    /// The dialect's load verb: name a row, put that box into the state the row asks for, and
+    /// report what that cost — without answering for the model.
+    ///
+    /// It exists because the request path made the switch on its own, and a client that can
+    /// browse models but cannot load one discovers that half a minute into a completion, when
+    /// the switch is already inside it. The guards are the completion's, unmodified: the queue
+    /// depth, the controller's lock, the readiness wait, and the refusal to touch any box but
+    /// the named one.
+    ///
+    /// There is no `/models/unload`, and there will not be one: `docs/llm-hub.md` §8's rule is
+    /// that nothing ever unloads to save a card, because the alternative to a resident pack is
+    /// a 55 s surprise for whoever asks next. Freeing the GPU is not a service anyone here wants,
+    /// and a client that can request it can turn a working endpoint into a cold one.
+    fn load(&self, state_path: &str, req: &common_web::Request) -> common_web::Reply {
+        if req.method != "POST" {
+            return common_web::Reply::json(405, "{\"error\":\"/models/load is a POST\"}");
+        }
+        // The body's `model` field, in llama.cpp's own form (`{"model": "<name>"}`): a
+        // qualified menu id resolves to one row and a bare one is refused unless exactly one
+        // row answers it, which is `route::resolve` — the same resolver the completion path
+        // uses, so the two cannot disagree about what a name means.
+        let body = req.body_text();
+        let want = match common_json::parse(&body) {
+            Ok(doc) => doc.get("model").and_then(|j| j.as_str()).unwrap_or("").to_string(),
+            Err(e) => return common_web::Reply::json(400, &common_json::error_object(&format!("unreadable JSON body: {e}"))),
+        };
+        let combo = match route::resolve(&want, &self.rows(state_path)) {
+            route::Decision::Serve(c) => c,
+            route::Decision::Refuse(m) => {
+                // 404 rather than a guess, and the reason carries the menu: a typo is one
+                // round trip rather than a bug report.
+                return common_web::Reply::json(404, &common_json::error_object(&m));
+            }
+        };
+        let answered = |code: u16, payload: &str, switched: &str, load_ms: u64| {
+            common_web::Reply::json(code, payload)
+                .header("x-served-by", &combo.box_id)
+                .header("x-model-loaded", &combo.pack)
+                .header("x-switched", switched)
+                .header("x-load-ms", &load_ms.to_string())
+        };
+        match self.attempt(&combo) {
+            Outcome::Ready(switched, load_ms) => {
+                let mut pairs: Vec<(String, common_json.Json)> = vec![
+                    ("success".to_string(), common_json::boolean(true)),
+                    ("model".to_string(), common_json::string(&combo.key)),
+                    ("switched".to_string(), common_json::string(switched)),
+                    ("load_ms".to_string(), common_json::number_from_int(load_ms)),
+                ];
+                if !combo.switchable {
+                    // The truth this row deserves: nothing was asked of the box, because its
+                    // own unit started the engine that runs this pack.
+                    pairs.push(
+                        (
+                            "note".to_string(),
+                            common_json::string("this row's engine is started by its own unit; the box was not asked to do anything"),
+                        ),
+                    );
+                }
+                return answered(
+                    200,
+                    &common_json::emit(&common_json::object(pairs), 0),
+                    switched,
+                    load_ms,
+                );
+            }
+            Outcome::Full(reason) => return answered(429, &common_json::error_object(&reason), "no", 0),
+            Outcome::Busy(e) => return answered(409, &common_json::error_object(&e), "no", 0),
+            Outcome::Failed(e) => return answered(502, &common_json::error_object(&e), "no", 0),
+            Outcome::NoQueue => return answered(500, "{\"error\":\"router has no queue\"}", "no", 0),
+            Outcome::Timeout(reason, switched, load_ms) =>
+                return answered(504, &common_json::error_object(&reason), switched, load_ms),
+        }
     }
 
     /// The only route that can change anything: name the row, get that row.
@@ -455,62 +613,27 @@ impl Router {
                 .header("x-load-ms", &load_ms.to_string())
         };
 
-        // Only a box with a controller can be told anything. The others already run the one
-        // pack the row names, so there is nothing to do but forward.
-        if combo.switchable {
-            let depth = std::sync::atomic::AtomicUsize::new(0);
-            let q = self.queue();
-            let guard = match q.as_ref() {
-                Some(q) => q,
-                None => return served(500, "{\"error\":\"router has no queue\"}", "no", 0),
-            };
-            match guard.admit(&combo.box_id, &depth) {
-                route::Admit::Full(b, n) => {
-                    let msg = format!(
-                        "{b} has {n} requests already waiting for a model switch and its depth is {}; refused rather than queueing more",
-                        self.queue_depth
-                    );
-                    return served(429, &common_json::error_object(&msg), "no", 0);
-                }
-                route::Admit::In => {}
+        // The switch, the queue and the readiness wait live in `attempt` — the same call the
+        // dialect's `/models/load` makes — so a completion cannot be the only way into the
+        // guards, and neither route can be reached without the other's facts.
+        let (switched, load_ms) = match self.attempt(&combo) {
+            Outcome::Ready(s, ms) => (s, ms),
+            Outcome::Full(msg) => return served(429, &common_json::error_object(&msg), "no", 0),
+            Outcome::Busy(e) => {
+                // A switch in flight on that box, caused by the *other* request that is
+                // waiting; that is the thing to report, and it is not this request's failure.
+                return served(409, &common_json::error_object(&e), "no", 0);
             }
-            let outcome = route::ensure(&self.cfg, &combo);
-            guard.release(&combo.box_id);
-            let (switched, load_ms) = match outcome {
-                route::Loaded::Already => ("no", 0u64),
-                route::Loaded::Switched(ms) => ("yes", ms),
-                route::Loaded::Busy(e) => {
-                    return served(409, &common_json::error_object(&e), "no", 0);
-                }
-                route::Loaded::Failed(e) => {
-                    // The box could not be put into the state the name asked for. Report the
-                    // box's own words; do not try another box.
-                    return served(502, &common_json::error_object(&e), "no", 0);
-                }
-            };
-            // "Started" is not "loaded": the model still has to read its weights before
-            // anything answers on the port, and forwarding into that window is a connection
-            // failure reported against a healthy engine. The budget is the cold-load cost
-            // already shown on the menu, plus a margin for the rest of the start-up.
-            let budget = if switched == "yes" {
-                combo.load_ms / 1000 + 90
-            } else {
-                20
-            };
-            if let Err(e) = route::wait_ready(&self.cfg, &combo.via, budget) {
-                return served(
-                    504,
-                    &common_json::error_object(&format!(
-                        "{} is loading and did not answer in time: {}",
-                        combo.key, e
-                    )),
-                    switched,
-                    load_ms,
-                );
+            Outcome::Failed(e) => {
+                // The box could not be put into the state the name asked for. Report the
+                // box's own words; do not try another box.
+                return served(502, &common_json::error_object(&e), "no", 0);
             }
-            return self.send(&combo, &body, served, switched, load_ms);
-        }
-        self.send(&combo, &body, served, "no", 0)
+            Outcome::NoQueue => return served(500, "{\"error\":\"router has no queue\"}", "no", 0),
+            Outcome::Timeout(reason, s, ms) =>
+                return served(504, &common_json::error_object(&reason), s, ms),
+        };
+        self.send(&combo, &body, served, switched, load_ms)
     }
 
     fn send(
@@ -642,6 +765,148 @@ mod tests {
         // And the summary counts what was carried, because "0 of 1 answered" is the
         // sentence that belongs next to a kept answer.
         assert!(summary(&hub).contains("0 of 1"), "{}", summary(&hub));
+    }
+
+    /// A router over a hand-built menu, for the tests about the routes' *shape*: the
+    /// alternative is a generated unit, a store path and a switch, and none of those is what
+    /// these assertions are about. The three rows are the fleet's shapes — one card the box
+    /// can be asked to switch, one pack a box's own unit starts, and the same pack on a second
+    /// card, which is the pair that makes a menu keyed by model impossible.
+    fn router() -> Router {
+        Router {
+            cfg: route::Config {
+                ssh: "ssh",
+                curl: "curl",
+                key: "/nonexistent/router-key",
+                node_user: "llm-node",
+                door_addr: "10.3.1.1",
+                queue_depth: 10,
+                completion_timeout: 60,
+            },
+            combos: vec![
+                plan::Combo {
+                    key: "s2/inkling-2-mini".to_string(),
+                    box_id: "s2".to_string(),
+                    addr: "10.0.0.9".to_string(),
+                    pack: "inkling-2-mini".to_string(),
+                    title: "Inkling".to_string(),
+                    note: "".to_string(),
+                    via: "strata.int.leighhack.org".to_string(),
+                    switchable: true,
+                    load_ms: 2000,
+                },
+                plan::Combo {
+                    key: "s2/sole".to_string(),
+                    box_id: "s2".to_string(),
+                    addr: "10.0.0.9".to_string(),
+                    pack: "sole".to_string(),
+                    title: "Sole on s2".to_string(),
+                    note: "".to_string(),
+                    via: "strata.int.leighhack.org".to_string(),
+                    switchable: false,
+                    load_ms: 0,
+                },
+                plan::Combo {
+                    key: "s3/sole".to_string(),
+                    box_id: "s3".to_string(),
+                    addr: "10.0.0.8".to_string(),
+                    pack: "sole".to_string(),
+                    title: "Sole on s3".to_string(),
+                    note: "".to_string(),
+                    via: "strata3.int.leighhack.org".to_string(),
+                    switchable: false,
+                    load_ms: 0,
+                },
+            ],
+            queue_depth: 10,
+            queue: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// One card of the state file, in the shape `snapshot.rs` writes: an id, a window, the
+    /// field the window came out of, and whether the engine says it is running it.
+    fn card_json(box: String, model: String, ctx: u64, loaded: bool) -> String {
+        format!(
+            "{\"id\":\"{box}\",\"name\":\"{box}\",\"note\":\"\",\"baseUrl\":\"https://x.int.leighhack.org/v1\",\"modelsUrl\":\"https://x.int.leighhack.org/v1/models\",\"propsUrl\":\"https://x.int.leighhack.org/props\",\"modelsHttp\":\"200\",\"propsHttp\":\"200\",\"askedUnix\":1000000600,\"keptSinceUnix\":null,\"error\":null,\"models\":[{\"id\":\"{model}\",\"contextWindow\":{ctx},\"contextSource\":\"v1/models meta.n_ctx\",\"input\":[\"text\"],\"inputSource\":\"v1/models architecture.input_modalities\",\"reasoning\":true,\"reasoningSource\":\"/props chat_template <think>\",\"loaded\":{loaded}}]}",
+        )
+    }
+
+    /// One card of the state file, in the shape `snapshot.rs` writes: an id, a window, the
+    /// field the window came out of, and whether the engine says it is running it.
+    fn cards_json(cards: Vec<String>) -> String {
+        let joined = cards.iter().map(|c| c.to_string()).collect::<Vec<String>>().join(",".to_string());
+        format!("{\"generatedUnix\":1000000600,\"cards\":[{joined}]}")
+    }
+
+    /// A `POST /models/load` body in llama.cpp's own form.
+    fn load_request(model: String) -> common_web::Request {
+        common_web::Request {
+            method: "POST".to_string(),
+            raw_path: "/v1/models/load".to_string(),
+            headers: std::collections::HashMap::new(),
+            body: format!("{{\"model\":\"{model}\"}}").as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn the_menu_publishes_a_window_per_row_not_one_number_for_the_fleet() {
+        // The measured pair: one pack answers at 262,144 on one card and 131,072 on another,
+        // so the window has to travel per row. A single `/props`-shaped answer spread over the
+        // menu is the one fact that collapses, and it is why this endpoint refuses `/props`.
+        let state = tmp("windows.json");
+        let c_s2 = card_json("s2", "sole", 262144, true);
+        let c_s3 = card_json("s3", "sole", 131072, true);
+        std::fs::write(&state, cards_json(vec![c_s2, c_s3])).expect("written");
+        let body = body_of(router().menu(&state));
+        assert!(body.contains("\"n_ctx\":262144"), "{body}");
+        assert!(body.contains("\"n_ctx\":131072"), "{body}");
+        assert!(body.contains("\"value\":\"loaded\""), "{body}");
+        assert!(body.contains("\"architecture\""), "{body}");
+        assert!(!body.contains("\"context_window\""), "one number, one home");
+        // Inkling is declared and cold here, so it keeps its row and loses only its number.
+        assert!(body.contains("\"state\":\"not reported\""), "{body}");
+        assert!(body.contains("\"load_ms\":2000"), "the declared cost survives the miss");
+    }
+
+    #[test]
+    fn the_load_verb_shares_the_refusal_and_the_switch_facts() {
+        let rt = router();
+        // A bare id nothing answers is refused with the menu, exactly as the completion path
+        // refuses it: the load verb is not a second, looser resolver.
+        let missing = tmp("nothing-here.json");
+        let refused_reply = rt.load(&missing, &load_request("nobody"));
+        let refused = body_of(refused_reply);
+        assert_eq!(refused_reply.status, 404);
+        assert!(refused.contains("is not offered"), "{refused}");
+        assert!(refused.contains("s2/inkling-2-mini"), "the reason carries the menu");
+
+        // A row with no controller is servable as it stands, so loading it asks nothing of the
+        // box — and says so, rather than pretending a switch ran.
+        let ok = rt.load(&missing, &load_request("s2/sole"));
+        assert_eq!(ok.status, 200);
+        let answered = body_of(ok);
+        assert!(answered.contains("\"success\":true"), "{answered}");
+        assert!(answered.contains("\"switched\":\"no\""), "{answered}");
+        assert!(answered.contains("its own unit"), "{answered}");
+    }
+
+    #[test]
+    fn health_answers_and_props_names_the_answer_it_refuses_to_give() {
+        // A client that probes health before it asks anything else must not read a 404 here as
+        // an unreachable server, and a client that reaches for `/props` must read the reason
+        // rather than fall back to a documented default context window.
+        let state = tmp("health.json");
+        std::fs::write(&state, "{\"generatedUnix\":1000000600,\"cards\":[]}").expect("written");
+        let healthy = handle("/health", &state);
+        assert_eq!(healthy.status, 200);
+        assert!(body_of(healthy).contains("\"api_key\":false"), "no key here");
+        let props = handle("/props", &state);
+        assert_eq!(props.status, 404);
+        let why = body_of(props);
+        assert!(why.contains("meta.n_ctx"), "{why}");
+        assert!(why.contains("one loaded model"), "{why}");
+        // A typo is still a 404, not a page.
+        assert_eq!(handle("/nope", &state).status, 404);
     }
 
     #[test]

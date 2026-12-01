@@ -1,4 +1,6 @@
-//! The menu: the plan table joined to what the engines said.
+//! The menu: the plan table joined to what the engines said, and rendered twice — as
+//! `crate::Row`s for the router's own request path, and as the model list every client that
+//! dials `llm.int.leighhack.org/v1` reads (`items`).
 //!
 //! This module makes no decisions and holds no policy — see `common/llm-plans.nix`'s
 //! header for why that is the requirement rather than a preference. It answers exactly one
@@ -27,6 +29,12 @@
 
 use crate::snapshot::Card;
 use common_json::Json;
+use common_json::boolean;
+use common_json::null;
+use common_json::number_from_int;
+use common_json::object;
+use common_json::string;
+use common_json::string_array;
 
 /// One row of the plan table, as the rendered JSON declares it.
 #[derive(Clone, Debug)]
@@ -178,6 +186,140 @@ pub fn unplanned(plans: &[Combo], cards: &[Card]) -> Vec<(String, String)> {
     out
 }
 
+/// The menu as the dialect every client that asks an endpoint "what can I dial" reads —
+/// `GET /v1/models` and `GET /models`, one shape, `data[]` items carrying `meta.n_ctx`,
+/// `architecture.input_modalities` and `status.value`.
+///
+/// ## Why the dialect names
+///
+/// The hub used to answer its own names (`context_window`, `input`, `state`) and nothing
+/// but the page could read them: `common-rs/llm`'s `models_from` walks `meta.n_ctx`,
+/// `architecture.input_modalities` and `status.value`, so a consumer pointed at
+/// `llm.int.leighhack.org/v1` got four ids and **no context window at all** — and the
+/// fallback for a missing one is a documented default, not a refusal. The four numbers
+/// this endpoint publishes are already measured, per row, with their source (`join`
+/// copies them out of `Model.context_window`/`ctx_source`), so the fix is a rename of
+/// the keys, not a new fact: `meta.n_ctx` is where llama.cpp puts a *per-model* window
+/// (`docs/llm-hub.md` §1 measured 262144 and 131072 for one id on two cards), and
+/// pi-llama-cpp's own context ladder is `meta.n_ctx`, then `max_model_len`, then
+/// `/props`.
+///
+/// ## Why `/props` stays refused, and is not answered per model either
+///
+/// `/props` describes **one loaded model** — `model_alias` names which, and
+/// `default_generation_settings.n_ctx` is that one's window. This endpoint serves four
+/// rows over three cards with three windows and at most one resident, so one body cannot
+/// carry the menu, and the reader's one-direction rule (`apply_props` fills every row the
+/// list left blank and never overwrites one it filled) would turn that single number into
+/// four claims labelled `/props default_generation_settings.n_ctx` — the one fact §1 exists
+/// to keep apart, collapsed silently, with provenance naming the wrong engine. llama.cpp's
+/// own router server meets the same point the same way: it puts the per-model numbers in
+/// the list and refuses a GET that names no model. A refusal here is therefore the honest
+/// answer, and its body says where the numbers are rather than pretending the route is
+/// missing.
+///
+/// ## What the hub's own fields are for, next to the dialect's
+///
+/// `context_source` and `asked_unix` are the provenance a llama.cpp server has nowhere to
+/// put a number — the hub's numbers are *other* processes' answers, read on a timer — and
+/// `state` is finer than llama's five-status vocabulary (`not reported` is "this engine
+/// named it not", which is not `unloaded`'s claim about a model file). A duplicated fact is
+/// not carried twice: `context_window` and `input` are *replaced* by the dialect's names
+/// below, so one number has one home.
+pub fn items(rows: &[Row], unplanned: &[(String, String)]) -> Vec<Json> {
+    let listed: Vec<Json> = rows.iter().map(|r| item(r)).collect();
+    // The unplanned half of the outer join (a model an engine answers that no row names):
+    // listed under the same qualified-id convention, with no window and no route, so the
+    // menu cannot under-report the fleet and cannot be dialled for it.
+    let stray: Vec<Json> = unplanned.iter().map(|pair| unplanned_item(pair.0, pair.1)).collect();
+    listed ++ stray
+}
+
+/// One menu row, in the dialect's names.
+fn item(r: &Row) -> Json {
+    let mut pairs: Vec<(String, Json)> = Vec::new();
+    pairs.push(("id".to_string(), string(&r.combo.key)));
+    pairs.push(("object".to_string(), string("model")));
+    pairs.push(("owned_by".to_string(), string(&r.combo.box_id)));
+    pairs.push(("title".to_string(), string(&r.combo.title)));
+    pairs.push(("note".to_string(), string(&r.combo.note)));
+    // The dialect's window: absent when nothing reported one, never zero and never the
+    // previous ask presented as this one's number (`asked_unix` below is what separates the
+    // two).
+    if let Some(n) = r.context_window {
+        pairs.push(("meta".to_string(), object(vec![("n_ctx".to_string(), number_from_int(n)])]));
+        pairs.push(("context_source".to_string(), string(if r.context_source.is_empty() { "not reported" } else { &r.context_source })));
+    }
+    // The modalities, only when an engine said them; an empty list here would read as
+    // "text only", which is a claim about the model rather than an absence of evidence.
+    if !r.input.is_empty() {
+        let caps: Vec<String> = r.input.iter().map(|s| s.to_string()).collect();
+        pairs.push(("architecture".to_string(), object(vec![("input_modalities".to_string(), string_array(caps))])));
+    }
+    if let Some(s) = status_of(r) {
+        pairs.push(("status".to_string(), object(vec![("value".to_string(), string(s)])]));
+    }
+    pairs.push(("state".to_string(), string(&r.state)));
+    pairs.push(("switchable".to_string(), boolean(r.combo.switchable)));
+    pairs.push(("load_ms".to_string(), number_from_int(r.combo.load_ms)));
+    pairs.push(("box_state".to_string(), box_state(r)));
+    pairs.push(("asked_unix".to_string(), asked_unix(r)));
+    object(pairs)
+}
+
+/// A model an engine answered that no plan row names: listed, qualified, not routable, and
+/// deliberately carrying no `meta` — the row that would carry its window is the row that does
+/// not exist, and a number here would be read as a routable offer by a client that only reads
+/// `meta.n_ctx`.
+fn unplanned_item(box: &str, model: &str) -> Json {
+    object(vec![
+        ("id".to_string(), string(format!("{box}/{model}"))),
+        ("object".to_string(), string("model")),
+        ("owned_by".to_string(), string(box)),
+        ("state".to_string(), string("unplanned — offered by no row, not routable")),
+        ("switchable".to_string(), boolean(false)),
+    ])
+}
+
+/// The hub's join state in llama.cpp's status vocabulary — or nothing, when the hub has no
+/// evidence for any of the five.
+///
+/// `loaded` and `unloaded` are kept, `loading` and `sleeping` are not invented (the hub has
+/// no engine-side progress to report, and a pack being *started* is not a pack being *loaded*
+/// — `docs/llm-hub.md` §8's 55 s rule), and `failed` is not used because a box that did not
+/// answer is not a model that failed to load. `answers` (the dialect has no status field)
+/// and `absent` (the card never answered) therefore carry no `status` at all, which is the
+/// three-valued rule the rest of the crate uses: not-said is not `unloaded`.
+///
+/// `not reported` **is** mapped: the card answered and did not name the pack, which is
+/// precisely llama's `unloaded` for that server, and is the state a client should be able to
+/// ask to have loaded.
+fn status_of(r: &Row) -> Option<String> {
+    match r.state.as_str() {
+        "loaded" => Some("loaded".to_string()),
+        "last-loaded" => Some("unloaded".to_string()),
+        "not loaded now" => Some("unloaded".to_string()),
+        "not reported" => Some("unloaded".to_string()),
+        _ => None,
+    }
+}
+
+/// The box's controller's own word for this row, or the sentence for never having asked.
+fn box_state(r: &Row) -> Json {
+    match r.node_state.as_deref() {
+        Some(s) => string(s),
+        None => string("not asked"),
+    }
+}
+
+/// The instant the measured half was asked; `null` when there is no measured half.
+fn asked_unix(r: &Row) -> Json {
+    match r.asked_unix {
+        Some(n) => number_from_int(n),
+        None => null(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +436,56 @@ mod tests {
         let plans = vec![combo("b2/q", "b2", "qwen")];
         let cards = vec![card("b2", vec![model("qwen", Some(8192), None)])];
         assert_eq!(join(&plans, &cards)[0].state, "answers");
+    }
+
+    #[test]
+    fn the_window_is_answered_where_the_dialect_reads_it() {
+        // `common-rs/llm`'s `models_from` and pi-llama-cpp's context ladder both read
+        // `data[].meta.n_ctx`; a number under the hub's own name only is a number no client
+        // of this endpoint can see, and the fallback for a missing one is pi's documented
+        // 128000, not a refusal. The number is the engine's own, joined per row — never one
+        // `/props` answer spread over the menu.
+        let plans = vec![combo("s2/q", "s2", "qwen")];
+        let cards = vec![card("s2", vec![model("qwen", Some(262144), Some(true))])];
+        let listed = items(&join(&plans, &cards), &unplanned(&plans, &cards));
+        assert_eq!(listed.len(), 1);
+        let json = common_json::emit(&listed[0], 0);
+        assert!(json.contains("\"n_ctx\":262144"), "{json}");
+        assert!(json.contains("\"context_source\":\"v1/models meta.n_ctx\""), "{json}");
+        assert!(json.contains("\"status\":{\"value\":\"loaded\"}"), "{json}");
+        // One number, one home: the dialect's name *replaced* the hub's, it did not add to it.
+        assert!(!json.contains("\"context_window\""), "{json}");
+    }
+
+    #[test]
+    fn an_unreported_window_is_absent_and_not_zero() {
+        // Declared-but-not-reported rows keep their place on the menu (the join's rule) and
+        // their number stays unasked-for: zero would read as a model that takes no context.
+        let plans = vec![combo("b2/q", "b2", "qwen")];
+        let json = common_json::emit(&items(&join(&plans, &[]), &Vec::new())[0], 0);
+        assert!(!json.contains("\"meta\""), "{json}");
+        assert!(json.contains("\"state\":\"absent\""), "{json}");
+        assert!(json.contains("\"load_ms\":1000"), "the declared cost survives the miss");
+    }
+
+    #[test]
+    fn only_the_states_the_hub_has_evidence_for_are_offered_as_loadable() {
+        // `unloaded` invites a client to ask for a model. `answers` (a dialect with no
+        // status field) and `absent` (the card never answered) carry no such evidence, so
+        // they get no `status`; `not reported` does get one, and the unplanned model gets
+        // no window because a row that does not exist cannot be routed to.
+        let plans = vec![combo("b2/q", "b2", "qwen")];
+        let said = items(&join(&plans, &vec![card("b2", vec![model("qwen", Some(8192), None)])]), &Vec::new());
+        let json = common_json::emit(&said[0], 0);
+        assert!(!json.contains("\"status\""), "{json}");
+        assert!(json.contains("\"n_ctx\":8192"), "{json}");
+
+        let cold = items(
+            &join(&plans, &vec![card("b2", vec![model("other", Some(8192), Some(true))])]),
+            &unplanned(&plans, &vec![card("b2", vec![model("other", Some(8192), Some(true))])]),
+        );
+        assert_eq!(cold.len(), 2, "the row stays, and the unplanned model is listed");
+        assert!(common_json::emit(&cold[0], 0).contains("\"value\":\"unloaded\""));
+        assert!(!common_json::emit(&cold[1], 0).contains("\"meta\""), "not routable, so no window offered");
     }
 }
