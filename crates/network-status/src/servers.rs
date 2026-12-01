@@ -36,9 +36,21 @@
 //! about this file: measured from the router on 2026-11-29, `services2` and
 //! `aibox` answer `GET :8088/api/status` and `services1`, `services3` and the
 //! NAS do not, because `common/status-dashboard.nix` binds loopback unless a
-//! machine opens it. So a refusal carries **no** weight in `judge()` — only a
-//! reply does — and the row prints the refusal verbatim rather than as a
-//! verdict. §8 has the measurement and what opening the other two would cost.
+//! machine opens it — and because `services3` ran **no** dashboard at all that
+//! day, so its row could not be told from a box whose dashboard was closed.  On
+//! 2026-12-01 both halves changed: `machines/services1/services/status.nix`
+//! opens services1's bind to the LAN, and `machines/services3/status.nix` gives
+//! that box a LAN-only dashboard (deliberately no vhost — a `*.int` name is two
+//! door rows, and naming it is a door decision rather than a box one).  Measured
+//! from the router after both deploys: four of five targets answer 200 and the
+//! NAS alone still refuses, because TrueNAS runs neither a dashboard nor an
+//! exporter — the one row that can never be made to answer, and the one thing
+//! that must keep saying so.  A refusal still carries **no** weight in `judge()`
+//! — only a reply does — and the row prints the kernel's own words
+//! (`connect: Connection refused`) rather than turning them into a verdict.
+//! §8 owns the whole measurement, and owns that this comment post-dates the
+//! deployed `gw` binary: a comment is a record in the source, and the binary
+//! serving the page did not move for it.
 //!
 //! The buttons this tab must not have are in the same doc; there are none.
 

@@ -71,6 +71,16 @@
     # ./README.md "Open items" and docs/follow-ups.md.
     ../../common/exporters.nix
 
+    # The box's own status dashboard, opened to the LAN on :8088. This is what makes the
+    # Servers tab's `services3` row answer instead of refusing: `crates/network-status/src/servers.rs`
+    # dials the address, and until now this box ran no dashboard at all, so the row could only
+    # read `seen` beside a refusal — and §8 says a refusal carries no weight. The module's own
+    # header owns what opening it costs, why there is no `services3-status.int` name for it
+    # (a `*.int` name is a pair of door rows, AGENTS.md rule 14 / rule 24, and that pair is a
+    # door decision rather than a box one), and why the NAS card lists this box's storage root
+    # instead of the fallback list.
+    ./status.nix
+
     # pi's endpoint list (docs/pi-agent-models.md) and, through it, web search
     # (docs/pi-web-search.md). This file used to predict that the sync would print
     # `SKIP: /home/leigh-admin/.pi/agent does not exist` because pi was not installed

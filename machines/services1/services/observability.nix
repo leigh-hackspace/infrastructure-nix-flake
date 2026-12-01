@@ -45,6 +45,14 @@
   # arrays, so the alert numbers below are the exporter's, not a copy.
   PRINTER = import ../../../common/printer-states.nix;
 
+  # The load/memory thresholds come from the same table `machines/gw/network-status.nix`
+  # hands the Servers tab's health cells, so the alert board and the page cannot be
+  # retuned apart (`loadFactor` is a multiple of the CPU count, `memAvailMinPct` a
+  # share still *available* — docs/ups-and-fleet-shutdown.md §8 owns why, and owns
+  # that the *source* of both numbers is each box's node_exporter on 9100, the
+  # scrape rows below already make this file's boxes answer).
+  HEALTH = import ../../../common/health-thresholds.nix;
+
   PROM_PORT = 9091;
 
   dashboards = import ./monitoring-dashboards.nix {inherit lib;};
@@ -99,7 +107,7 @@
               }
               {
                 alert = "LowMemory";
-                expr = "(node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 < 10";
+                expr = "(node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 < ${builtins.toString HEALTH.memAvailMinPct}";
                 for = "5m";
                 labels.severity = "warning";
                 annotations.summary = "Low available memory on {{ $labels.instance }}";
@@ -114,7 +122,7 @@
               }
               {
                 alert = "HighLoad";
-                expr = "node_load5 > (count by (instance) (node_cpu_seconds_total{mode=\"idle\"}) * 2)";
+                expr = "node_load5 > (count by (instance) (node_cpu_seconds_total{mode=\"idle\"}) * ${builtins.toString HEALTH.loadFactor})";
                 for = "10m";
                 labels.severity = "warning";
                 annotations.summary = "High 5m load on {{ $labels.instance }}";

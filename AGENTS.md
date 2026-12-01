@@ -48,7 +48,7 @@ Rules and pointers, nothing else. Not a log, not an archive, not a place to reco
 | touch a Dioxus SPA (there are five) or its headless-browser suite | `docs/filestore-gotchas-2026-10-05.md` and that crate's `tests/README.md` — a suite that selects by position drives the wrong panel, and an unstyled page passes every behavioural check |
 | add a component to `crates/common-rs/ui/` or wire another app to it | `docs/component-library.md` |
 | restructure `flake.nix`/`common/`, or are new here | `README.md` (layout, the "where a fact lives" table, the doc index at its bottom) and `docs/nix-dev-workflow.md` |
-| are about to **simplify** — delete, merge or shorten config | Do not cut: the DATA tables (`common/dns-records.nix`, `front-door.nix`, `int-dns.nix`, `vlans.nix`, `monitoring-endpoints.nix` — their size *is* the design, one guarded fact per row), the long comments in the nix (they are the contract), the guards themselves, and `pi-room-sys`, which looks like an orphan machine and is a netboot image aibox builds |
+| are about to **simplify** — delete, merge or shorten config | Do not cut: the DATA tables (`common/dns-records.nix`, `front-door.nix`, `int-dns.nix`, `vlans.nix`, `monitoring-endpoints.nix`, `health-thresholds.nix` — their size *is* the design, one guarded fact per row), the long comments in the nix (they are the contract), the guards themselves, and `pi-room-sys`, which looks like an orphan machine and is a netboot image aibox builds |
 
 ## The rules
 

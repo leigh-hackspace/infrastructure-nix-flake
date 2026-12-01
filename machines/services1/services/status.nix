@@ -18,13 +18,26 @@
     proxy_set_header X-Status-Token ${token};
   '';
 in {
-  # Runs the shared dashboard (common/status-dashboard.nix) locally on
-  # 127.0.0.1:8088, probing services1's NAS mounts.
+  # Runs the shared dashboard (common/status-dashboard.nix) on **the LAN**, probing
+  # services1's NAS mounts.
   imports = [../../../common/status-dashboard.nix];
 
   services.status-dashboard = {
     enable = true;
     title = "services1";
+
+    # The point of this line is that it is **not** the default.  `common/status-dashboard.nix`
+    # binds loopback unless a machine opens itself, and that default is why three of the five
+    # Servers rows in `crates/network-status/src/servers.rs` refused: measured from the router
+    # on 2026-11-29, `services2` and `aibox` answered `GET :8088/api/status` and `services1`
+    # refused, because this box's dashboard — the one already served to the whole network
+    # through the vhost below at `services1-status.int`, which the door answers with a
+    # byte-for-byte copy of `http://127.0.0.1:8088/api/status` — was reachable only from this
+    # box.  Opening the bind costs nothing the vhost had not already cost: the same page, the
+    # same unit table, by address rather than by name.  `services2/status.nix` is the
+    # precedent, and `docs/ups-and-fleet-shutdown.md` §8 owns the measurement.
+    bind = "0.0.0.0";
+
     restartToken = lanToken;
   };
 
