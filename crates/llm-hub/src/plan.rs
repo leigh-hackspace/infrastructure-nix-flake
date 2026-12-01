@@ -231,8 +231,10 @@ pub fn items(rows: &[Row], unplanned: &[(String, String)]) -> Vec<Json> {
     // The unplanned half of the outer join (a model an engine answers that no row names):
     // listed under the same qualified-id convention, with no window and no route, so the
     // menu cannot under-report the fleet and cannot be dialled for it.
-    let stray: Vec<Json> = unplanned.iter().map(|pair| unplanned_item(pair.0, pair.1)).collect();
-    listed ++ stray
+    let stray: Vec<Json> = unplanned.iter().map(|pair| unplanned_item(pair.0.as_str(), pair.1.as_str())).collect();
+    let mut all: Vec<Json> = listed;
+    all.extend(stray);
+    all
 }
 
 /// One menu row, in the dialect's names.
@@ -254,7 +256,7 @@ fn item(r: &Row) -> Json {
             (
                 "context_source".to_string(),
                 string(
-                    if r.context_source.is_empty() { "not reported".to_string() } else { r.context_source },
+                    if r.context_source.is_empty() { "not reported" } else { r.context_source.as_str() },
                 ),
             ),
         );
@@ -284,11 +286,11 @@ fn item(r: &Row) -> Json {
 /// deliberately carrying no `meta` — the row that would carry its window is the row that does
 /// not exist, and a number here would be read as a routable offer by a client that only reads
 /// `meta.n_ctx`.
-fn unplanned_item(box: &str, model: &str) -> Json {
+fn unplanned_item(box_name: &str, model: &str) -> Json {
     object(vec![
-        ("id".to_string(), string(format!("{box}/{model}"))),
+        ("id".to_string(), string(format!("{box_name}/{model}"))),
         ("object".to_string(), string("model")),
-        ("owned_by".to_string(), string(box)),
+        ("owned_by".to_string(), string(box_name)),
         ("state".to_string(), string("unplanned — offered by no row, not routable")),
         ("switchable".to_string(), boolean(false)),
     ])

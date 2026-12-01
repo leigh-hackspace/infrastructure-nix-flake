@@ -645,6 +645,14 @@ Caused by: attempting to make an HTTP request, but --offline was specified
 
 **To do:** either warm the cargo store for the full graph once (an online `cargo fetch` in the workspace, or let `check-build` populate it via crane's vendored deps — note the two caches are *not* the same thing, so this may mean building `cargoDeps` for the offending crate), or make `just test` say so out loud instead of exiting 101 with a download error that reads like a broken tree. The second is a `justfile` change and the first is an hour's work; the failure mode of doing neither is that the workspace-wide gate quietly stops being run.
 
+## `cargo test --workspace` is red in `crates/switch-gui` on the hub (measured 2026-11-30)
+
+The fleet-wide test gate gets run on exactly one box today: the router refuses it (rule 22, `just test` carries `_build-host-guard`) and aibox cannot resolve the offline form (the section above), so the suite is run on the hub, online, under `just offload-build`. Measured there while compiling the llm-hub router mode: **593 passed, 1 failed, 18 warnings** (15 of them in `wan-manager`, one in `network-status` — the same set the `just clippy` section above counts, whose number is stale).
+
+The one failure is `switch-gui`'s `tests::the_default_dsn_is_one_sqlx_can_parse`, panicking at `switch-gui/src/main.rs:605:9` and printing `postgresql://switch_gui@%2Frun%2Fpostgresql/switch_gui -> localhost` — sqlx resolving the percent-encoded *host* to `localhost` rather than to the `/run/postgresql` socket, which is the convention `crates/switch-gui/README.md` names as the reason that test exists. **Nothing in this change names that crate** — the diff is two files in `crates/llm-hub` — so this is a pre-existing red on the fleet's own suite rather than a regression, and it is also the reason nobody may say "the suite is green" from memory.
+
+**Blocks:** nothing running — `switch-gui.service` starts and its Postgres read-back is measured in that crate's own doc. **To do:** read sqlx's current host rules and change the *default* DSN (and so the unit's `--db-url`) to the form the convention accepts, rather than weakening the assertion, then re-run the suite. **Re-verify with:** `cargo test --workspace` (no `--offline`) on the hub — it must print `0 failed` — and the warning count read before anyone calls the set pre-existing.
+
 ## Strata's engine corrupts its own store path, which is why aibox's substitution has kept failing (diagnosed 2026-11-14, while deploying `pi-agent`)
 
 `just check-build` dies on the aibox toplevel while **substituting the engine**:

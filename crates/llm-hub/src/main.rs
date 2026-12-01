@@ -427,7 +427,7 @@ impl Router {
         if !combo.switchable {
             // Nothing to switch: the box's own unit started this engine, so the row is
             // servable as it stands, and no ssh is asked.
-            return Outcome::Ready("no", 0);
+            return Outcome::Ready("no".to_string(), 0);
         }
         let depth = std::sync::atomic::AtomicUsize::new(0);
         let q = self.queue();
@@ -465,11 +465,11 @@ impl Router {
         if let Err(e) = route::wait_ready(&self.cfg, &combo.via, budget) {
             return Outcome::Timeout(
                 format!("{} is loading and did not answer in time: {}", combo.key, e),
-                switched,
+                switched.to_string(),
                 load_ms,
             );
         }
-        Outcome::Ready(switched, load_ms)
+        Outcome::Ready(switched.to_string(), load_ms)
     }
 
     fn queue(&self) -> std::sync::MutexGuard<'_, Option<route::Queue>> {
@@ -558,7 +558,7 @@ impl Router {
                 let mut pairs: Vec<(String, common_json::Json)> = vec![
                     ("success".to_string(), common_json::boolean(true)),
                     ("model".to_string(), common_json::string(&combo.key)),
-                    ("switched".to_string(), common_json::string(switched)),
+                    ("switched".to_string(), common_json::string(&switched)),
                     ("load_ms".to_string(), common_json::number_from_int(load_ms)),
                 ];
                 if !combo.switchable {
@@ -574,7 +574,7 @@ impl Router {
                 return answered(
                     200,
                     &common_json::emit(&common_json::object(pairs), 0),
-                    switched,
+                    switched.as_str(),
                     load_ms,
                 );
             }
@@ -583,7 +583,7 @@ impl Router {
             Outcome::Failed(e) => return answered(502, &common_json::error_object(&e), "no", 0),
             Outcome::NoQueue => return answered(500, "{\"error\":\"router has no queue\"}", "no", 0),
             Outcome::Timeout(reason, switched, load_ms) =>
-                return answered(504, &common_json::error_object(&reason), switched, load_ms),
+                return answered(504, &common_json::error_object(&reason), switched.as_str(), load_ms),
         }
     }
 
@@ -631,9 +631,9 @@ impl Router {
             }
             Outcome::NoQueue => return served(500, "{\"error\":\"router has no queue\"}", "no", 0),
             Outcome::Timeout(reason, s, ms) =>
-                return served(504, &common_json::error_object(&reason), s, ms),
+                return served(504, &common_json::error_object(&reason), s.as_str(), ms),
         };
-        self.send(&combo, &body, served, switched, load_ms)
+        self.send(&combo, &body, served, switched.as_str(), load_ms)
     }
 
     fn send(
@@ -775,11 +775,11 @@ mod tests {
     fn router() -> Router {
         Router {
             cfg: route::Config {
-                ssh: "ssh",
-                curl: "curl",
-                key: "/nonexistent/router-key",
-                node_user: "llm-node",
-                door_addr: "10.3.1.1",
+                ssh: "ssh".to_string(),
+                curl: "curl".to_string(),
+                key: "/nonexistent/router-key".to_string(),
+                node_user: "llm-node".to_string(),
+                door_addr: "10.3.1.1".to_string(),
                 queue_depth: 10,
                 completion_timeout: 60,
             },
@@ -828,10 +828,10 @@ mod tests {
     /// through `common_json` rather than a hand-copied literal, because these route tests
     /// are about the file the prober writes: a second, hand-written shape for the same file
     /// is the thing that drifts silently, and then the test proves nothing about the service.
-    fn card(boxName: String, model: String, ctx: u64, loaded: bool) -> common_json::Json {
+    fn card(box_name: &str, model: &str, ctx: u64, loaded: bool) -> common_json::Json {
         let models = common_json::object(
             vec![
-                ("id".to_string(), common_json::string(&model)),
+                ("id".to_string(), common_json::string(model)),
                 ("contextWindow".to_string(), common_json::number_from_int(ctx)),
                 ("contextSource".to_string(), common_json::string("v1/models meta.n_ctx")),
                 ("input".to_string(), common_json::string_array(vec!["text".to_string()])),
@@ -843,8 +843,8 @@ mod tests {
         );
         common_json::object(
             vec![
-                ("id".to_string(), common_json::string(&boxName)),
-                ("name".to_string(), common_json::string(&boxName)),
+                ("id".to_string(), common_json::string(box_name)),
+                ("name".to_string(), common_json::string(box_name)),
                 ("note".to_string(), common_json::string("")),
                 ("baseUrl".to_string(), common_json::string("https://x.int.leighhack.org/v1")),
                 ("modelsUrl".to_string(), common_json::string("https://x.int.leighhack.org/v1/models")),
@@ -875,13 +875,13 @@ mod tests {
     }
 
     /// A `POST /models/load` body in llama.cpp's own form.
-    fn load_request(model: String) -> common_web::Request {
+    fn load_request(model: &str) -> common_web::Request {
         common_web::Request {
             method: "POST".to_string(),
             raw_path: "/v1/models/load".to_string(),
             headers: std::collections::HashMap::new(),
             body: common_json::emit(
-                &common_json::object(vec![("model".to_string(), common_json::string(&model))]),
+                &common_json::object(vec![("model".to_string(), common_json::string(model))]),
                 0,
             ).as_bytes().to_vec(),
         }
@@ -914,8 +914,8 @@ mod tests {
         // refuses it: the load verb is not a second, looser resolver.
         let missing = tmp("nothing-here.json");
         let refused_reply = rt.load(&missing, &load_request("nobody"));
-        let refused = body_of(refused_reply);
         assert_eq!(refused_reply.status, 404);
+        let refused = body_of(refused_reply);
         assert!(refused.contains("is not offered"), "{refused}");
         assert!(refused.contains("s2/inkling-2-mini"), "the reason carries the menu");
 
