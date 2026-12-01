@@ -395,6 +395,35 @@
       url = "https://ha.int.leighhack.org";
       status = "[STATUS] == 200";
     })
+
+    # The door's feed, not the door's web page.  `doors.int` being green says nothing about whether
+    # the latch will move when the space closes: measured 2026-12-01, the backend's single WebSocket to
+    # Home Assistant had been open and silent for 9.7 days, the app and the site were healthy, Slack
+    # still announced every Open and Close, and 12 of the 17 opens and closes in Home Assistant's own
+    # history never reached the door (`docs/home-assistant-on-services1-2026-11-16.md`, "The door's
+    # feed").  `/healthz` is the backend's own verdict on the two things that have to be true — the
+    # subscription is confirmed and answering, and at least one door device is connected to be told —
+    # and it answers 503 when either is not, which is the only signal that distinguishes "nobody opened
+    # the space today" from "nothing can hear anything".
+    #
+    # Debounced to ~4 minutes because a Home Assistant restart legitimately takes the feed down for a
+    # minute (the backend reaps within 70 s of silence and reconnects in 5), and paging for that would
+    # be the alert that teaches everyone to ignore the door one.
+    (mkHttp {
+      name = "Door entry feed (Home Assistant → latch)";
+      url = "http://${HOSTS.services1}:8472/healthz";
+      group = "Infrastructure";
+      status = "[STATUS] == 200";
+      extraConditions = [
+        ''[BODY] == pat(*"status":"ok"*)''
+      ];
+      alert =
+        slackAlert
+        // {
+          failure-threshold = 4;
+          success-threshold = 2;
+        };
+    })
     (mkTcp {
       name = "NAS2 (SSH)";
       url = "${HOSTS.nas}:22";

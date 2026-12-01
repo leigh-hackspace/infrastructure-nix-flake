@@ -1,3 +1,28 @@
+# MODULE — the door entry system: the backend + frontend units, and the feed the door latch follows.
+#
+# One WebSocket is the whole path from "the space closed" to the lock engaging: this backend subscribes
+# to Home Assistant's `state_changed` and acts on a single entity, `input_boolean.hackspace_open`,
+# pushing a latch state to whichever door devices are connected. Measured 2026-12-01, that socket had
+# been "connected" for 9.7 days while carrying almost nothing, and 12 of the 17 opens and closes in
+# Home Assistant's own history over that window never reached the latch — Slack's Open/Closed notice,
+# the WLED and the fabrication floodlights all kept firing, because those are Home Assistant's own
+# automations, which is why only the door looked broken and why it took a week to notice. The numbers,
+# the client map and what was changed are in `docs/home-assistant-on-services1-2026-11-16.md`, "The
+# door's feed"; the app is `github:leigh-hackspace/door-entry-system` (`management-system/`), whose
+# README carries the same receipt and whose tests are the failure modes.
+#
+# Two things follow for what lives *here*:
+#
+#   - `DE_HOME_ASSISTANT_WS_URL` is **loopback**, not `ha.int.leighhack.org`. The backend and Home
+#     Assistant are the same box; naming the public front door put two nginx hops and the router's
+#     conntrack between the space closing and the latch moving, and a long-lived internal socket is a
+#     different class of name from a page (AGENTS rule 24). Home Assistant runs on the host network
+#     here, so `127.0.0.1:8123` is the app — `machines/services1/services/home-assistant.nix`.
+#
+#   - The backend answers `GET /healthz` on `DE_BACKEND_PORT` with what the feed and the device list
+#     believe, and 503 when the door is not following Home Assistant or no door device is connected.
+#     `common/monitoring-endpoints.nix` asks it every minute, because from outside there is no
+#     difference between "nobody opened the space today" and "nothing can hear anything".
 {
   pkgs,
   specialArgs,
@@ -32,7 +57,9 @@ in {
       DE_FRONTEND_PORT = "8473";
       DE_AUTHENTIK_HOST = "${CONFIG.AUTHENTIK_DOMAIN}";
       DE_AUTHENTIK_CLIENT_ID = "clzfOASFMcArxJ2t4zl9fLRAHypykiHQNcHLHcYK";
-      DE_HOME_ASSISTANT_WS_URL = "wss://ha.int.leighhack.org/api/websocket";
+      # Loopback on purpose: see the header. `ha.int.leighhack.org` answers too, but only by
+      # hairpinning the thing that unlocks the door through `gw`'s nginx.
+      DE_HOME_ASSISTANT_WS_URL = "ws://127.0.0.1:8123/api/websocket";
       DE_SLACK_CHANNEL = "doors";
     };
 
