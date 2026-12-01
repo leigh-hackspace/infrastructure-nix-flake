@@ -33,6 +33,7 @@
 
 mod config;
 mod probe;
+mod preserve;
 mod render;
 
 use common_json::{emit, number_from_int, object, string, string_array, Json};
@@ -177,7 +178,7 @@ fn main() {
         println!("{}: written ({} provider(s) updated)", out_path.display(), outcome.written.len());
     }
 
-    let default = check_default(settings_path.as_deref(), &text);
+    let default = check_default(settings_path.as_deref(), &text, &dropped);
     if let Some(line) = &default {
         println!("  note: {line}");
     }
@@ -197,7 +198,7 @@ fn main() {
         let got = apply(
             path,
             || std::fs::read_to_string(path).unwrap_or_default(),
-            |existing| render::merge_packages(&existing, &pi_packages, &string_list(previous.as_ref(), "managedPackages"), "settings.json"),
+            |existing| preserve::merge_packages(&existing, &pi_packages, &string_list(previous.as_ref(), "managedPackages"), "settings.json"),
             "packages",
             dry_run,
         );
@@ -209,7 +210,7 @@ fn main() {
         let got = apply(
             path,
             || std::fs::read_to_string(path).unwrap_or_default(),
-            |existing| render::merge_keys(&existing, declared, &string_list(previous.as_ref(), "managedWebSearchKeys"), "web-search.json"),
+            |existing| preserve::merge_keys(&existing, declared, &string_list(previous.as_ref(), "managedWebSearchKeys"), "web-search.json"),
             "keys",
             dry_run,
         );
@@ -376,7 +377,7 @@ struct Applied {
 fn apply(
     path: &Path,
     read: impl FnOnce() -> String,
-    merge: impl FnOnce(String) -> render::ManagedFile,
+    merge: impl FnOnce(String) -> preserve::ManagedFile,
     label: &str,
     dry_run: bool,
 ) -> Applied {
@@ -421,6 +422,7 @@ struct Run<'a> {
     changes: Vec<String>,
     managed_packages: Vec<String>,
     managed_web_search: Vec<String>,
+    /// Providers this run removed from `models.json` on the proof in `prune_undeclared_providers`.
     dropped_providers: Vec<String>,
     previous: Option<&'a Json>,
 }
@@ -461,6 +463,10 @@ fn write_status(run: &Run) {
             ),
         ),
         ("written".into(), string_array(run.outcome.written.clone())),
+        (
+            "droppedProviders".into(),
+            string_array(run.dropped_providers.clone()),
+        ),
         ("keptStale".into(), string_array(run.outcome.kept_stale.clone())),
         (
             "droppedProviders".into(),
@@ -490,28 +496,9 @@ fn write_status(run: &Run) {
 /// discovering a different id than the one saved (the engine changed quant, or the
 /// provider id moved). That is worth one line rather than a silent fallback to some
 /// other model at startup.
-fn check_default(settings: Option<&Path>, models_text: &str) -> Option<String> {
+fn check_default(settings: Option<&Path>, models_text: &str, dropped: &[String]) -> Option<String> {
     let settings = settings?;
-    let sdoc = match std::fs::read_to_string(settings).ok().map(|t| common_json::parse(&t)) {
-        Some(Ok(d)) => d,
-        _ => return None,
-    };
-    let provider = sdoc.get("defaultProvider").and_then(|j| j.as_str())?.to_string();
-    let model = sdoc.get("defaultModel").and_then(|j| j.as_str())?.to_string();
-    let mdoc = common_json::parse(models_text).ok()?;
-    let p = mdoc.at(&["providers", &provider])?;
-    let hit = p
-        .get("models")
-        .and_then(|j| j.as_array())
-        .map(|arr| arr.iter().any(|m| m.get("id").and_then(|j| j.as_str()) == Some(model.as_str())))
-        .unwrap_or(false);
-    if hit {
-        None
-    } else {
-        Some(format!(
-            "settings.json wants {provider}/{model}, which this run did not write — /model to pick another, or the engine may be off"
-        ))
-    }
+    render::default_pointer(&std::fs::read_to_string(settings).unwrap_or("".to_string()), models_text, dropped)
 }
 
 fn report(path: &Path) -> i32 {
@@ -568,6 +555,7 @@ fn report(path: &Path) -> i32 {
     }
     for (key, label) in [
         ("keptStale", "kept from last time"),
+        ("droppedProviders", "providers this run dropped (the flake no longer declares them)"),
         ("droppedProviders", "providers this run dropped (the flake no longer declares them)"),
         ("preserved", "not managed here"),
         ("managedPackages", "pi packages the flake owns"),

@@ -242,6 +242,22 @@ pub fn unplanned(plans: &[Combo], cards: &[Card]) -> Vec<(String, String)> {
 /// named it not", which is not `unloaded`'s claim about a model file). A duplicated fact is
 /// not carried twice: `context_window` and `input` are *replaced* by the dialect's names
 /// below, so one number has one home.
+/// Does the request ask for a stream? This is OpenAI's own `"stream": true` field, and it
+/// chooses only *which answer mechanism runs*: a request that does not ask keeps the whole-body
+/// route it always had, and one that does gets a hub that flushes as the engine sends. What is
+/// actually relayed as a stream is decided by the **engine's** `content-type` (`route::pump`),
+/// not here: this field is a request for a shape and the content type is the proof of what was
+/// served, and a hub that decided from the request alone would be asserting a framing for a
+/// body it has not seen yet.
+pub fn stream_requested(body: &str) -> bool {
+    match common_json::parse(body) {
+        Err(_) => {
+            return false;
+        }
+        Ok(doc) => doc.get("stream").and_then(|j| j.as_bool()).unwrap_or(false),
+    }
+}
+
 pub fn items(rows: &[Row], unplanned: &[(String, String)]) -> Vec<Json> {
     let listed: Vec<Json> = rows.iter().map(|r| item(r)).collect();
     // The unplanned half of the outer join (a model an engine answers that no row names):
@@ -560,5 +576,16 @@ mod tests {
         assert_eq!(cold.len(), 2, "the row stays, and the unplanned model is listed");
         assert!(common_json::emit(&cold[0], 0).contains("\"value\":\"unloaded\""));
         assert!(!common_json::emit(&cold[1], 0).contains("\"meta\""), "not routable, so no window offered");
+    }
+
+    #[test]
+    fn only_a_stream_the_request_asks_for_picks_the_streaming_half_of_the_route() {
+        // The field is OpenAI's own, and it chooses only which mechanism answers: the shape
+        // actually relayed is the engine's `content-type` (`route::pump`), measured 2026-12-01
+        // as `text/event-stream` from services2's engine.
+        assert!(stream_requested("{\"model\":\"services2/inkling-2-mini\",\"stream\":true}"));
+        assert!(!stream_requested("{\"model\":\"services2/inkling-2-mini\"}"), "absent is not true");
+        assert!(!stream_requested("{\"stream\":\"yes\"}"), "a string is not a bool");
+        assert!(!stream_requested("not json at all"), "an unreadable body is not a stream");
     }
 }

@@ -115,23 +115,48 @@ confirm:
     fi
     echo "confirmed; timer stopped"
 
-# Undo an unconfirmed switch **now**: `nixos-rebuild switch --rollback` re-activates
-# the generation before the current one, which is the last one confirmed.  Seconds,
-# and no reboot — the alternative is waiting out the five-minute timer, which
-# hard-reboots the box (`sysrq-trigger b`) whether or not you were in the middle of
-# fixing it.  It confirms afterwards so the timer stops: left running, the box would
-# spend five minutes comparing two paths that are now equal, which is harmless but
-# arms a reboot for no reason.  `--rollback` is mutually exclusive with
-# `--flake`/`--file`/`--attr`, so this takes no flake argument on purpose.
+# Undo a switch **now**: re-activate the generation before the running one, which is the last
+# one confirmed. Seconds, and no reboot — the alternative is waiting out the five-minute timer,
+# which hard-reboots the box (`sysrq-trigger b`) whether or not you were in the middle of
+# fixing it. It confirms afterwards so the timer stops: left running, the box would spend five
+# minutes comparing two paths that are now equal, which is harmless but arms a reboot for no
+# reason.
+#
+# **It does not use `nixos-rebuild switch --rollback`, and that is measured, not aesthetic**
+# (2026-12-01, on `gw`, five minutes into a broken `llm-hub`): as root the command dies on
+# `error: file 'nixos-config' was not found in the Nix search path (add it using $NIX_PATH or
+# -I)` while building `config.system.build.nixos-rebuild`, because `--rollback` is mutually
+# exclusive with `--flake`/`--file`/`--attr` and this box has no `NIX_PATH` config source — so
+# the verb for getting out of a bad generation needs the very thing a bad generation may have
+# broken, and fails. The closure being rolled back **is** a complete config already: activate
+# its own `switch-to-configuration`, then move the profile by hand, because a hand-activated
+# closure does not follow the switch (`docs/nix-dev-workflow.md`, the `--set` line) and the boot
+# target would otherwise still be the generation that just broke something.
 #
 # Re-activate the previous generation now, in seconds, instead of being rebooted into it.
 rollback:
     #!/usr/bin/env bash
     set -euo pipefail
-    sudo nixos-rebuild switch --rollback
-    sudo nixos-confirm
+    running=$(readlink -f /run/current-system)
+    prev=""
+    for l in $(ls -1dt /nix/var/nix/profiles/system-*-link 2>/dev/null); do
+        t=$(readlink -f "$l")
+        [ "$t" = "$running" ] && continue
+        prev="$t"
+        break
+    done
+    if [ -z "$prev" ]; then
+        echo "no profile generation other than the running one — nothing to roll back to" >&2
+        exit 1
+    fi
+    echo "=== rolling back"
+    echo "  from  $running"
+    echo "  to    $prev"
+    # Rule 4, same shell invocation, `&&` only: an unconfirmed generation reboots itself.
+    sudo "$prev/bin/switch-to-configuration" switch && sudo nixos-confirm
+    sudo nix-env --profile /nix/var/nix/profiles/system --set "$prev"
     echo "=== now running:"
-    readlink -f /run/current-system
+    readlink -f /run/current-system /nix/var/nix/profiles/system-good
 
 # --- where builds may run ----------------------------------------------------
 #

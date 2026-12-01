@@ -324,6 +324,67 @@ pub fn prune_undeclared_providers(text: &str, endpoints: &[Endpoint], previously
     (emit(&object(top), 2) + "\n", dropped)
 }
 
+/// Does the person's **default pointer** still name something this run left behind?
+///
+/// `settings.json` is a person's file and `defaultProvider`/`defaultModel` are *their*
+/// choice, so this tool may not repair them — same rule as `merge_packages`, touch only
+/// what you can prove you wrote — but a pointer this run broke has to be *said*, because
+/// the alternative is a status line that reads as "fine". Measured 2026-12-01 on `gw` the
+/// morning the three per-engine rows became one: `settings.json` still said
+/// `strata-services2` / `qwen3.8-flash-next-coder-iq1m`, this run had dropped that
+/// provider, and an unqualified `pi` invocation answered from a provider whose model name
+/// is not one of the fleet's at all — quieter than an error, and invisible on the one line
+/// a person reads. The id is not rewritten here; the message says so and names what *is*
+/// there, and `docs/pi-agent-models.md` owns the repair.
+///
+/// The warning is scoped to `dropped` — providers this run removed on the proof above — and
+/// not to "the file has no such provider": a `defaultProvider` pi knows from its own
+/// built-in catalog is legitimately absent from `models.json`, and warning about that
+/// would make the warning a guess about somebody's config.
+pub fn default_pointer(
+    settings_text: &str,
+    models_text: &str,
+    dropped: &[String],
+) -> Option<String> {
+    let sdoc = match common_json::parse(settings_text) {
+        Err(_) => {
+            return None;
+        }
+        Ok(d) => d,
+    };
+    let provider = sdoc.get("defaultProvider").and_then(|j| j.as_str()).unwrap_or("").to_string();
+    if provider.is_empty() {
+        return None;
+    }
+    let model = sdoc.get("defaultModel").and_then(|j| j.as_str()).unwrap_or("").to_string();
+    let mdoc = match common_json::parse(models_text) {
+        Err(_) => {
+            return None;
+        }
+        Ok(d) => d,
+    };
+    let present: Vec<String> = provider_map(&mdoc).keys().map(|k| k.clone()).collect();
+    if dropped.contains(&provider) {
+        return Some(format!(
+            "settings.json's defaultProvider {provider} is a provider this run DROPPED (the flake no longer declares that endpoint), so an unqualified `pi` here is no longer answered by the fleet at all: this tool does not own defaultProvider/defaultModel, so repair the pointer by hand to one of {listed}",
+            listed = present.join(", "),
+        ));
+    }
+    if !present.contains(&provider) {
+        // Somebody else's provider — pi's own catalog, or a hand-written survivor this tool
+        // neither wrote nor may drop. Its models are not this run's to check.
+        return None;
+    }
+    let hit = match mdoc.at(&["providers", provider.as_str(), "models"]) {
+        Some(Json::Arr(list)) => list.iter().any(|m| m.get("id").and_then(|j| j.as_str()) == Some(model.as_str())),
+        _ => false,
+    };
+    if hit {
+        return None;
+    }
+    return Some(format!("settings.json wants {provider}/{model}, which this run did not write — /model to pick another, or the engine may be off"));
+}
+
 /// Rebuild `models.json`. `existing` is the current file's text, if there is one.
 pub fn merge(existing: &str, endpoints: &[Endpoint], reports: &[Report]) -> (String, Outcome) {
     let mut outcome = Outcome::default();
@@ -407,211 +468,10 @@ pub fn merge(existing: &str, endpoints: &[Endpoint], reports: &[Report]) -> (Str
     (emit(&object(top), 2) + "\n", outcome)
 }
 
-/// What one pass did to a file it only **partly** owns.
-///
-/// `models.json` is flake-owned in one place (a provider per declared endpoint) and
-/// person-owned everywhere else, and the two files merged below are the same shape:
-/// `settings.json` holds a person's theme, defaults and hand-added packages, and
-/// `web-search.json` is written *by the extension itself* when someone runs
-/// `/websearch`. So the merge rule has to be as narrow as the providers rule, and it
-/// is: **this run may only change what it can prove it added.**
-#[derive(Debug, Default)]
-pub struct ManagedFile {
-    /// Entries this run added.
-    pub added: Vec<String>,
-    /// Entries this run removed because it had added them and they are no longer
-    /// declared. Nothing else is ever removed.
-    pub removed: Vec<String>,
-    /// Everything worth reading later, including every reason for touching nothing.
-    pub warnings: Vec<String>,
-    /// The text to write, or `None` for *leave this file exactly as it is* — which is
-    /// also what keeps a 15-minute timer from rewriting two files in a home directory
-    /// (and refreshing their mtimes) for no reason.
-    pub text: Option<String>,
-    /// What this run considers its own afterwards. This is the provenance the *next*
-    /// run reads, and it lives in the status file rather than in the managed file:
-    /// neither of those files is ours to mark up.
-    pub managed: Vec<String>,
-}
-
-/// Parse a file we do not fully own. `None` means *do not touch it*, and the reason is
-/// already in `out.warnings`: the only thing worse than a package that did not install
-/// is a person's config file replaced by a guess.
-fn parse_partly_owned(existing: &str, label: &str, out: &mut ManagedFile) -> Option<Json> {
-    if existing.trim().is_empty() {
-        return Some(object(Vec::new()));
-    }
-    match common_json::parse(existing) {
-        Ok(d) => Some(d),
-        Err(e) => {
-            out.warnings.push(format!("{label} is not readable JSON ({e}); leaving it untouched"));
-            None
-        }
-    }
-}
-
-/// Write it, unless writing it would change nothing.
-fn finish(existing: &str, doc: &Json, out: &mut ManagedFile) {
-    let text = emit(doc, 2) + "\n";
-    out.text = if text.trim() == existing.trim() { None } else { Some(text) };
-}
-
-/// The top-level keys of `doc` except those in `skip`.
-///
-/// Order is alphabetical, because `common_json::parse` keys objects through a
-/// `BTreeMap`. That means the *first* write of a hand-written `settings.json`
-/// reorders its keys — the values and their meanings are untouched, and JSON objects
-/// are unordered, but it is a visible change to a file someone else maintains, so it
-/// is written down here and in `docs/pi-web-search.md` rather than discovered there.
-fn kept_keys(doc: &Json, skip: &[&str]) -> Vec<(String, Json)> {
-    match doc {
-        Json::Obj(map) => map
-            .iter()
-            .filter(|(k, _)| !skip.contains(&k.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// `settings.json`'s `packages` list: union in what the flake declares, drop only what
-/// a previous run of this tool added and the flake no longer declares.
-///
-/// Why a merge and not a write: `packages` is the one line of `settings.json` the
-/// flake has any business with. The file also holds `defaultProvider`, `defaultModel`
-/// and `defaultThinkingLevel`, which are a person's, and pi's package declarations are
-/// a plain list — replacing the list would silently uninstall somebody's extension on
-/// the next start.
-pub fn merge_packages(existing: &str, declared: &[String], previously_managed: &[String], label: &str) -> ManagedFile {
-    let mut out = ManagedFile::default();
-    let Some(doc) = parse_partly_owned(existing, label, &mut out) else {
-        return out;
-    };
-    if existing.trim().is_empty() && declared.is_empty() {
-        // Nothing to declare and nothing to preserve: do not invent a settings file.
-        return out;
-    }
-
-    let mut list: Vec<String> = Vec::new();
-    match doc.get("packages") {
-        None | Some(Json::Null) => {}
-        Some(Json::Arr(items)) => {
-            for item in items {
-                match item.as_str() {
-                    Some(s) => list.push(s.to_string()),
-                    None => {
-                        // A package entry that is not a string is something this reader
-                        // does not understand, and re-emitting the array would drop it.
-                        out.warnings.push(format!("{label} has a `packages` entry that is not a string; leaving it untouched"));
-                        return out;
-                    }
-                }
-            }
-        }
-        Some(_) => {
-            out.warnings.push(format!("{label} has a `packages` key that is not an array; leaving it untouched"));
-            return out;
-        }
-    }
-
-    for d in declared {
-        if !list.contains(d) {
-            list.push(d.clone());
-            out.added.push(d.clone());
-        }
-    }
-    // The half that makes removal safe: an entry goes only if a previous run wrote it.
-    // A hand-added copy of the same source is therefore *kept* — the two are
-    // indistinguishable, and keeping the person's is the side that is not a surprise.
-    let stale: Vec<String> = previously_managed
-        .iter()
-        .filter(|p| !declared.contains(p))
-        .cloned()
-        .collect();
-    if !stale.is_empty() {
-        list.retain(|p| !stale.contains(p));
-        out.removed = stale;
-    }
-    out.managed = declared.to_vec();
-    // Only write when the *set* actually changed. A hand-formatted `settings.json`
-    // whose packages are already right must not be re-emitted (re-indented, keys
-    // reordered) by a timer pass that changed nothing: the emitter sorts object keys,
-    // so rewriting a person's file to say the same thing is a diff with no reason in
-    // it. `managed` is still recorded, because that is what makes a later removal
-    // possible at all.
-    if out.added.is_empty() && out.removed.is_empty() {
-        return out;
-    }
-
-    let mut top = kept_keys(&doc, &["packages"]);
-    top.push(("packages".into(), string_array(list)));
-    finish(existing, &object(top), &mut out);
-    out
-}
-
-/// `web-search.json`: the declared keys are set, everything else in the file is copied
-/// through, and a key the flake stops declaring is removed only if this tool put it
-/// there.
-///
-/// The file is mutable by design — the extension persists a person's `/websearch` and
-/// `/curator` choices into it — which is why the same provenance rule applies, and why
-/// this is a copy into the home directory rather than a symlink onto the store: a write
-/// through a symlink onto a read-only store path fails with `EROFS`, and a refusal that
-/// only appears when someone presses a key is the failure shape
-/// `crates/switch-gui/README.md` says a UI must not have.
-pub fn merge_keys(existing: &str, declared: &Json, previously_managed: &[String], label: &str) -> ManagedFile {
-    let mut out = ManagedFile::default();
-    let Some(doc) = parse_partly_owned(existing, label, &mut out) else {
-        return out;
-    };
-    let keys: Vec<(String, Json)> = match declared {
-        Json::Obj(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        _ => Vec::new(),
-    };
-    if existing.trim().is_empty() && keys.is_empty() {
-        return out;
-    }
-
-    let declared_names: Vec<String> = keys.iter().map(|(k, _)| k.clone()).collect();
-    let skip: Vec<&str> = declared_names.iter().map(String::as_str).collect();
-    // Keys the file has that the flake does not name: keep, unless a previous run of
-    // ours wrote them, in which case the flake has withdrawn them.
-    let stale: Vec<String> = previously_managed
-        .iter()
-        .filter(|p| !declared_names.contains(p))
-        .cloned()
-        .collect();
-    let mut top: Vec<(String, Json)> = Vec::new();
-    for (k, v) in kept_keys(&doc, &skip) {
-        if stale.contains(&k) {
-            out.removed.push(k);
-        } else {
-            top.push((k, v));
-        }
-    }
-    // Same rule as `merge_packages`: write only if a declared key is absent or holds a
-    // different value, or a key of ours has to go. Everything else is formatting, and
-    // reformatting a file the extension also writes is a diff nobody can explain.
-    // Computed before `keys` moves into the document.
-    let value_differs = keys.iter().any(|(k, v)| doc.get(k) != Some(v));
-    out.added = declared_names
-        .iter()
-        .filter(|k| doc.get(k).is_none())
-        .cloned()
-        .collect();
-    out.managed = declared_names;
-    if !value_differs && out.removed.is_empty() {
-        return out;
-    }
-
-    top.extend(keys);
-    finish(existing, &object(top), &mut out);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+use crate::preserve::{merge_keys, merge_packages};
     use crate::config::load;
     use crate::probe::Model;
 
@@ -765,6 +625,27 @@ mod tests {
             Some("qwen-coder")
         );
         assert!(outcome.warnings.iter().any(|w| w.contains("keeping the previous model list")), "{:?}", outcome.warnings);
+    }
+
+    #[test]
+    fn a_dropped_default_provider_is_named_and_a_built_in_one_is_not() {
+        // Measured shape, from `gw` on 2026-12-01 after the three per-engine rows became one.
+        let settings = r#"{"defaultProvider":"strata-services2","defaultModel":"qwen3.8-flash-next-coder-iq1m"}"#;
+        let models = r#"{"providers":{"llm-hub":{"models":[{"id":"services2/qwen3.8-flash-next-coder-iq1m","contextWindow":262144}]}}}"#;
+        let line: String = default_pointer(settings, models, &["strata-services2".to_string()]).unwrap_or("".to_string());
+        assert!(line.contains("DROPPED") && line.contains("strata-services2") && line.contains("llm-hub"), "{line}");
+        // Same settings, same models, but this run dropped nothing: the provider is somebody
+        // else's (pi's own catalog, or a hand-written survivor) and its models are not ours to
+        // check. Silent, because a warning here would be a guess.
+        assert_eq!(default_pointer(settings, models, &vec![]), None, "no warning without the proof");
+        // A provider this run *did* write, whose model list no longer carries the default:
+        // the pre-existing message, kept byte-for-byte because a person reads it.
+        let line2: String = default_pointer(
+            r#"{"defaultProvider":"llm-hub","defaultModel":"gone"}"#,
+            models,
+            &vec![],
+        ).unwrap_or("".to_string());
+        assert!(line2.contains("wants llm-hub/gone") && line2.contains("/model to pick another"), "{line2}");
     }
 
     #[test]
