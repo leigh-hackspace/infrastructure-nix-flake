@@ -410,7 +410,10 @@
     # minute (the backend reaps within 70 s of silence and reconnects in 5), and paging for that would
     # be the alert that teaches everyone to ignore the door one.
     (mkHttp {
-      name = "Door entry feed (Home Assistant → latch)";
+      # Plain ASCII on purpose: gatus derives the endpoint's *key* from this name, and it is the only
+      # one of the 42 whose name is not — `→` survives in the dashboard but has to be percent-encoded in
+      # every API path and filter that wants to say which endpoint it is talking about.
+      name = "Door entry feed (Home Assistant to latch)";
       url = "http://${HOSTS.services1}:8472/healthz";
       group = "Infrastructure";
       status = "[STATUS] == 200";

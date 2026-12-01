@@ -24,11 +24,11 @@
       },
       "locked": {
         "dir": "management-system",
-        "lastModified": 1796138239,
-        "narHash": "sha256-hreVsxr90vi8GSQXHe4hxDbTm6n6OOk94LIss4kMzIU=",
+        "lastModified": 1796139893,
+        "narHash": "sha256-cgRzgTK5glDK4WsbR0DewoGwbmmtjaQyyeoGUqIvC9c=",
         "owner": "leigh-hackspace",
         "repo": "door-entry-system",
-        "rev": "d6a44bde71e51a2844b00edc91c44413e35d3d67",
+        "rev": "727779bc3a53babcd1ebca9149ba0ad291add77c",
         "type": "github"
       },
       "original": {
