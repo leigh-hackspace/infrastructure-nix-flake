@@ -345,6 +345,20 @@ pub fn models_from(body: &str) -> Vec<Model> {
                 }
                 None => (Vec::new(), "none".to_string()),
             };
+            // Thinking: `reasoning` is our own key next to llama.cpp's, not one of llama
+            // cpp's (`/models` has no thinking field; the answer lives in `/props chat_template`,
+            // which this socket refuses — see `docs/llm-hub.md`). A caller that answers it
+            // writes the field with its source; a caller that does not leaves both out, and
+            // `None` here is "nobody said", not "does not think".
+            let thinks = item.get("reasoning").and_then(|j| j.as_bool());
+            let thinks_source = match thinks {
+                Some(_) =>
+                    item
+                        .get("reasoning_source")
+                        .and_then(|j| j.as_str().map(str::to_string))
+                        .unwrap_or("v1/models reasoning (source not stated)".to_string()),
+                None => "none".to_string(),
+            };
             out.push(Model {
                 id: id.to_string(),
                 context_window: ctx,
@@ -355,8 +369,8 @@ pub fn models_from(body: &str) -> Vec<Model> {
                 },
                 input,
                 input_source,
-                reasoning: None,
-                reasoning_source: "none".into(),
+                reasoning: thinks,
+                reasoning_source: thinks_source,
                 loaded: item
                     .at(&["status", "value"])
                     .and_then(|j| j.as_str())
@@ -452,6 +466,22 @@ mod tests {
         assert_eq!(m[0].ctx_source, "v1/models meta.n_ctx");
         assert_eq!(m[0].input, vec!["text".to_string()]);
         assert_eq!(m[0].loaded, Some(true));
+    }
+
+    #[test]
+    fn reads_a_reasoning_claim_only_when_the_list_makes_one_and_keeps_its_source() {
+        // Our key next to llama cpp's, not one of llama cpp's: the answer lives in
+        // `/props chat_template`, which the router refuses to answer for several rows at
+        // once (`docs/llm-hub.md`), so the caller that has measured it says so per row.
+        // The second row is the shape that must survive next to it: a row nobody reported
+        // keeps no `reasoning`, because pi's default for an absent field is *not* thinking.
+        let body = r#"{"object":"list","data":[{"id":"services2/qwen","meta":{"n_ctx":262144},"reasoning":true,"reasoning_source":"/props chat_template <think>"},{"id":"services2/inkling","meta":{"n_ctx":65536}}]}"#;
+        let m = models_from(body);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0].reasoning, Some(true));
+        assert_eq!(m[0].reasoning_source, "/props chat_template <think>");
+        assert_eq!(m[1].reasoning, None, "absent, not false");
+        assert_eq!(m[1].reasoning_source, "none");
     }
 
     #[test]

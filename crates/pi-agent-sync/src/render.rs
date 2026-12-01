@@ -273,6 +273,57 @@ fn provider_map(doc: &Json) -> BTreeMap<String, Json> {
     }
 }
 
+/// Drop providers this tool can **prove** the last run wrote, and that this config no longer
+/// declares.
+
+/// This is the mirror of `merge_packages`' rule for `settings.json`, and it needs the same
+/// proof because `models.json` is the same kind of file: a provider nobody wrote is a person's
+/// and stays, and a provider this tool wrote two generations ago is only knowable from the
+/// last run's status file (`written` ∪ `keptStale`) — nothing in `models.json` itself marks
+/// what is ours. Without this rule the endpoint table cannot shrink: dropping a row from
+/// `common/pi-endpoints.nix` would leave that provider's *stale* model list on every box,
+/// which is the hardcoded row the table exists to stop, living one file deeper.
+///
+/// Returns the text to write and the ids it dropped. The text is returned unchanged when
+/// nothing was dropped, so a 15-minute timer still cannot rewrite a file for no reason.
+pub fn prune_undeclared_providers(text: &str, endpoints: &[Endpoint], previously_written: &[String]) -> (String, Vec<String>) {
+    let declared: Vec<String> = endpoints.iter().map(|e| e.id.clone()).collect();
+    let doc = match common_json::parse(text) {
+        Err(_) => {
+            return (text.to_string(), Vec::new());
+        }
+        Ok(d) => d,
+    };
+    let existing_providers = match doc.get("providers") {
+        Some(Json::Obj(map)) => map.clone(),
+        _ => {
+            return (text.to_string(), Vec::new());
+        }
+    };
+    let mut kept: BTreeMap<String, Json> = BTreeMap::new();
+    let mut dropped: Vec<String> = Vec::new();
+    for (id, value) in existing_providers {
+        if !declared.contains(&id) && previously_written.contains(&id) {
+            dropped.push(id.clone());
+        } else {
+            let _ = kept.insert(id.clone(), value);
+        }
+    }
+    if dropped.is_empty() {
+        return (text.to_string(), dropped);
+    }
+    let mut top: Vec<(String, Json)> = Vec::new();
+    if let Json::Obj(map) = &doc {
+        for (k, v) in map {
+            if k != "providers" {
+                top.push((k.clone(), v.clone()));
+            }
+        }
+    }
+    top.push(("providers".into(), Json::Obj(kept.into_iter().collect())));
+    (emit(&object(top), 2) + "\n", dropped)
+}
+
 /// Rebuild `models.json`. `existing` is the current file's text, if there is one.
 pub fn merge(existing: &str, endpoints: &[Endpoint], reports: &[Report]) -> (String, Outcome) {
     let mut outcome = Outcome::default();
@@ -714,6 +765,27 @@ mod tests {
             Some("qwen-coder")
         );
         assert!(outcome.warnings.iter().any(|w| w.contains("keeping the previous model list")), "{:?}", outcome.warnings);
+    }
+
+    #[test]
+    fn a_provider_the_last_run_wrote_and_this_config_drops_is_dropped_once() {
+        // The rule that lets `common/pi-endpoints.nix` shrink at all. The proof is the last
+        // run's status file (`written` ∪ `keptStale`): an entry nobody can prove was this
+        // tool's is a person's and stays, exactly as a hand-written package does in `settings.json`
+        // — otherwise a retired endpoint leaves a stale model list on every box, which is the
+        // hardcoded row this table exists to stop, one file deeper.
+        let existing = r#"{"providers":{"strata":{"models":[]},"llm-hub":{"models":[]},"hand":{"models":[]}},"$schema":"s"}"#;
+        let (text, dropped) = prune_undeclared_providers(existing, &[ep("llm-hub")], &["strata".to_string()]);
+        assert_eq!(dropped, vec!["strata".to_string()], "{dropped:?}");
+        let doc = common_json::parse(&text).unwrap();
+        assert!(doc.at(&["providers", "strata"]).is_none(), "{dropped:?}");
+        assert!(doc.at(&["providers", "hand"]).is_some(), "a hand-written provider survives");
+        assert_eq!(doc.get("$schema").unwrap().as_str(), Some("s"), "the other top-level keys survive");
+        // Idempotent, and the timer's other half: nothing to drop means the same text back,
+        // so `main.rs`'s `text.trim() == existing.trim()` still prints `unchanged`.
+        let (again, none) = prune_undeclared_providers(&text, &[ep("llm-hub")], &["strata".to_string()]);
+        assert!(none.is_empty(), "{none:?}");
+        assert_eq!(again.trim(), text.trim(), "and nothing was rewritten");
     }
 
     #[test]

@@ -144,7 +144,23 @@ fn main() {
     }
 
     let existing = std::fs::read_to_string(&out_path).unwrap_or_default();
-    let (text, outcome) = render::merge(&existing, &endpoints, &reports);
+    // The last run's provenance, read **before** anything is written: the providers this run
+    // may remove are exactly the ones the last run can be *proved* to have written, and the
+    // only record of that is the status file that run wrote (`written` ∪ `keptStale`). One
+    // read, shared by both halves below, so the two cannot disagree about what was ours.
+    let previous = read_previous_status(status_path.as_deref());
+    let mut previously_written: Vec<String> = string_list(previous.as_ref(), "written");
+    previously_written.extend(string_list(previous.as_ref(), "keptStale"));
+    let (merged, outcome) = render::merge(&existing, &endpoints, &reports);
+    // An endpoint the flake stopped declaring leaves a *stale* provider in `models.json`
+    // unless this run drops it, and dropping it is only allowed on the proof above — a
+    // hand-written provider survives, exactly as a hand-written package does in
+    // `settings.json`. See `docs/pi-agent-models.md` for why the table is allowed to shrink.
+    let (text, dropped) = render::prune_undeclared_providers(&merged, &endpoints, &previously_written);
+    for id in &dropped {
+        let verb = if dry_run { "would drop" } else { "dropped" };
+        println!("  {verb}s the provider {id}: the flake no longer declares that endpoint");
+    }
     for w in &outcome.warnings {
         println!("  note: {w}");
     }
@@ -171,7 +187,7 @@ fn main() {
     // this run fail: the failure mode they are guarding against is a person's config,
     // not a missing search tool. The status file carries what each now holds, which is
     // the provenance the next run reads and what `just pi-agent-status` prints.
-    let previous = read_previous_status(status_path.as_deref());
+    // `previous` was read above, before the merge, for the same reason.
     let mut warnings: Vec<String> = default.iter().cloned().collect();
     let mut changes = Vec::new();
     let mut managed_packages = Vec::new();
@@ -213,6 +229,7 @@ fn main() {
         changes,
         managed_packages,
         managed_web_search,
+        dropped_providers: dropped,
         previous: previous.as_ref(),
     });
 
@@ -404,6 +421,7 @@ struct Run<'a> {
     changes: Vec<String>,
     managed_packages: Vec<String>,
     managed_web_search: Vec<String>,
+    dropped_providers: Vec<String>,
     previous: Option<&'a Json>,
 }
 
@@ -440,6 +458,10 @@ fn write_status(run: &Run) {
         ),
         ("written".into(), string_array(run.outcome.written.clone())),
         ("keptStale".into(), string_array(run.outcome.kept_stale.clone())),
+        (
+            "droppedProviders".into(),
+            string_array(run.dropped_providers.clone()),
+        ),
         ("preserved".into(), string_array(run.outcome.preserved.clone())),
         // What this run now owns in the two files it merges. The next run reads these
         // back as the only entries it is allowed to remove, so they are load-bearing
@@ -539,6 +561,7 @@ fn report(path: &Path) -> i32 {
     }
     for (key, label) in [
         ("keptStale", "kept from last time"),
+        ("droppedProviders", "providers this run dropped (the flake no longer declares them)"),
         ("preserved", "not managed here"),
         ("managedPackages", "pi packages the flake owns"),
         ("managedWebSearchKeys", "web-search.json keys the flake owns"),

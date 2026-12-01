@@ -8,6 +8,12 @@
 # with pi. `machines/services1/services/slack-agent.nix` renders `agentOrder` into
 # the file `slack-agent --endpoints-file` is handed.
 #
+# One row here is not an engine: `llm-hub` is `crates/llm-hub` on `gw`, whose menu rows *are*
+# the engines. It lives in this table so the consumers cannot disagree about that address either
+# — pi dials it as one endpoint (`common/pi-endpoints.nix` keeps one row for the three
+# in-network engines rather than three), and `slack-agent` deliberately does not: its row
+# carries `agent = false`, and the reason is in the row's own note.
+#
 # ## What must never appear in this file
 #
 # **A model id.** Every row is a URL; the id, the context window and the modalities
@@ -41,6 +47,27 @@ let
   agentOrder = ["strata-services2" "strata" "strata-services3"];
 
   endpoints = {
+    "llm-hub" = {
+      name = "llm.int (the inference router — every card, one endpoint)";
+      shortName = "llm.int (router)";
+      baseUrl = "https://llm.int.leighhack.org/v1";
+      note = ''
+        Not an engine: `crates/llm-hub` on `gw`, whose menu rows *are* the engines — it answers
+        `/v1/models` with `<box>/<pack>` ids that carry each row's own `meta.n_ctx`, and it
+        switches the card a name asks for before it forwards. One URL therefore reaches every
+        in-network card, which is why `common/pi-endpoints.nix` has one row for the three
+        engines instead of three (`docs/pi-agent-models.md` owns that table).
+
+        `agent = false`: `slack-agent` walks `agentOrder` and takes the **first answer**, which
+        is a decision about which engine answers best. This endpoint refuses exactly that
+        decision — a bare name with two answers is a 404 naming both (`docs/llm-hub.md` §8) —
+        so pointing the bot here would move the choice from the bot's order into the flake,
+        silently, and would put a queue depth and a model switch in front of a bot that already
+        has its own failover. The per-engine rows below stay, and stay in `agentOrder`, for that
+        consumer.'';
+      agent = false;
+    };
+
     "strata-services2" = {
       name = "Strata (services2, RTX 3060)";
       shortName = "services2 (RTX 3060)";

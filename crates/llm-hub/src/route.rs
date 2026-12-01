@@ -410,6 +410,8 @@ mod tests {
             context_window: Some(262144),
             context_source: "v1/models meta.n_ctx".into(),
             input: vec!["text".into()],
+            reasoning: None,
+            reasoning_source: String::new(),
             asked_unix: Some(1),
             node_state: None,
         }

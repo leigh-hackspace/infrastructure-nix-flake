@@ -73,6 +73,12 @@ pub struct Row {
     pub context_window: Option<u64>,
     pub context_source: String,
     pub input: Vec<String>,
+    /// Whether an engine said this pack's chat template renders a thinking block, and the
+    /// field it came out of (`/props chat_template <think>` measured on the card). `None` is
+    /// *no engine said*, which is not "does not think": pi's own default is "not reasoning", so
+    /// a `false` invented here would turn four thinking models off silently.
+    pub reasoning: Option<bool>,
+    pub reasoning_source: String,
     /// The instant the *measured* half was asked; `None` when there is no measured half.
     pub asked_unix: Option<u64>,
     /// What the box itself said, verbatim from its controller: `loaded`, `idle`, `dead`.
@@ -139,6 +145,14 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
             // starts an engine names it with the pack id it serves, so the two tables meet
             // without either one holding a model id (`common/llm-plans.nix`'s header).
             let model = card.and_then(|k| k.models.iter().find(|m| m.id == c.pack));
+            // Thinking is a per-row fact here for the same reason the window is: the engine
+            // said it about the model it is running, and this socket answers rows whose engines
+            // are not running. `Row.reasoning` is therefore `None` for a row nothing reported,
+            // and `item` leaves the field out rather than writing `false`.
+            let (reasoning, reasoning_source) = match model {
+                Some(m) => (m.reasoning, m.reasoning_source.clone()),
+                None => (None, String::new()),
+            };
             let (state, context_window, context_source, input) = match model {
                 Some(m) => (
                     match m.loaded {
@@ -165,6 +179,8 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
                 context_window,
                 context_source,
                 input,
+                reasoning,
+                reasoning_source,
                 asked_unix: card.map(|k| k.asked_unix),
                 node_state: None,
             }
@@ -267,6 +283,21 @@ fn item(r: &Row) -> Json {
         let caps: Vec<String> = r.input.iter().map(|s| s.to_string()).collect();
         pairs.push(
             ("architecture".to_string(), object(vec![("input_modalities".to_string(), string_array(caps))])),
+        );
+    }
+    // Whether the models here think, and the field that said so. This is the one piece of
+    // §1's per-engine evidence that `GET /props` cannot carry to a client of *this* socket —
+    // that endpoint states one loaded model's settings and this socket answers several rows
+    // whose engines are not running — so pi's reader (`common-rs/llm::models_from`) reads it
+    // here instead, and `docs/pi-agent-models.md`'s `reasoning` ladder loses its `/props`
+    // rung rather than its answer. Absent when nothing said, never `false`.
+    if let Some(thinks) = r.reasoning {
+        pairs.push(("reasoning".to_string(), boolean(thinks)));
+        pairs.push(
+            (
+                "reasoning_source".to_string(),
+                string(if r.reasoning_source.is_empty() { "not reported" } else { r.reasoning_source.as_str() }),
+            ),
         );
     }
     if let Some(s) = status_of(r) {
@@ -481,6 +512,33 @@ mod tests {
         assert!(!json.contains("\"meta\""), "{json}");
         assert!(json.contains("\"state\":\"absent\""), "{json}");
         assert!(json.contains("\"load_ms\":1000"), "the declared cost survives the miss");
+    }
+
+    #[test]
+    fn the_thinking_claim_travels_with_the_row_that_reported_it_and_not_with_the_others() {
+        // pi's reader takes an absent `reasoning` as *not* thinking, so the row that never
+        // reported one keeps the field out; the row that did reports it with the field it came
+        // out of, which is `/props chat_template` measured on the card. This socket cannot ask
+        // a client that question itself — one `/props` body is one loaded model's settings —
+        // which is why the answer rides on the row instead.
+        let plans = vec![combo("b2/q", "b2", "qwen"), combo("b2/ink", "b2", "ink")];
+        let thinks = Model{
+            id: "qwen".to_string(),
+            context_window: Some(262144),
+            ctx_source: "v1/models meta.n_ctx".to_string(),
+            input: vec!["text".to_string()],
+            input_source: "v1/models architecture.input_modalities".to_string(),
+            reasoning: Some(true),
+            reasoning_source: "/props chat_template <think>".to_string(),
+            loaded: Some(true),
+        };
+        let rows = items(&join(&plans, &vec![card("b2", vec![thinks])]), &Vec::new());
+        let warm = common_json::emit(&rows[0], 0);
+        let cold = common_json::emit(&rows[1], 0);
+        assert!(warm.contains("\"reasoning\":true"), "{warm}");
+        assert!(warm.contains("\"reasoning_source\":\"/props chat_template <think>\""), "{warm}");
+        assert!(!cold.contains("\"reasoning\""), "the cold row keeps the field out, not a no");
+        assert!(cold.contains("\"state\":\"not reported\""), "{cold}");
     }
 
     #[test]

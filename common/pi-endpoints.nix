@@ -43,102 +43,65 @@ let
 in {
   # The provider id is the key, and it is load-bearing in two places: pi's
   # `settings.json` `defaultProvider` names it, and `pi-agent-sync` replaces a provider
-  # *by id*, so renaming one is a user-visible change and not a cosmetic one.
-  "strata" = {
-    name = (endpoint "strata").name;
-    baseUrl = (endpoint "strata").baseUrl;
+  # *by id*, so renaming one is a user-visible change and not a cosmetic one. It is also why
+  # the rows below are allowed to shrink at all: `pi-agent-sync`'s
+  # `prune_undeclared_providers` drops a provider the *last run* can be proved to have written
+  # (its status file's `written` ∪ `keptStale`) and that this table no longer declares, so a
+  # retired row cannot leave a stale model list on every box. A provider that proof does not
+  # reach — hand-written, or one written before the proof existed — stays, which is the same
+  # guarantee `merge_packages` gives for a person's `settings.json`.
+  #
+  ## One row for the three in-network engines (2026-12-01)
+  #
+  # The per-box rows are gone: `llm-hub` answers all three cards from one URL, and its menu
+  # carries the facts each row used to have to state — the id (`<box>/<pack>`, so pi's picker
+  # can still name the card a request lands on), the window (`data[].meta.n_ctx`, per row, and
+  # the pair that makes this table exist: the same Coder pack reports 262,144 on one card and
+  # 131,072 on another), and the modalities. What is declared below is therefore only pi's own
+  # dialect claims. Measured 2026-12-01 through the door, receipts in `docs/llm-hub.md` §8.
+  #
+  # Three consequences of the merge, each one deliberate:
+  #
+  #  * **One endpoint, one failure domain.** A hub that is down takes pi's menu with it, where
+  #    a door row that still proxies to a live engine used to keep its own provider. The engines
+  #    are still reachable — `common/llm-endpoints.nix` keeps the per-engine rows, and
+  #    `slack-agent` still walks them — it is pi's answer that changes, and the visible symptom
+  #    is `keptStale` with the previous menu, not an empty one.
+  #  * **A divisor, not an output limit.** `maxTokensDivisor` is per provider and the window is
+  #    per row, so this provider now answers three windows with one policy. A quarter, not the
+  #    module's eighth: the eighth of 131,072 is 16384, which is not enough for pi's context
+  #    compression to summarise a long session in one reply — the caller that needs the ceiling
+  #    most — and every row here used to get 32768 (two of them from the eighth of 262,144, the
+  #    third from `strata-services3`'s own quarter). A quarter reproduces all three numbers and
+  #    keeps `maxTokensMax`'s 32768 as the ceiling, so a later window bump still cannot promise
+  #    an output nobody waits for. `docs/pi-agent-models.md` owns the policy; see also the
+  #    walk-back that a `max-context` change costs an absolute number.
+  #  * **One `compat` block for every row pi may dial, with provenance per engine.** The block
+  #    below is measured against services2's engine and against aibox's, *inherited* for
+  #    services3 (same binary, same pack, the Pascal card being the one variable no arm of
+  #    services2's tuning ever ran), and **never measured at all for the Inkling pack**, which
+  #    has never been driven from pi — a different engine binary on services2's own box. One
+  #    block for four rows is the un-measured claim this file's header warns about; `docs/follow-ups.md`
+  #    owns the item that either measures Inkling from pi or splits the row. Widening it because
+  #    the router answers OpenAI-style requests is not the same thing as having driven it: pi's
+  #    own guidance (and this file's rule) is to describe verified differences only.
+  #
+  # Thinking is *not* declared here, and does not need to be: `/props` is refused on this socket
+  # (one `/props` body is one loaded model's settings), so the answer moved onto the row —
+  # `crates/llm-hub/src/plan.rs` carries the card's measured `/props chat_template <think>` with
+  # its source, `common-rs/llm::models_from` reads it, and a row nothing reported still has no
+  # `reasoning` field, which is pi's "not reasoning" default rather than a claim.
+  "llm-hub" = {
+    name = (endpoint "llm-hub").name;
+    baseUrl = (endpoint "llm-hub").baseUrl;
     note = ''
-      aibox's Radeon iGPU, the full 125B IQ2_XS: `machines/aibox/strata.nix`, and the
-      door row `strata2.int.leighhack.org` in `common/front-door.nix` (`strataBearer =
-      true`, which is what makes `apiKey` a placeholder). Two names because there are
-      two engines; `strata` is this one and `strata` in `common/int-dns.nix`'s terms is
-      services2's.'';
-    compat = {
-      supportsStore = false;
-      supportsDeveloperRole = false;
-      supportsReasoningEffort = false;
-      supportsUsageInStreaming = true;
-      supportsStrictMode = false;
-      maxTokensField = "max_tokens";
-      thinkingFormat = "qwen-chat-template";
-    };
-    thinkingLevelMap = {
-      off = "off";
-      minimal = null;
-      low = "low";
-      medium = "medium";
-      high = "high";
-      xhigh = null;
-      max = null;
-    };
-  };
-
-  "strata-services2" = {
-    name = (endpoint "strata-services2").name;
-    baseUrl = (endpoint "strata-services2").baseUrl;
-    note = ''
-      services2's CUDA engine, the Coder IQ1_M: `machines/services2/strata.nix` and its
-      door row. This endpoint is offline more often than the others — the box's RAM is
-      the engine's and it is stopped to build things — which is the case
-      `pi-agent-sync`'s keep-the-previous-model-list rule exists for.'';
-    compat = {
-      supportsStore = false;
-      supportsDeveloperRole = false;
-      supportsReasoningEffort = false;
-      supportsUsageInStreaming = true;
-      supportsStrictMode = false;
-      maxTokensField = "max_tokens";
-      thinkingFormat = "qwen-chat-template";
-    };
-    thinkingLevelMap = {
-      off = "off";
-      minimal = null;
-      low = "low";
-      medium = "medium";
-      high = "high";
-      xhigh = null;
-      max = null;
-    };
-  };
-
-  "strata-services3" = {
-    name = (endpoint "strata-services3").name;
-    baseUrl = (endpoint "strata-services3").baseUrl;
-    note = ''
-      services3's CUDA-12/sm_61 engine, the same Coder IQ1_M pack as
-      `strata-services2` (`machines/services3/strata.nix`). It replaced that box's
-      llama.cpp on 2026-11-21, which is why the provider id moved: the old
-      `llama-services3` row pointed at a Vulkan llama-server that no longer runs.
-
-      Expect the lowest rates of the three Strata engines and the slowest first
-      token — an 11 GB Pascal card holding a little of a 23 GiB expert arena, with
-      the rest in RAM and on the NVMe. It exists because the box is here and the
-      card would otherwise be idle; it is not the endpoint to pick when a session
-      needs to be quick. Same API and same key contract as the other two (the door
-      injects `strata_api_key`, so `apiKey` here is a placeholder).
-
-      **`compat` and `thinkingLevelMap` below are inherited from
-      `strata-services2`, not measured here**: same engine binary, same Coder IQ1_M
-      pack, so the claim is 'the same dialect on a slower card' — and the card is the
-      one variable no arm of services2's tuning ran on. That is the one `compat` block
-      in this table whose provenance is inference rather than measurement, and
-      `docs/follow-ups.md` carries the item that closes it.'';
-
-    # **One quarter of the window, so that this row yields the same 32768-token output
-    # budget as every other row here.** It is the only row whose engine answers `n_ctx`
-    # 131072 (`--max-context` in `machines/services3/strata.nix`, a VRAM choice on an
-    # 11 GB Pascal card) where the other two report 262144 for the same pack, so the
-    # fleet default of one eighth gave it 16384 while everything else got 32768 — and
-    # 16384 is not enough for pi's context compression to summarise a long session in
-    # one reply, which is the caller that needs the ceiling most.
-    #
-    # `maxTokensDivisor` rather than `maxTokens = 32768`: that module's own comment
-    # names 65536 as the one-line walk-back if the engine logs its `LOW: requests may
-    # stall` expert-cache warning, and an absolute 32768 would then be *half the
-    # window*, with `render.rs`'s `.min(ctx)` guard no longer catching it. A quarter
-    # tracks the walk-back; a written number cannot. `maxTokensMax` stays at the
-    # module default of 32768, so a later bump of this box's context still cannot
-    # promise an output nobody waits for.
+      `crates/llm-hub` on `gw` — not an engine. It answers the menu of `common/llm-plans.nix`
+      (three cards, four rows today) and switches the card a qualified id names before it
+      forwards, through the door's own row for that card, so no key lives here: the door row for
+      `llm.int.leighhack.org` is `direct` (upstream is this hub's loopback socket), and the
+      engine rows keep injecting `strata_api_key` on the `via` name the hub dials. Ask
+      `just llm-hub-status` / `just llm-hub-probe` for what it saw, and
+      `docs/llm-hub.md` §8 for the receipt.'';
     maxTokensDivisor = 4;
     compat = {
       supportsStore = false;
