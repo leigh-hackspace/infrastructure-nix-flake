@@ -87,6 +87,30 @@ in {
     hostNames = [HOSTS.services3];
     publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICEUwlnQnO5m1rTpxH/VKCXL9VoaROvBRY4eQvwHyACO";
   };
+  # services4, adopted 2026-12-03.  Scanned from services1 with
+  # `ssh-keyscan -T 5 -t rsa,ed25519 10.3.1.191` — the address the box was answering on at
+  # the time, since it arrived on a dynamic lease and `10.3.1.23` was silent — and
+  # cross-checked, byte for byte, against `sudo cat /etc/ssh/ssh_host_{ed25519,rsa}_key.pub`
+  # on the box itself, which is the rule the services3 entry above states: a pinned key from
+  # a scan alone is the thing this table exists to avoid.  They are the box's own keys, dated
+  # `Dec 2 22:46` by the installer's first boot, and nothing in this flake declares
+  # `services.openssh.hostKeys`, so the switch that renames the box leaves them alone.
+  #
+  # **These bytes were read at `.191` and are pinned to `.23`.** That is deliberate — the
+  # table keys on `common/hosts.nix`, so the pin has to be right for the address every other
+  # box will dial — and it means the pin is unverified against the address it names until the
+  # box takes its reservation.  Re-verify after that deploy with `just known-hosts`, which
+  # must print these same two bytes at `10.3.1.23`; a mismatch after the move means something
+  # else answers `.23`, which is the fault the `ip neigh … INCOMPLETE` reading in
+  # `common/hosts.nix` was taken to rule out before the address was claimed.
+  "services4-rsa" = {
+    hostNames = [HOSTS.services4];
+    publicKey = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDPno7Q/kzKbSTKHgnH6LasjS2+gsehwd/ZCpsscjID+wIafRxihAJ5JElLb+ducmzK1jUuMdCiJmRz2qRgbFqU2iCMn6wYvlMoKndM6Xh57YZXrTS3O9FsGhTQ9dqVv5KHxSnZ4kez0xH+AOxOz8ZecsospZrKnqdIqabnrcIqR2rB+tbkEcuh0PxzDYHIeESmA0Uj2zNJVsFPiA3AzbWrfCYolQ8sc2gRoDi9gSO9O+OadJ7iaNMmrNdLtklnfHvRc9xK356SqhfOgY4H5QHfi0epeWyTMbHamm65IkW2o8wZGWmqh4GhWxTsbcm/2hvztZzvU3MPub1Ldc4xEJ7yd+VGLXsKP2VcPsw/62hbTqtyNtCKyTltc0R/2Hw8geidcFdVjoE2kSnianfr0LWhXCkUedPHKEZFvksG1sWMIWi652KkUbZ5Dt+oEWfUZRVH41240DJmEeiKOXE7rtUJiod2aIIYVl997fjLTCVMAmtDejJsPyKF2ypC6akyQnix8pMN7myXU7M3GValW2eC3L2TpaAsU/UC/g4+jglBTOqJd9Nzo1Qsy0mYeN+cc3NydySWSx0GfBZUgnKlnZ7oVKqlm02/xBORLogAWHqXaotDpxP8wGhdcI+uwnoi8JymRi/7pI2VAn3Au7LoIRWxuXwts0upGX8OPzV+cbhPuQ==";
+  };
+  "services4-ed25519" = {
+    hostNames = [HOSTS.services4];
+    publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAnw69/Lvz7d90q2qvE/wurhN9orjfYjA0HKzOuUu+UC";
+  };
   "aibox-rsa" = {
     hostNames = [HOSTS.aibox];
     publicKey = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCam5Ma/6m7t/ZBwOLOnFUdbMguNYbt6KZnDHTC7q5hsb5wbyH1rXznOd6LiN+8xUM/9zK/+TVpD1gW0w2YoekmlH+3qQ8hM4dG3GInsr57kMeWK6yhGLtv6Y/b5O2yXoQI14BwD6CCVt6cciPPdzRyL9AonowkDOY0IllRFe62+lY7VXdlM7+tqWzlSrpFg6Byb8MsTXSCgeXfl249aCFjkYXyr3rD9CEvy6l+q0rmo19CYUMYxXasZ+4gttBFcQzaV/kzB3uzGDapPHmkvpcm9UzDirSJWeWq4Y+1YdrcsmKJ6M7u81MktpzD4XhiWzXmi/LD5gGRTDqC7+HaIG6krJDT1lrCOFhbB5N/dSYwrWx0z8CoOmNa23nqHZQBL8OgMeY/lPjrr7rKf2UtZ9jyj/YxwL4tIndHyGkJGAfUp/MfVyTExWwtLysujla5uKcMRtcQLPegVv98dAmAn87td2ifAodkZels9AJ1ZGIRySC0vItUkmyzJ+lFrNlm8F2uXu/+9JWn/hrvTs/DSWs1BvlNHQNgXB5HRa4PM4PQPMu7fVxaLUSWBbzSqSSV1kgLkt5cuNK0rlOor1oMTyQoN/pM/DYCG0QRIR8j1of770DWs9AgOrJFnF5imAhw1fjSaB9YXeVumNXGEpnSbEseaq7SkbCcoIGjp3AXEX9Bdw==";

@@ -2,8 +2,10 @@
 # NAS client: the NFS mounts, their automount units, and the `wait-for-nas`
 # gate that NAS-dependent services order themselves against.
 #
-# Imported for the boxes that mount the NAS (services1, services2, services3, aibox) in
-# flake.nix — never for gw, which is the thing the NAS's DNS depends on.  A machine
+# Imported for the boxes that may mount the NAS (services1, services2, services3,
+# services4, aibox) in flake.nix — never for gw, which is the thing the NAS's DNS depends
+# on.  Inert on a box that declares no exports, which is what services4 is today: the whole
+# config block is `mkIf (cfg.exports != [])`.  A machine
 # declares its shares in `machines/<name>/hardware-configuration.nix`:
 #
 #   infra.nas.exports = [

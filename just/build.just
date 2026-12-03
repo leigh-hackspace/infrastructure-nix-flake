@@ -103,7 +103,7 @@ pending-reboot machine="":
         echo "=== $(hostname)"; bash -c "$probe"
     else
         case "{{ machine }}" in
-            services1|services2|services3|aibox|gw) ;;
+            services1|services2|services3|services4|aibox|gw) ;;
             *) echo "unknown machine: {{ machine }}" >&2; exit 2 ;;
         esac
         case "{{ machine }}" in gw) hkey=router ;; *) hkey="{{ machine }}" ;; esac
@@ -155,7 +155,7 @@ noChroot machine="":
         bash -c "$probe"
     else
         case "{{ machine }}" in
-            services1|services2|services3|aibox|gw) ;;
+            services1|services2|services3|services4|aibox|gw) ;;
             *) echo "unknown machine: {{ machine }}" >&2; exit 2 ;;
         esac
         case "{{ machine }}" in gw) hkey=router ;; *) hkey="{{ machine }}" ;; esac
@@ -219,9 +219,9 @@ check-build machine="all": (_disk-headroom "60") _build-host-guard
     set -euo pipefail
     target="{{ machine }}"
     case "$target" in
-        all) machines=(services1 services2 services3 aibox gw) ;;
-        services1|services2|services3|aibox|gw) machines=("$target"); just _disk-headroom 20 >/dev/null ;;
-        *) echo "unknown machine: $target — expected all, or one of services1 services2 services3 aibox gw" >&2; exit 2 ;;
+        all) machines=(services1 services2 services3 services4 aibox gw) ;;
+        services1|services2|services3|services4|aibox|gw) machines=("$target"); just _disk-headroom 20 >/dev/null ;;
+        *) echo "unknown machine: $target — expected all, or one of services1 services2 services3 services4 aibox gw" >&2; exit 2 ;;
     esac
     sudo -n mkdir -p /nix/var/nix/gcroots/check-build
     for m in "${machines[@]}"; do

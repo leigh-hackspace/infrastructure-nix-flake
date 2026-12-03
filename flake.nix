@@ -404,6 +404,32 @@
         modules = commonModules ++ [./machines/services3];
       };
 
+      # The fourth services box, adopted 2026-12-03, and read `machines/services4/README.md`
+      # before assuming what that name means yet — the sentence is borrowed from services3's
+      # block above because it is the true thing to say about a box whose name is a place in a
+      # sequence rather than a job.
+      #
+      # It arrived as a **fresh NixOS 26.05 desktop install** (SDDM + Plasma 6 + Firefox +
+      # CUPS, hostname `nixos`, a dynamic VLAN-225 lease at `10.3.1.191`, uid 1000, `nix-command`
+      # not even enabled) holding nothing: no previous fleet, no home directory worth keeping,
+      # no model files.  So the first switch of this machine is a role change with nothing to
+      # preserve but its host keys, and its own README records what was on the disk when that
+      # was decided — because "adopt it" is only safe while that reading is true.
+      #
+      # It gets the full `commonModules` set and nothing else: no `pkgsConfig`, no overlays,
+      # no `extraArgs'`, and **no `./nvidia.nix`** — its GPU is a GT218 [GeForce 210] that
+      # predates every driver branch this flake carries, and it is in the box only because the
+      # i7-5820K has no iGPU (the card and the reasoning are in its README's hardware table).
+      # It builds for itself like every box since 2026-11-23.  What it does **not** get, with
+      # the reason written where the decision lives rather than discovered later: a row in
+      # `machines/gw/ups.nix`'s `shutdownTargets` (nobody has established which socket strip
+      # its PSU lead is in), a `common/monitoring-endpoints.nix` row (no service of its own to
+      # check — the router's Servers-tab dial is the channel that measures it), and a `*.int`
+      # name, which is a pair of door rows (AGENTS.md rules 14 and 24) rather than a box one.
+      services4 = mkSystem {
+        modules = commonModules ++ [./machines/services4];
+      };
+
       aibox = mkSystem {
         # `piRoomSys` because this box serves that image: machines/aibox/netboot.nix
         # reads its build tree (kernel, initrd, kernel params, squashfs store) and
@@ -584,6 +610,14 @@
       # a VLAN id that is not in the first table or one address claimed twice is a
       # client that gets the wrong address rather than a build failure.
       network-tables = asCheck "network-tables" (import ./machines/gw/lib/check-network-tables.nix);
+
+      # Every hand-maintained list of the fleet's machines — the `just` recipes' whitelists
+      # and `all)` loops, `just known-hosts`' address list, the router's `--servers`,
+      # services1's scrape rows, `common/ssh-hop.nix`, and the network-table check's own
+      # `HOSTS.<name>` list — knows about every machine in `flake.nix`.  Added with
+      # `services4` on 2026-12-03, after the exercise of writing its name into nine files by
+      # hand; `common/check-machine-lists.nix`'s header states what a green run does not prove.
+      machine-lists = asCheck "machine-lists" (import ./common/check-machine-lists.nix);
 
       # The klippy/print state tables read out of crates/moonraker-exporter still match
       # the Grafana value mappings and the Prometheus alert numbers generated from them.

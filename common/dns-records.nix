@@ -387,6 +387,28 @@
     macs = ["70:8b:cd:a8:50:bc"];
     clientIds = [];
   };
+  # services4, adopted 2026-12-03 — see `common/hosts.nix` for the four readings that
+  # established `.23` is free and `machines/services4/README.md` for the box.
+  #
+  # `clientIds` is empty because the router's lease for this MAC at arrival carried only the
+  # default `01:<mac>` client-id (`1796339647 38:2c:4a:72:49:ae 10.3.1.191 nixos
+  # 01:38:2c:4a:72:49:ae`), which is not a separate identity — unlike services1's and
+  # aibox's rows above, which need their `00:02:…` ids because something on those boxes asks
+  # with one.
+  #
+  # `ipv6 = []` for the same honest reason services2's and services3's rows are empty, and it
+  # is the trap this file's header is about: at arrival the box held four addresses in
+  # VLAN 225's two advertised /64s and **none** of them were MAC-derived (they are
+  # privacy-extension addresses, so they rotate), so there is no number this row could pin
+  # and the box could own.  A pinned IPv6 nobody owns is a hang for a client that prefers
+  # `AAAA`, not a wrong answer.
+  services4 = {
+    vlan = 225;
+    ipv4 = "10.3.1.23";
+    ipv6 = [];
+    macs = ["38:2c:4a:72:49:ae"]; # the board's wired I218-V (`e1000e`)
+    clientIds = [];
+  };
 
   # --- VLAN 227: the workshop's own block, 10.3.14.x ------------------------
   workshop = {

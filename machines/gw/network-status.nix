@@ -233,9 +233,14 @@ in {
         # `crates/network-status/src/servers.rs` reads only a reply, and the row
         # prints the refusal verbatim.  The measurement, and what opening the
         # other two binds would cost, are in docs/ups-and-fleet-shutdown.md §8.
+        # services3 has since opened its own (`machines/services3/status.nix`), and services4
+        # arrives already open (`machines/services4/status.nix`) for a reason worth stating:
+        # adding a row to the list below while the box leaves `:8088` on loopback is how a
+        # machine joins this tab as a refusal, which is the state this comment exists to
+        # explain.
         ++ [
           "--servers"
-          (lib.concatStringsSep "," (map (n: "${n}=${HOSTS.${n}}") ["services1" "services2" "services3" "aibox" "nas"]))
+          (lib.concatStringsSep "," (map (n: "${n}=${HOSTS.${n}}") ["services1" "services2" "services3" "services4" "aibox" "nas"]))
           "--status-port"
           "8088"
           "--status-timeout"

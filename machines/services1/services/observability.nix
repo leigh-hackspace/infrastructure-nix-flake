@@ -209,20 +209,24 @@ in {
       # Every machine, by fixed IP (common/hosts.nix). The exporters bind 0.0.0.0,
       # so this box scrapes itself the same way it scrapes the others — there is no
       # "127.0.0.1 = this machine" special case any more, which is what keeps the
-      # instance labels comparable across the four.  services3 is in the list on the
+      # instance labels comparable across the five.  services3 is in the list on the
       # same terms as the others on both sides of its move: it used to answer from the
       # Wi-Fi dongle's lease on VLAN 226 (10.3.2.213) and took a cable onto wired VLAN 225
       # (10.3.1.22) on 2026-11-25, and the rows read `HOSTS.services3`, so the scrape
       # address followed the row by itself. A scrape is by address, not by block, either
       # way — the router routes between the blocks — but a scrape is only answered once
       # the box is switched onto the address the row names, which is why these rows went
-      # quiet for one deploy of this change.
+      # quiet for one deploy of this change.  **The same silence is expected for
+      # services4**, added 2026-12-03: its rows are live the moment that box takes
+      # 10.3.1.23, and red until then, which is a deploy ordering rather than a fault —
+      # read `just cache-status`/the box's own :9100 before believing the target list.
       {
         job_name = "node";
         static_configs = [
           {targets = ["${HOSTS.services1}:9100"];}
           {targets = ["${HOSTS.services2}:9100"];}
           {targets = ["${HOSTS.services3}:9100"];}
+          {targets = ["${HOSTS.services4}:9100"];}
           {targets = ["${HOSTS.aibox}:9100"];}
         ];
       }
@@ -232,6 +236,7 @@ in {
           {targets = ["${HOSTS.services1}:9558"];}
           {targets = ["${HOSTS.services2}:9558"];}
           {targets = ["${HOSTS.services3}:9558"];}
+          {targets = ["${HOSTS.services4}:9558"];}
           {targets = ["${HOSTS.aibox}:9558"];}
         ];
       }
@@ -241,6 +246,7 @@ in {
           {targets = ["${HOSTS.services1}:9633"];}
           {targets = ["${HOSTS.services2}:9633"];}
           {targets = ["${HOSTS.services3}:9633"];}
+          {targets = ["${HOSTS.services4}:9633"];}
           {targets = ["${HOSTS.aibox}:9633"];}
         ];
         # SMART queries can be slow on large/degraded disks.

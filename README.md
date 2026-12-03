@@ -77,7 +77,7 @@ Two things bite, and both are load-bearing:
 - **`just check`, not `nix flake check`.** The bare flake idiom *builds* — the devShells, `packages.strata`, `strata-cuda` and `whisper-ws`, ~10 minutes on a lock bump — and a build on `gw` is a compile on the box that answers DNS for the network. `just check` runs the standalone assertion evals, `nix fmt -- --check`, and `nix flake check --no-build`. **That last step is not eval-only in practice**: evaluating the machines reads a derivation (the crane SPA source stubs — the lock-file half closed 2026-10-25), so on a flake source nothing has evaluated yet it needs one trivial source copy, and `--no-build` refuses to do it. Which means it fails on *any* box with a cold store for that source, and permanently on `gw`, which refuses builds by design — so `just check` **skips it on `gw` and prints why**, and `just check-eval` (the evals + format, no machine evaluated) is the router's real gate. A green `just check` on `gw` therefore covers less than a green one on aibox; say so when you quote one. `docs/nix-dev-workflow.md`, "Closed 2026-10-25", has the class, the honest detector, and the decision not to buy the dependency wiring that would close it. The build-shaped recipes (`just check-build`, `just test`, `just clippy`, `just build-frontend`, `just filestore-*`, `just switch-gui-test`, `just network-status-test`) refuse to run on `gw` via `_build-host-guard`. `nix develop` itself now builds nothing — the pinned wasm-bindgen-cli that the five Dioxus bundles need lives in `nix develop .#wasm`, which is a cargo build on a cold box — so `nix develop` at least is safe on the router.
 - **Confirm in the same shell invocation as the switch.** Every deployable machine sets `system.autoRollback.enable = true`: activating arms a five-minute timer that reboots into the last *confirmed* generation. `just switch` chains `sudo nixos-confirm` with `&&` for exactly that reason; a confirm in a later session can mark the old generation good, and a confirm of a failed activation disarms the only safety net. `readlink /run/current-system /nix/var/nix/profiles/system-good` prints equal paths when the box is safe.
 
-Then, when anything is built rather than just evaluated, `just check-build` (`nix build` of all five deployable machines' system toplevels — compiles everything, activates nothing, writes no boot entry; it is *not* `nixos-rebuild dry-build`, which builds nothing). Budget ~75 min for a nixpkgs bump.
+Then, when anything is built rather than just evaluated, `just check-build` (`nix build` of all six deployable machines' system toplevels — compiles everything, activates nothing, writes no boot entry; it is *not* `nixos-rebuild dry-build`, which builds nothing). Budget ~75 min for a nixpkgs bump.
 
 ## Applying Config
 
@@ -112,6 +112,18 @@ Experimental machine with LLMs and Stable Diffusion. Was the network's build mac
 Path: `machines/services2`
 
 Strata's CUDA engine on the RTX 3060, plus its own status dashboard. Its RAM is the engine's; it was the network's build machine until 2026-10-17, and every box has built for itself since 2026-11-23. See [README.md](machines/services2/README.md) and [STRATA.md](machines/services2/STRATA.md).
+
+### Services 3
+
+Path: `machines/services3`
+
+Strata's CUDA-12 engine on the GTX 1080 Ti (`strata3.int`), on a box that came off **another fleet** and had to be moved onto a cable: [README.md](machines/services3/README.md) is the worked example of adopting and relocating a machine — the arrival reading, the account that a first switch would have deleted, the bad DIMM, the trunk-port experiment that had to run *before* the deploy, and the two lists (`shutdownTargets`, a GitHub deploy key) a box is deliberately absent from until something is established about it.
+
+### Services 4
+
+Path: `machines/services4`
+
+The fourth services box, adopted 2026-12-03: an ASUS X99 / i7-5820K workstation that arrived as a fresh NixOS 26.05 **desktop** install on a dynamic lease and now answers `10.3.1.23` on wired VLAN 225 — with **no service role yet**, deliberately, so its name is a place in a sequence rather than a claim about a job. [README.md](machines/services4/README.md) owns the arrival reading, the name-and-address decisions, the fact that its switch port carries VLAN 225 *untagged* (unlike every other services box, and `machines/services4/networking.nix` asserts it), and the deploy order the first switch needs (reservation on `gw` first, sops age key and hop key before activation, uid 1000 → 1234 before the switch, and a boot after it).
 
 ### The router
 

@@ -25,6 +25,25 @@
   # machine that has one address.  Nothing in this flake dials 10.3.2.213 any more;
   # the receipts for the old arrangement are history (`git log -- common/hosts.nix`).
   services3 = "10.3.1.22";
+  # The fourth services box, adopted 2026-12-03: an ASUS X99 workstation (i7-5820K, 6c/12t,
+  # 24 GiB, a 500 GB 960 EVO) that arrived as a **fresh NixOS 26.05 desktop install** on a
+  # dynamic lease under the hostname `nixos`, holding nothing worth keeping.  The box is
+  # `machines/services4/README.md`'s; this row is only its address.
+  #
+  # `.23` is the next free slot after services3's `.22` and it was checked four ways from
+  # `gw` before it was claimed (that README's "The address" section has the readings): no
+  # row here, no reservation, no lease in the `.20-.30` band, and `ip neigh show
+  # 10.3.1.23` **INCOMPLETE** — the router's own test for an address nobody owns.  Like the
+  # rows above it, it sits outside VLAN 225's dynamic range (10.3.1.150-.253), so the
+  # reservation costs the pool none of its own addresses.
+  #
+  # What is different from services3, whose comment above is the receipt for the other case:
+  # this box's switch port carries VLAN 225 **untagged**.  The proof is the arrival lease —
+  # NetworkManager on the raw NIC, no VLAN child anywhere in `networkctl`, and
+  # `10.3.1.191/24, gateway 10.3.1.1` answered by this router, which only happens if that
+  # cable's untagged path lands in 225 — and it is why `machines/services4/networking.nix`
+  # configures a plain DHCP interface and *refuses* a `vlan225` child in an assertion.
+  services4 = "10.3.1.23";
   aibox = "10.3.1.32";
   router = "10.3.1.1";
   nas = "10.3.1.6";

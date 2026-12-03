@@ -132,7 +132,7 @@ What each answer rules out:
 - **A box ahead on its own commits** → this is the one Phase 0 check that can save work rather than time, because Phase 1 step 2's reset **deletes** it and rule 20's "check `git log -1` before blaming a config change" never asks the question. Every flake box holds this repo, its own copy of the hop key, and (since `498d400`) a working `/etc/ssh/ssh_config` identity — so the engine work of a box is routinely committed *on that box* and never pushed: measured 2026-11-22, **two of the four deployable boxes were ahead** (`aibox` by four `paper printers` commits, `services3` by its whole `strata3.int` engine), and `just deploy` of either would have refused the divergence with a non-obvious error rather than telling you what it was protecting. Probe it in one loop before anything is pushed or reset:
 
   ```bash
-  for m in services1 services2 services3 aibox gw; do
+  for m in services1 services2 services3 services4 aibox gw; do
     a=$(nix eval --impure --raw --expr "let h = import ./common/hosts.nix; in h.$m")
     ssh -o BatchMode=yes -o ConnectTimeout=5 leigh-admin@"$a" \
       "cd ~/Projects/infrastructure-nix-flake && git log --oneline -1"
@@ -269,7 +269,7 @@ If `check-build` fails on one machine, **stop**: fix it, or revert the change, b
 Cheap, cache-warm things worth knowing before you switch (all of these are one eval, and they answer questions that otherwise get asked at 20:00 during an activation):
 
 ```bash
-for m in services1 services2 services3 aibox; do
+for m in services1 services2 services3 services4 aibox; do
   echo -n "$m new-kernel: "
   nix eval --raw ".#nixosConfigurations.$m.config.boot.kernelPackages.kernel.version"
 done; uname -r

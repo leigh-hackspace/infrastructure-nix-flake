@@ -43,7 +43,7 @@ router-known-hosts:
 known-hosts:
     #!/usr/bin/env bash
     set -euo pipefail
-    addrs=$(nix eval --impure --raw --expr 'let h = import ./common/hosts.nix; in builtins.concatStringsSep " " [ h.router h.services1 h.services2 h.services3 h.aibox ]')
+    addrs=$(nix eval --impure --raw --expr 'let h = import ./common/hosts.nix; in builtins.concatStringsSep " " [ h.router h.services1 h.services2 h.services3 h.services4 h.aibox ]')
     ssh-keyscan -T 5 -t rsa,ed25519 ${addrs} 2>/dev/null | grep -v '^#'
 
 # --- github.com's *host* keys, and which boxes can reach github -----------------
@@ -101,7 +101,7 @@ github-host-keys:
 repo-status:
     #!/usr/bin/env bash
     set -euo pipefail
-    addrs=$(nix eval --impure --raw --expr 'let h = import ./common/hosts.nix; in builtins.concatStringsSep " " [ h.router h.services1 h.services2 h.services3 h.aibox ]')
+    addrs=$(nix eval --impure --raw --expr 'let h = import ./common/hosts.nix; in builtins.concatStringsSep " " [ h.router h.services1 h.services2 h.services3 h.services4 h.aibox ]')
     for a in $addrs; do
         timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "leigh-admin@$a" \
             'cd ~/Projects/infrastructure-nix-flake 2>/dev/null || exit 1

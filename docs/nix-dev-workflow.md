@@ -547,7 +547,7 @@ So the fleet's build capacity is now wherever you happen to be standing, and the
 |---|---|---|
 | aibox | `max-jobs = 4`; `nix-daemon` 12 GiB `MemoryHigh` / 18 GiB `MemoryMax`; `MemoryMin = 40G` on `strata.service` | the Strata endpoint |
 | gw | `max-jobs = 2`; `nix-daemon` 3 GiB `MemoryHigh` / 4.5 GiB `MemoryMax` | DNS, DHCP, RA and the front door, in 7 GiB |
-| services1, services2, services3 | nothing declared | their RAM is already theirs |
+| services1, services2, services3, services4 | nothing declared | their RAM is already theirs |
 
 Type the fleet gate where the arithmetic works: **`just check-build` on aibox** — 59 GiB and 12 threads, against services1's 15 GiB, services2's ~1.5 GiB of headroom and a router that refuses it. It is slower there than it was with 12 unbounded jobs and no engine, and that is the trade that was chosen: the endpoint answers, the build queues. The escape hatch for a pass that genuinely needs the RAM is per-boot and visible, `sudo systemctl set-property nix-daemon.service MemoryMax=32G MemoryHigh=24G`, or `systemctl stop strata` for a browser link.
 
@@ -625,7 +625,7 @@ Two things make this cheap rather than an afternoon:
 - **One command does them all, instead of chasing the names.** Evaluating each machine's toplevel derivation path forces every eval-time read in that config, with no build restriction on those forced paths:
 
   ```bash
-  for m in services1 services2 services3 aibox gw; do
+  for m in services1 services2 services3 services4 aibox gw; do
       nix eval ".#nixosConfigurations.$m.config.system.build.toplevel.drvPath" --raw
   done
   ```

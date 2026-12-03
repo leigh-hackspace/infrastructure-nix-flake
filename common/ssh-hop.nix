@@ -130,7 +130,7 @@ in {
   # file after any switch: `/etc/ssh/ssh_config` must carry the `Host` line and the
   # stanza below it (rule 21 — read the rendered file, never evaluate).
   programs.ssh.hosts = {
-    "${HOSTS.services1} ${HOSTS.services2} ${HOSTS.services3} ${HOSTS.aibox} ${HOSTS.router} ${HOSTS.nas}" = {
+    "${HOSTS.services1} ${HOSTS.services2} ${HOSTS.services3} ${HOSTS.services4} ${HOSTS.aibox} ${HOSTS.router} ${HOSTS.nas}" = {
       order = 100;
       IdentityFile = "~/.ssh/agent-hop-key";
       IdentitiesOnly = true;
@@ -184,7 +184,7 @@ in {
   # defaults to the local one) while a `nix copy` to `leigh-admin@…` still died on auth;
   # with `localuser`, root's resolution carries it and the operator's does not.
   programs.ssh.extraConfig = ''
-    Match localuser root host ${lib.concatStringsSep "," (with HOSTS; [services1 services2 services3 aibox router nas])}
+    Match localuser root host ${lib.concatStringsSep "," (with HOSTS; [services1 services2 services3 services4 aibox router nas])}
       IdentityFile /home/leigh-admin/.ssh/agent-hop-key
       IdentitiesOnly yes
   '';

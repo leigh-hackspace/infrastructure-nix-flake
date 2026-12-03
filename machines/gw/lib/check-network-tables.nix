@@ -404,6 +404,12 @@ in
   # not evidence that a flake machine is wired or in the services block —
   # machines/services3/README.md owns that, and the assertion above is only the
   # "the address is reserved" half of it.
+  #
+  # The list is **written out by hand**, which is the one weak point in a file whose whole
+  # purpose is refusing disagreements between tables: a machine added to `common/hosts.nix`
+  # is not automatically covered by this assertion, and nothing tells you.  It grew with
+  # services4 on 2026-12-03 for that reason, and the way to remember it is that this is the
+  # only check in this tree whose subject is the machine list itself.
   assert (
     need
     (
@@ -413,9 +419,9 @@ in
           builtins.any (r: r.ipv4 == a) recordValues
           || builtins.any (v: v.ipv4 == a) VLANS
       )
-      [HOSTS.services1 HOSTS.services2 HOSTS.services3 HOSTS.aibox HOSTS.nas HOSTS.router]
+      [HOSTS.services1 HOSTS.services2 HOSTS.services3 HOSTS.services4 HOSTS.aibox HOSTS.nas HOSTS.router]
     )
-    ''an address common/hosts.nix promises that no reservation answers: ${builtins.toJSON [HOSTS.services1 HOSTS.services2 HOSTS.services3 HOSTS.aibox HOSTS.nas HOSTS.router]}''
+    ''an address common/hosts.nix promises that no reservation answers: ${builtins.toJSON [HOSTS.services1 HOSTS.services2 HOSTS.services3 HOSTS.services4 HOSTS.aibox HOSTS.nas HOSTS.router]}''
   );
   # The generated lines, exercised through the same functions ./dns.nix and
   # ./firewall.nix use rather than a copy of them: the VLAN tag in a dhcp-range

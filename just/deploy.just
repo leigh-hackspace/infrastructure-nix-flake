@@ -228,8 +228,8 @@ deploy machine:
     set -euo pipefail
     machine={{ quote(machine) }}
     case "$machine" in
-        services1|services2|services3|aibox|gw) ;;
-        *) echo "unknown machine: $machine — expected services1, services2, services3, aibox or gw" >&2; exit 2 ;;
+        services1|services2|services3|services4|aibox|gw) ;;
+        *) echo "unknown machine: $machine — expected services1, services2, services3, services4, aibox or gw" >&2; exit 2 ;;
     esac
     # The address is `common/hosts.nix`, not a second copy of it — one table of addresses,
     # which is also what `just known-hosts` reads for the same job.  `gw` is the hostname and

@@ -72,8 +72,8 @@ cache-warm machine="all":
     set -euo pipefail
     machine={{ quote(machine) }}
     case "$machine" in
-        all) machines="services1 services2 services3 aibox gw pi-room-sys" ;;
-        services1|services2|services3|aibox|gw|pi-room-sys) machines="$machine" ;;
+        all) machines="services1 services2 services3 services4 aibox gw pi-room-sys" ;;
+        services1|services2|services3|services4|aibox|gw|pi-room-sys) machines="$machine" ;;
         *) echo "unknown machine: $machine" >&2; exit 2 ;;
     esac
     me=$(hostname)
@@ -234,7 +234,7 @@ check-machines machine="all":
     set -euo pipefail
     want={{ quote(machine) }}
     case "$want" in
-        all) machines="services1 services2 services3 aibox gw pi-room-sys" ;;
+        all) machines="services1 services2 services3 services4 aibox gw pi-room-sys" ;;
         *)
             # Reject a bad name here, in a second. `just check-machines machine=all` is how this
             # was first mistyped (just hands `name=value` to a positional), and the mistake cost a

@@ -71,6 +71,16 @@ check-eval:
     # `nix flake check` step; this is the version that prints which record is wrong.
     echo "=== router network tables (vlans <-> dns-records <-> ACL)"
     nix eval --impure --raw -f machines/gw/lib/check-network-tables.nix
+    # The *machine* lists: `common/hosts.nix` and `flake.nix` know a new box the moment
+    # you write it, and nothing else does.  The `case` whitelists in three recipes, the
+    # `all)` fleet loops, `just known-hosts`' address list, the router's `--servers`,
+    # services1's scrape rows, the hop stanzas and the network-table check's own list are
+    # all hand-maintained, and a box missing from one fails silently — a refused
+    # `just deploy`, a Servers-tab row that does not exist, an address no assertion
+    # covers.  This is the half that runs everywhere; `nix flake check` runs the same
+    # import as `machine-lists`.
+    echo "=== machine lists (hosts.nix <-> the just whitelists, --servers, scrape rows, the hop)"
+    nix eval --impure --raw -f common/check-machine-lists.nix
     # The 802.15.4 radios: zigbee2mqtt's coordinator and a Thread border router are
     # two stacks that each get one dongle, and the kernel numbers USB serial ports in
     # plug order, so a reboot can make the Thread radio the Zigbee coordinator — with
