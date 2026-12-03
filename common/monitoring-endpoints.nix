@@ -98,12 +98,18 @@
       success-threshold = 3;
     };
 
-  # HTTP check. `status` is the status-code condition (default: any 2xx).
-  # `insecure` skips TLS verification (kuma "ignore TLS").
+  # HTTP check. `status` is the list of status-code conditions (default: any
+  # 2xx), and it is a *list* because the only way to AND two conditions in
+  # gatus is to write two list entries — never `&&` inside one string, which is
+  # measured below to be silently always-true.  `insecure` skips TLS
+  # verification (kuma "ignore TLS").
   mkHttp = {
     name,
     url,
-    status ? "[STATUS] >= 200 && [STATUS] < 300",
+    status ? [
+      "[STATUS] >= 200"
+      "[STATUS] < 300"
+    ],
     group ? null,
     alert ? slackAlert,
     insecure ? false,
@@ -121,7 +127,7 @@
       interval = "60s";
       timeout = "10s";
       conditions =
-        [status]
+        status
         ++ extraConditions
         ++ ["[RESPONSE_TIME] < 5000"];
       alerts = [alert];
@@ -201,9 +207,36 @@
   # here because the trap is generic: verify the harness on the known-bad case before
   # believing it on the unknown one.
   #
-  # So the rule is that vocabulary, spelled without a regex on purpose: the first
-  # space-separated token is a key in `[ ]` or `{ }`, the second is one of the six
-  # comparators above, a third token exists, and no backslash is anywhere in the string — a
+  # MEASURED 2026-12-03 on services1, same binary, against a target that answers
+  # **403**, one endpoint per condition (a probe that cannot fail is not a
+  # measurement, so the control row is `== 403`, which came back true):
+  #
+  #   `[STATUS] == 403`                       true    control
+  #   `[STATUS] >= 200` + `[STATUS] < 300`    false   two entries AND correctly
+  #   `[STATUS] < 1000`                       true    numbers compare *numerically*
+  #   `[STATUS] >= 200 && [STATUS] < 300`     **true**  must be false
+  #   `[STATUS] == 200 || [STATUS] == 403`    **false** must be true
+  #
+  # So **a condition holding `&&` or `||` is neither refused nor evaluated**: gatus
+  # validates it, compares the value as a *string* against the whole tail of the
+  # string, and moves on.  `>= 200 && …` is therefore true for every status whose
+  # first digit sorts after `2` — 403, 502, everything — and this repo's own default
+  # `"[STATUS] >= 200 && [STATUS] < 300"` was that row for its whole life, which is
+  # why a switch-gui outage of 5 h 30 min (2026-12-03, `https://switch.int…/healthz`
+  # answering **502** while gatus logged `success=true`) produced no message: the
+  # door's own access log has gatus's request and its 502, and gatus's log has
+  # `success=true` one second later.  Every "down" gatus had ever reported on an
+  # HTTP row was a connection failure or a timeout, never a status code.
+  #
+  # Two consequences, both enforced below rather than trusted: AND-ing is done by
+  # writing separate entries (the row above proves it works), and the grammar check
+  # now demands *exactly* three tokens, so a compound condition cannot be written
+  # at all.  `machines/services1/services/gatus.nix`'s header has the one-off
+  # harness this was measured with.
+  #
+  # So the rule is that vocabulary, spelled without a regex on purpose: exactly
+  # three space-separated tokens, the first a key in `[ ]` or `{ }`, the second one
+  # of the six comparators above, a non-empty third, and no backslash anywhere in the string — a
   # backslash is the signature of the other fault today, `''"[BODY] =~ \"cards\""''`, which
   # Nix renders to the YAML scalar `"[BODY] =~ \"cards\""`: a condition that *begins with a
   # quote character*. `builtins.match` is not used because this pinned Nix refuses `\]` as
@@ -222,7 +255,7 @@
       || (lib.strings.hasPrefix "{" key && lib.strings.hasSuffix "}" key);
   in
     builtins.length parts
-    >= 3
+    == 3
     && bracketed
     && builtins.elem (builtins.elemAt parts 1) comparators
     && builtins.elemAt parts 2 != ""
@@ -393,7 +426,7 @@
     (mkHttp {
       name = "Home Assistant";
       url = "https://ha.int.leighhack.org";
-      status = "[STATUS] == 200";
+      status = ["[STATUS] == 200"];
     })
 
     # The door's feed, not the door's web page.  `doors.int` being green says nothing about whether
@@ -416,7 +449,7 @@
       name = "Door entry feed (Home Assistant to latch)";
       url = "http://${HOSTS.services1}:8472/healthz";
       group = "Infrastructure";
-      status = "[STATUS] == 200";
+      status = ["[STATUS] == 200"];
       extraConditions = [
         ''[BODY] == pat(*"status":"ok"*)''
       ];
@@ -442,7 +475,7 @@
     (mkHttp {
       name = "User Tweaker";
       url = "https://user-tweaker.leighhack.org/metrics";
-      status = "[STATUS] == 200";
+      status = ["[STATUS] == 200"];
     })
     (mkHttp {
       name = "Access API";
@@ -451,7 +484,7 @@
     (mkHttp {
       name = "Hackspace API";
       url = "https://api.leighhack.org/health";
-      status = "[STATUS] == 200";
+      status = ["[STATUS] == 200"];
     })
     (mkHttp {
       # services1's own dashboard, on its LAN name. It used to be

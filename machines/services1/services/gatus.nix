@@ -29,6 +29,28 @@
 #
 # The endpoint list is data in common/monitoring-endpoints.nix; the drift guard
 # that goes with it lives in ./monitoring.nix, where the vhosts are.
+#
+# ## How to measure a condition without touching the running instance
+#
+# Every claim in that file's grammar section was made with the box's own binary and
+# a *copy* of its own config, which is the only harness that can answer "what does
+# gatus think of this condition" — `nix eval` cannot see gatus, and the running
+# instance cannot be edited to find out.  It also has to be run with alerting
+# stripped, or the experiment pages the channel:
+#
+#   C=$(systemctl show gatus.service -p Environment --value | tr ' ' '\n' \
+#        | sed -n 's/^GATUS_CONFIG_PATH=//p')
+#   sed -e '/^alerting:/,/^endpoints:/d' -e 's/^  webhook-url.*//' "$C" > /tmp/q.yaml
+#   # …plus delete every endpoint's `alerts:` list, which validates only against a
+#   # configured provider, and move `web.port` off 8999 so the two can coexist.
+#   GATUS_CONFIG_PATH=/tmp/q.yaml timeout 30 $(systemctl show gatus.service -p ExecStart --value | awk '{print $1}')
+#
+# Read the per-endpoint `success=` lines.  A copy that reports the same verdicts as
+# the live instance on the rows you did not touch is the proof the harness works,
+# and it is not a formality here: this one was believed too early twice, once after
+# its own config-stripping had made the file unparseable (`panic: error parsing
+# config`, which reads as "no endpoints are down" if only the last line is read) and
+# once when a bug in the log reader made 42 logged verdicts look like none at all.
 {
   config,
   lib,
