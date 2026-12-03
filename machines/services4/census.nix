@@ -45,14 +45,16 @@
 #     replaced between `open()` and `read()` — `read()` retries once, and a state file
 #     that will not parse is answered 503 rather than 500.
 #
-# Both units are `DynamicUser`, `ProtectSystem=strict`, `IPAddressDeny=any` and
-# `CapabilityBoundingSet=`: no privileged ports, no writable `/etc`, no CAP_NET_RAW, no
-# outbound route to a public address. `IPAddressAllow=` re-states the `networks` list
-# `common/vlans.nix` yields — the same list `machines/gw/network-status.nix` reads for the
-# same reason — so the kernel enforces what `crates/census/src/rows.rs::may_dial`
-# already refuses to build a job for. That makes the guard two answers to one question
-# rather than one (rule 31's argument reversed): if `networks` is wrong, both halves are
-# wrong together, and only the eval-time check of that table can say which.
+# Both units are `ProtectSystem=strict`, `IPAddressDeny=any` and `CapabilityBoundingSet=`:
+# no privileged ports, no writable `/etc`, no CAP_NET_RAW, no outbound route to a public
+# address. `IPAddressAllow=` re-states the `networks` list `common/vlans.nix` yields — the
+# same list `machines/gw/network-status.nix` reads for the same reason — so the kernel
+# enforces what `crates/census/src/rows.rs::may_dial` already refuses to build a job for.
+# That makes the guard two answers to one question rather than one (rule 31's argument
+# reversed): if `networks` is wrong, both halves are wrong together, and only the eval-time
+# check of that table can say which. Neither unit is `DynamicUser`: both need
+# `/var/lib/census` to keep its owner across a reboot, and `User=` above is why that holds
+# (the reasoning is at the account, below).
 #
 # ## The rows file
 #
@@ -163,6 +165,24 @@
     IPAddressDeny = "any";
     UMask = "0027";
   };
+
+  # The **serving** unit needs one thing the probe does not: loopback. `IPAddressAllow`
+  # filters a unit's own sockets in *both* directions, so `IPAddressDeny=any` plus the VLAN
+  # prefixes alone leaves the page listening on `0.0.0.0:8087` while a `curl
+  # 127.0.0.1:8087` from its own box connects and is never answered. That is how the first
+  # deploy was nearly called a wedged server, when Prometheus — dialling from another box,
+  # i.e. from a permitted prefix — was scraping it happily the whole time. Read it as:
+  # `IPAddressAllow=` is not only an egress list, and a `000` from `curl` on the box itself
+  # is this unit, not the process.
+  #
+  # Loopback is granted to the page only. The probe keeps the narrower set, so nothing that
+  # dials on a timer can reach a local socket at all — including this page, which is the
+  # point: the census must not be its own evidence.
+  serveServiceConfig =
+    sharedServiceConfig
+    // {
+      IPAddressAllow = rows.networks ++ ["127.0.0.0/8" "::1/128"];
+    };
 
   statePath = "/var/lib/census/state.json";
   historyDir = "/var/lib/census";
@@ -358,7 +378,7 @@ in {
       partOf = ["census-probe.timer"];
       wantedBy = ["multi-user.target"];
       serviceConfig =
-        sharedServiceConfig
+        serveServiceConfig
         // {
           Type = "simple";
           # Same one-argument-per-item join as the probe unit: a multi-line `''…''`

@@ -51,7 +51,7 @@ const MAX_JUMPS: usize = 32;
 pub(crate) const RCODE_NOERROR: u8 = 0;
 /// rcode 3: the server says the name does not exist. This is an **answer**, not a
 /// timeout — which is the whole difference between `fail` and `unknown` (see
-/// `check::verdict`).
+/// `verdict::verdict`).
 pub const RCODE_NXDOMAIN: u8 = 3;
 
 /// One resource record from the answer section.
@@ -446,7 +446,7 @@ mod tests {
         assert!(r.tc);
         let addrs: Vec<String> = r.answers.iter().map(|x| x.data.clone()).collect();
         assert_eq!(addrs.len(), 1, "the reply still carries one address");
-        // `check::verdict` turns this flag into `unknown` — "the set is incomplete"
+        // `verdict::verdict` turns this flag into `unknown` — "the set is incomplete"
         // cannot support "the set is wrong" — so the flag is the whole finding.
     }
 

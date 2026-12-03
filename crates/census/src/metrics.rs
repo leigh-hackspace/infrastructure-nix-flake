@@ -9,7 +9,7 @@
 //! a second answer to one question.
 //!
 //! What the metrics **do not** carry: the certificate's days remaining as a number.
-//! `check::verdict` puts it in the row's `measured` ("40 d") and its `evidence`, and the
+//! `verdict::verdict` puts it in the row's `measured` ("40 d") and its `evidence`, and the
 //! state gauge is what a Prometheus rule needs (the threshold is `CERT_WARN_DAYS` in the
 //! code, so the rule that fires is the rule the code fired). A metric re-parsed out of a
 //! rendered string would be a second copy of one number, able to disagree with the row.

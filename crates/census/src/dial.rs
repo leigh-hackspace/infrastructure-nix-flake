@@ -16,7 +16,7 @@
 //!     the pin is the only truth here.
 //!
 //! Nothing in this module decides anything: it returns bytes, a status code, a refusal or
-//! a timeout, and `check::verdict` is what turns those into `ok`/`fail`/`unknown`. That
+//! a timeout, and `verdict::verdict` is what turns those into `ok`/`fail`/`unknown`. That
 //! separation is what makes the semantics testable without a network.
 
 use common_llm::fetch;
@@ -34,7 +34,7 @@ pub enum Tcp {
     Connected,
     /// SYN, RST: **an answer.** The host is up and nothing listens on that port, which
     /// is a different fact from "we never heard from it" — and for an IPv6 address it is
-    /// proof the address is owned by someone (see `check::verdict`'s `V6Reach` arm).
+    /// proof the address is owned by someone (see `verdict::verdict`'s `V6Reach` arm).
     Refused,
     /// Nothing came back inside the timeout. This is `unknown` for every family except
     /// the IPv6-ownership check, where a hang is precisely the fault being looked for.
@@ -80,9 +80,19 @@ pub struct Http {
 /// `--fail`, which is the reason that crate parses the code off stdout.
 pub fn https(curl: &str, url: &str, timeout: Duration) -> Http {
     let f = fetch(curl, url, timeout.as_secs());
+    let code: u16 = f.code.parse().unwrap_or(0);
+    // A status line is an **answer**, whatever it says. `common-rs/llm::fetch` is written
+    // for callers that want a 2xx body, so it fills `error` with `HTTP 404` for anything
+    // outside 2xx — correct for them, wrong here, because the census asks whether the
+    // **door routed the name**, and a 404 proves it did: the name resolved, TLS completed,
+    // the upstream produced a response. Measured 2026-12-03 on the first pass, where that
+    // shape turned 15 served vhosts into `unknown` and hid the one distinction that matters
+    // — a 4xx answered by the upstream against a 502 from the door itself.
+    //
+    // Only `000` (no status at all) is a failure to ask, and then `error` is the reason.
     Http {
-        code: f.code.parse().unwrap_or(0),
-        error: f.error,
+        code,
+        error: if code >= 100 { None } else { f.error },
     }
 }
 
@@ -157,10 +167,29 @@ pub struct Cert {
 /// next block is an intermediate whose expiry says nothing about the name. The `sni` is
 /// what makes the answer checkable by hand: it is in the row's provenance, and it is the
 /// SNI the door routes on.
+/// `openssl s_client -connect`'s `host:port` argument.
+///
+/// An IPv6 literal contains the separator the argument is split on, so `2001:8b0:1d14:225::1:443`
+/// is neither a host nor a port and `s_client` prints no chain at all. The resulting error —
+/// "s_client printed no certificate" — is indistinguishable from the fault the row exists to
+/// catch, which is how both of the door's IPv6 rows came to be red on the first pass while
+/// `openssl s_client -connect [2001:8b0:1d14:225::1]:443` completed the handshake and printed
+/// `subject=CN=*.ai.leighhack.org` on the same box seconds later. Bracketing is what every
+/// other caller of an `addr:port` string here already does for the same reason (`v6`'s
+/// `connect [addr]:22`).
+pub fn connect_target(address: &str, port: u16) -> String {
+    if address.contains(':') {
+        format!("[{address}]:{port}")
+    } else {
+        format!("{address}:{port}")
+    }
+}
+
 pub fn cert(openssl: &str, timeout_bin: &str, address: &str, sni: &str, port: u16, timeout: Duration) -> Cert {
+    let target = connect_target(address, port);
     let secs = timeout.as_secs().max(1).to_string();
     let out = Command::new(timeout_bin)
-        .args(["-k", "2", &secs, openssl, "s_client", "-servername", sni, "-connect", &format!("{address}:{port}")])
+        .args(["-k", "2", &secs, openssl, "s_client", "-servername", sni, "-connect", &target])
         .stdin(Stdio::null())
         .output();
     let stdout = match out {
@@ -410,6 +439,17 @@ mod tests {
                 "{secs}"
             );
         }
+    }
+
+    #[test]
+    fn an_ipv6_literal_is_bracketed_before_it_reaches_an_addr_port_argument() {
+        assert_eq!(connect_target("10.3.1.1", 443), "10.3.1.1:443");
+        assert_eq!(connect_target("2001:8b0:1d14:225::1", 443), "[2001:8b0:1d14:225::1]:443");
+        assert_eq!(connect_target("fd99:dead:beef:225d::1", 443), "[fd99:dead:beef:225d::1]:443");
+        // The unbracketed form is the bug: it is what the first pass sent, and `s_client`
+        // answers it with no certificate rather than with an error, which is why it read as
+        // a network finding instead of a malformed argument.
+        assert_ne!(connect_target("2001:8b0:1d14:225::1", 443), "2001:8b0:1d14:225::1:443");
     }
 
 }

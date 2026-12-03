@@ -54,6 +54,7 @@ mod pass;
 mod rows;
 mod serve;
 mod state;
+mod verdict;
 
 use check::State;
 use common_service::arg;

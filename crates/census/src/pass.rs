@@ -15,7 +15,6 @@
 //! pass: one family's bug cannot be allowed to take the other seven families' answers
 //! with it, and a pass that writes nothing leaves the page silently stale.
 
-use crate::check;
 use crate::check::Action;
 use crate::check::Job;
 use crate::check::Outcome;
@@ -121,7 +120,7 @@ pub fn run(rows: &Arc<Rows>, jobs: Vec<Job>, cfg: &Config) -> (Vec<Row>, u64) {
         let outcome = outcomes[i].clone().unwrap_or_else(|| Outcome::Unavailable {
             why: "the runner produced no outcome for this job".into(),
         });
-        fresh.push(check::verdict(job, &outcome, now));
+        fresh.push(crate::verdict::verdict(job, &outcome, now));
     }
     (fresh, started.elapsed().as_millis() as u64)
 }
@@ -285,15 +284,15 @@ mod tests {
         );
         let job = Job {
             id: "rows/ipv4/a.z".into(),
-            family: check::Family::Rows,
+            family: crate::check::Family::Rows,
             subject: "a.z".into(),
             declared: "10.3.1.2 10.3.1.3".into(),
             source: "rows".into(),
             action: Action::IPv4 { fqdn: "a.z".into() },
         };
         let out = execute(&job, &rows, &Config::default());
-        let row = check::verdict(&job, &out, 1);
-        assert_eq!(row.state, check::State::Fail);
+        let row = crate::verdict::verdict(&job, &out, 1);
+        assert_eq!(row.state, crate::check::State::Fail);
         assert!(row.evidence.contains("2 IPv4 line(s)"), "{}", row.evidence);
     }
 
@@ -304,18 +303,18 @@ mod tests {
                 "networks":["10.3.1.0/24"],"recordsHosts":"10.3.1.2 a.z a","intVhostHosts":"",
                 "reservations":[],"doorRows":[],"hostKeys":[],"sockets":[] }"#,
         );
-        let job = check::jobs(&rows, &std::collections::BTreeMap::new(), 1, 300)
+        let job = crate::check::jobs(&rows, &std::collections::BTreeMap::new(), 1, 300)
             .into_iter()
-            .find(|j| j.family == check::Family::Dns)
+            .find(|j| j.family == crate::check::Family::Dns)
             .expect("a dns job");
-        let row = check::verdict(
+        let row = crate::verdict::verdict(
             &job,
             &Outcome::Unavailable {
                 why: "the runner produced no outcome for this job".into(),
             },
             1,
         );
-        assert_eq!(row.state, check::State::Unknown);
+        assert_eq!(row.state, crate::check::State::Unknown);
         assert!(row.evidence.contains("no outcome"), "{}", row.evidence);
     }
 

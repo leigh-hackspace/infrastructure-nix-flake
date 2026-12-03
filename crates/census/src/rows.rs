@@ -56,7 +56,7 @@ pub struct DoorRow {
     pub fqdn: String,
     pub acl: String,
     /// Whether the `nginx-sso` gate fronts it, which is what decides whether a `401`
-    /// is the expected answer rather than a failure (see `check::expect_for`).
+    /// is the expected answer rather than a failure (see `verdict::expect_for`).
     pub sso: bool,
     pub anubis: bool,
     /// `local`, `origin` or a `proxy_pass` URL — recorded as provenance on the row.
@@ -214,6 +214,29 @@ impl Rows {
                 }
             }
         }
+        out
+    }
+
+    /// Every name the tables map **to** this address, sorted.
+    ///
+    /// The forward direction is one name to many addresses; this is the reverse, and the
+    /// reason it exists is that it is *not* one address to one name. `10.3.1.20` is
+    /// `services1.int.leighhack.org` (a reservation) and `mqtt.int.leighhack.org` (an
+    /// `answeredBy` row, whose whole design is to point a second name at a box that is
+    /// already named) — so a PTR check that demanded one specific name was red on a
+    /// correctly configured router, because a PTR answer is a single name and dnsmasq
+    /// picks which of the declared set to give back. Measured on the first pass, 2026-12-03.
+    ///
+    /// Sorted so the declared string, the page and `/metrics` are stable across passes.
+    pub fn names_for_addr(&self, address: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .expected
+            .iter()
+            .filter(|e| e.addresses.iter().any(|a| a == address))
+            .map(|e| e.fqdn.clone())
+            .collect();
+        out.sort();
+        out.dedup();
         out
     }
 
@@ -620,6 +643,21 @@ mod tests {
         assert!(!in_prefix(&v6, "10.3.1.0/24"));
         assert!(!in_prefix(&v4, "10.3.1.0"), "not a CIDR");
         assert!(!in_prefix(&v4, "nonsense/24"));
+    }
+
+    #[test]
+    fn an_address_can_be_named_twice_and_both_names_are_returned() {
+        // The fixture is the real shape: `services1` from the reservations file and `mqtt`
+        // from the door's `answeredBy`, one address. `dns/ptr/*` reads this, because a PTR
+        // reply is one name and either of these is a correct answer for `10.3.1.20`.
+        let r = Rows::from_json(&json(MINIMAL)).expect("loads");
+        assert_eq!(
+            r.names_for_addr("10.3.1.20"),
+            vec!["mqtt.int.leighhack.org", "services1.int.leighhack.org"]
+        );
+        // Sorted, so the declared string, the page and `/metrics` do not move between passes.
+        assert_eq!(r.names_for_addr("2001:8b0:1d14:225::20"), vec!["services1.int.leighhack.org"]);
+        assert_eq!(r.names_for_addr("10.3.1.99"), Vec::<String>::new(), "an unclaimed address names nothing");
     }
 
     #[test]

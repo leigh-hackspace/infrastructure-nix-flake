@@ -132,7 +132,7 @@ Say this before trusting a green page.
 | DNS wire format (A/AAAA/PTR/SOA, header flags, compression pointers) | `dns.rs` — 200 lines of `u16` reads over a `&[u8]`, bounded by a `pos < len` check at every field, refusing a pointer that points outside the packet rather than looping (`test_truncation_does_not_loop`) |
 | JSON parse and emit | `common-rs/json` (`rows.rs`, `state.rs`, `history.rs`, `check.rs`, `metrics.rs`) |
 | HTTPS GET through the door | `common-rs/llm::fetch` — the `curl` wrapper every other probe here uses, so one flag set decides what a status code means (`docs/authentik-oidc-notes.md`'s `-w '\n%{http_code}'`) |
-| `Host:` for the vhost checks | `common-rs/http` is an **HTTP/1.0 client that refuses an `https://` URL** (its header says so), so `check.rs::expected_status` decides what the row asserts and `dial.rs` passes the host, port and scheme it was given |
+| `Host:` for the vhost checks | `common-rs/http` is an **HTTP/1.0 client that refuses an `https://` URL** (its header says so), so `verdict::expect_for` decides what the row asserts and `dial.rs` passes the host, port and scheme it was given |
 | `ssh-keyscan`, `openssl`, `curl`, `timeout` | `dial.rs` spawns them through `common-service`'s `PATH`, each wrapped in `timeout(1)` (`test_subprocess_is_killed_by_the_bound`), and a child killed by the bound is `Unavailable`, not `Fail` |
 | Age formatting (`12 min`, `2 h`, `stale`) | `page::ago`, the crate's only formatter — one function, so a day/hour/minute boundary cannot differ between the page and `--status` |
 | The page, `/api/*`, `/metrics` | `common-rs/web` (`read_request`, `respond`, `query_params`) — no `json.dumps` in a shell heredoc, no `awk` re-formatting `/proc/net/*` |
@@ -155,13 +155,29 @@ The loader is also the crate's **version gate**: `version: 1` is checked against
 
 ## Tests
 
-`cargo test -p census` — 90-odd unit tests, no network and no `localhost`, because a suite that depends on a resolver is a suite that passes or fails depending on where it runs (`docs/pbx-on-services1-2026-11-16.md`'s `resolv.conf` lesson; `just check` on the router, where no test may build, is the reason these run in CI rather than against a live box). What they cover:
+`cargo test -p census` — 82 unit tests, no network and no `localhost`, because a suite that depends on a resolver is a suite that passes or fails depending on where it runs (`docs/pbx-on-services1-2026-11-16.md`'s `resolv.conf` lesson; `just check` on the router, where no test may build, is the reason these run in CI rather than against a live box). What they cover:
 
 * `dns.rs` — every reply flag (`qr`, `aa`, `tc`, `rcode`), a pointer loop, a pointer past the packet, a label length byte missing, a truncated A record, an AAAA read as 16 bytes, and `test_query_is_a_header_and_one_question` pinning the request bytes (`00 01 01 00 00 01 …` plus the encoded name and the wire qtype) so the wire format cannot drift silently
-* `dial.rs` — `Date` parsing across two month abbreviations, an `openssl` `notAfter` in both spellings (`261231235959Z`, `260101000000Z`), an `X509v3` section that must **not** leak its `Not After` into the leaf read, a subprocess killed by `timeout(1)` reporting `Unavailable`, and an `ssh-keyscan` line with a comment stripped
-* `check.rs` — `NOENT` vs an empty `NOERROR` vs `SERVFAIL` vs a truncated reply vs silence, the `dns/aaaa` timeout-is-the-finding rule, every `door/*` expectation (`lan`→200, `sso`→302 to `login.int`, `anubis`→403, `page`→404, `upstream`→502), the `cert`/`ssh`/`machine` thresholds, and the per-row cadence table
-* `rows.rs` — the schema refusals above, and `may_dial` against a v4 and a v6 prefix
+* `dial.rs` — `Date` parsing across two month abbreviations, an `openssl` `notAfter` in both spellings (`261231235959Z`, `260101000000Z`), an `X509v3` section that must **not** leak its `Not After` into the leaf read, a subprocess killed by `timeout(1)` reporting `Unavailable`, an `ssh-keyscan` line with a comment stripped, and `connect_target` bracketing an IPv6 literal
+* `check.rs` — the job list's shape: which families get which jobs, the per-family cadence (`dns` every pass, `hostkey` every 3rd, `cert` every 12th), a row with no history always being due, and no job dials outside `networks`
+* `verdict.rs` — `NOENT` vs an empty `NOERROR` vs `SERVFAIL` vs a truncated reply vs silence; the `dns/aaaa` timeout-is-the-finding rule and its `v6` mirror; the `vhost` status classes (`4xx` served, `5xx` the door with no upstream, `503` allowed only for an `anubis` row); PTR names compared case-insensitively and against the whole declared set; the `cert` and `hostkey` comparisons; and a job and an answer of different families reporting itself rather than comparing nothing
+* `rows.rs` — the schema refusals above, `may_dial` against a v4 and a v6 prefix, and `names_for_addr` returning both names of an address the tables name twice
 * `state.rs` — the two clocks surviving a merge, a carried row keeping its value, an empty file meaning "no pass yet", and an atomic save's round-trip
 * `history.rs` — day boundaries, `prune` keeping today and refusing a file named `history-notes.jsonl`, and an id with a `/` in it being quoted
 * `pass.rs` — a panicking worker becoming one red `machine/pass` row rather than an exit code
 * `page.rs` — `&` and `<` in an `evidence` string escaping, and the age/since formatters' boundaries
+
+## The first pass: 35 red rows, 35 of them this crate's fault
+
+Deployed and run for the first time on 2026-12-03: **343 facts, 308 ok, 18 fail, 17 unknown, in 388 ms.** Every one of the 35 non-ok rows was a defect in the checker, and none was a fact about the network — which is the whole reason the verdicts are written as tests:
+
+| n | what it claimed | what it actually was |
+| --- | --- | --- |
+| 17 | `dns/ptr` red: table says `Henry-iDrac.int…`, wire says `henry-idrac.int…` | DNS names are case-insensitive (RFC 1035 §2.3.3, RFC 4343). A byte comparison had invented a rule the protocol does not have |
+| 1 | `dns/ptr` red: `10.3.1.20` answered `mqtt.int…`, the table "says" `services1.int…` | The table says **both** — `mqtt` through `int-dns.nix`'s `answeredBy` — and a PTR reply is one name. The declaration is a set (`rows.rs::names_for_addr`) |
+| 15 | `vhost` grey: `HTTP 404` | `common-rs/llm::fetch` reports any non-2xx as an error. Right for its other callers; here a 404 *is* the answer, and an unconfigured `*.int` name does not 404 at all — it never resolves |
+| 2 | `cert` red on both of the door's IPv6 addresses: "s_client printed no certificate" | An IPv6 literal reached `openssl -connect` unbracketed, so it parsed no host and printed no chain; the same box completes the handshake seconds later (`dial::connect_target`) |
+
+Two things worth keeping from it. First, **a first run of a new checker is a hypothesis, not a result**: each of these was only distinguishable from a real fault by reading the answer back against something independent — a browser for the 404, `openssl` by hand for the certificate, `dig` for the names. Second, the failure mode they share is *an expectation this crate invented* rather than one a table states (`2xx 3xx` for an app's root, one name per address, case as a fact), which is the argument for `declared` always naming its table and column.
+
+The pass did not find a network fault on its first run. It is not evidence there isn't one: 308 rows agreed, and the one class that could have caught something new (`vhost`) was the one this crate was reading wrong.
