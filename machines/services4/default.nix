@@ -38,6 +38,17 @@
     # that was established and why adding a `vlan225` child here would strand the box.
     ./networking.nix
 
+    # `services.census` — the fleet's declared network facts (`common/hosts.nix`,
+    # `common/dns-records.nix`, `common/vlans.nix`, `common/int-dns.nix`,
+    # `common/front-door.nix`, `common/ssh-known-hosts.nix`) rendered to one file, and a
+    # timer asking the live network what it answers for each row, with the page and
+    # `/metrics` reporting every contradiction.  The evaluation guards prove the tables are
+    # internally consistent; this is the half that proves a *box* agrees, which no
+    # derivation can ask (AGENTS.md rule 31).  `crates/census/README.md` owns the three
+    # verdict states and what a red row does not mean; `docs/services.md` says why this
+    # box runs it.
+    ./census.nix
+
     # Measured like every other box, by services1's Prometheus
     # (`machines/services1/services/observability.nix` carries the three scrape rows) and by
     # the router's Servers tab.

@@ -128,6 +128,14 @@ check-eval:
     nix eval --impure --raw -f common/check-llm-hub-endpoints.nix
     echo "=== voice platform boundary (core <-> drivers)"
     nix eval --impure --raw -f common/check-platform-boundary.nix
+    # The document `crates/census` reads when it asks the network its own tables' facts:
+    # every `*.int` name has a door row (rules 14 and 24's pair), every `answeredBy`
+    # socket name is `exempt` and has a port to dial at, every host-key label names a
+    # machine `hosts.nix` answers, `localPrefixes` is non-empty, and both `addn-hosts`
+    # bodies parse.  A malformed row makes a verdict *wrong* rather than the build fail,
+    # which is why it is refused here and not only by the crate's loader.
+    echo "=== census rows (tables -> the document the probe compares against the wire)"
+    nix eval --impure --raw -f common/check-census-rows.nix
     # The netd config gw *would* hand the daemon at the cutover: the renderer drops
     # nothing from common/vlans.nix, common/dns-records.nix or common/int-dns.nix (a
     # VLAN with a range and no pool, a front-door name with no record, a reservation

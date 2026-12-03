@@ -63,6 +63,7 @@ members = [
   "common-rs/service",
   "common-rs/web",
   # programs
+  "census",
   "filestore",
   "frigate-monitor",
   "gocardless-dashboard",

@@ -1,0 +1,19 @@
+[package]
+name = "census"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "census"
+path = "src/main.rs"
+
+[dependencies]
+# Zero external crates (house style, see moonraker-exporter and llm-hub): the DNS
+# packet codec in `dns.rs` is the only thing here with a wire format of its own, and
+# writing it is cheaper than adding a resolver dependency to the workspace lock,
+# which is what a new external crate does to every other service's build
+# (crates/Cargo.toml's note on voice-wake).
+common-json = { path = "../common-rs/json" }
+common-llm = { path = "../common-rs/llm" }
+common-service = { path = "../common-rs/service" }
+common-web = { path = "../common-rs/web" }

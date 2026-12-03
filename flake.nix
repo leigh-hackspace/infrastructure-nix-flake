@@ -671,6 +671,14 @@
       # `drivers/` module and a row in the unit, never an edit to the turn logic.
       platform-boundary = asCheck "platform-boundary" (import ./common/check-platform-boundary.nix);
 
+      # The document `crates/census` reads, rendered from the tables it compares against the
+      # wire: every `*.int` name has a door row (rule 24's pair), every `answeredBy` socket
+      # name is `exempt` and has a port to dial, every host-key label names a machine
+      # `hosts.nix` answers, `localPrefixes` is non-empty and both `addn-hosts` bodies
+      # parse.  A malformed row would make a verdict *wrong* rather than the build fail,
+      # which is the failure `common/check-census-rows.nix`'s header argues for refusing.
+      census-rows = asCheck "census-rows" (import ./common/check-census-rows.nix);
+
       # gw's netd configuration as rendered from the tables: the projection drops
       # nothing (a VLAN range with no pool, a front-door name with no record, a
       # reservation with no identifier).  Pure evaluation, so it runs on the router

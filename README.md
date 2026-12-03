@@ -123,7 +123,7 @@ Strata's CUDA-12 engine on the GTX 1080 Ti (`strata3.int`), on a box that came o
 
 Path: `machines/services4`
 
-The fourth services box, adopted 2026-12-03: an ASUS X99 / i7-5820K workstation that arrived as a fresh NixOS 26.05 **desktop** install on a dynamic lease and now answers `10.3.1.23` on wired VLAN 225 — with **no service role yet**, deliberately, so its name is a place in a sequence rather than a claim about a job. [README.md](machines/services4/README.md) owns the arrival reading, the name-and-address decisions, the fact that its switch port carries VLAN 225 *untagged* (unlike every other services box, and `machines/services4/networking.nix` asserts it), and the deploy order the first switch needs (reservation on `gw` first, sops age key and hop key before activation, uid 1000 → 1234 before the switch, and a boot after it).
+The fourth services box, adopted 2026-12-03: an ASUS X99 / i7-5820K workstation that arrived as a fresh NixOS 26.05 **desktop** install on a dynamic lease and now answers `10.3.1.23` on wired VLAN 225. Its first role is `census` — the flake's network tables rendered to one file and asked of the live network on a timer (`machines/services4/census.nix`, `crates/census/README.md`) — which is a *measurement* role: it dials, verifies, and reports, and owns nothing anyone else depends on. [README.md](machines/services4/README.md) owns the arrival reading, the name-and-address decisions, the fact that its switch port carries VLAN 225 *untagged* (unlike every other services box, and `machines/services4/networking.nix` asserts it), and the deploy order the first switch needs (reservation on `gw` first, sops age key and hop key before activation, uid 1000 → 1234 before the switch, and a boot after it).
 
 ### The router
 
