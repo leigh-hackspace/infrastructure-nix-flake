@@ -49,6 +49,13 @@
     # box runs it.
     ./census.nix
 
+    # Qwen4-35B-A3B on llama.cpp, CPU-only, on :8093.  This is the box's first *service* role,
+    # and it is here because the alternative is a 32 GiB machine that runs nothing: the module's
+    # header owns the measured hardware that makes it a trade of quality for "it runs" (no
+    # usable GPU, AVX2-only, `UD-IQ1_S` being the only quant that fits 30 GiB) and the reasons
+    # it is a separate flake input rather than a move of `llama-cpp-upstream` or a Strata unit.
+    ./llm-qwen4.nix
+
     # Measured like every other box, by services1's Prometheus
     # (`machines/services1/services/observability.nix` carries the three scrape rows) and by
     # the router's Servers tab.
@@ -69,4 +76,6 @@
   ];
 
   programs.pi-agent.enable = true;
+
+  services.qwen4.enable = true;
 }

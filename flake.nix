@@ -77,6 +77,35 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # The **third** llama.cpp in this flake, and the same "one input, one job" argument its two
+    # siblings carry.  It exists because `Qwen4-35B-A3B` shipped on **2026-12-04** and every
+    # llama.cpp tree this flake can already build predates it: `llama-cpp` (the K2Horizon fork)
+    # is locked 2026-09-17, `llama-cpp-upstream` 2026-11-15 and nixpkgs' `llama-cpp` 2026-11-29
+    # — so all three refuse the file with an unknown-architecture error rather than serving
+    # something wrong (the identical `lfm3` story `llama-cpp-upstream`'s header tells, arrived
+    # at from the other side: an architecture that did not exist yet at the pin).
+    #
+    # Why not just move `llama-cpp-upstream`, which its own header says "moves services3's
+    # engine and nothing else"?  Because that same header states moving it "owes two edits in
+    # `machines/services3/llama.nix`" — its `npmDepsHash` and its hardcoded `version`, neither
+    # of which any gate checks while that module stays parked (AGENTS.md rule 23) — so updating
+    # it to serve a *different* box on a *different* machine quietly takes on debt against a
+    # parked one.  A dedicated input costs a lock slot and moves nothing else:
+    # `nix flake update llama-cpp-qwen4` changes `services4:8093` alone.
+    #
+    # Tracked on `master` on purpose, like `strata`: this endpoint exists to run a model that is
+    # a week old on a box with nothing on it, and the tree that gained the architecture is the
+    # point.  It is *not* the fleet's tuned engine — `machines/services2/STRATA.md` owns what an
+    # unmeasured engine move costs on a box that matters.
+    #
+    # Re-verify the arch is still in the tree, and which version it declares, with:
+    #   curl -s https://raw.githubusercontent.com/ggml-org/llama.cpp/master/src/llama-arch.cpp | grep -i qwen4
+    #   curl -s https://raw.githubusercontent.com/ggml-org/llama.cpp/master/CMakeLists.txt | grep LLAMA_VERSION_MAJOR
+    llama-cpp-qwen4 = {
+      url = "github:ggml-org/llama.cpp";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     # The software centre the Pi Room netboot image ships in its
     # `environment.systemPackages`.  It used to be an input of that tree's own
     # flake (machines/pi-room-sys, `nixosConfigurations.pi-room-sys` below), which
@@ -152,6 +181,7 @@
     nixpkgs,
     nixos-utils,
     llama-cpp,
+    llama-cpp-qwen4,
     nix-software-center,
     ...
   } @ flakeInputs: let
@@ -427,7 +457,22 @@
       # check — the router's Servers-tab dial is the channel that measures it), and a `*.int`
       # name, which is a pair of door rows (AGENTS.md rules 14 and 24) rather than a box one.
       services4 = mkSystem {
-        modules = commonModules ++ [./machines/services4];
+        modules =
+          commonModules
+          ++ [
+            # The only box that builds from `llama-cpp-qwen4`, through the same one-line
+            # overlay shape aibox uses for `llama-cpp-leigh-vulkan` below (and for the same
+            # reason: the input's package is not in nixpkgs, so `pkgs.llama-cpp-qwen4` has to
+            # be put there).  `./machines/services4/llm-qwen4.nix` reads it as `ExecStart`.
+            {
+              nixpkgs.overlays = [
+                (final: prev: {
+                  llama-cpp-qwen4 = llama-cpp-qwen4.packages.${system}.default;
+                })
+              ];
+            }
+            ./machines/services4
+          ];
       };
 
       aibox = mkSystem {

@@ -1,0 +1,296 @@
+# Qwen4-35B-A3B on `services4` — a CPU-only llama.cpp server, on the box `./README.md` rules out.
+#
+# Why it exists: the box has **32 GiB of RAM** (measured 2026-12-04: `MemTotal: 32773200 kB`,
+# `8 × 4 GiB`, **all eight DIMM slots full**, DDR4-2400, `Error Correction Type: None`), 407 GiB
+# of free NVMe, 12 idle threads and no service role — so the only way it stops being a
+# paperweight is to run the one large model its RAM can hold. The operator asked for it knowing
+# the hardware verdict below; the trade being made is *quality for "it answers"*.
+#
+# What the box is NOT — all read off the live box on 2026-12-04, not off `./README.md`, whose
+# RAM row is stale (it records 23.4 GiB and `DIMM_C1 C2` empty, from the 2026-12-03 adoption;
+# AGENTS.md rule 29's lesson that a doc's "measured on the box" can be quoting an older reading,
+# arrived at again). Do not re-trust that row without `dmidecode -t memory`:
+#
+#   * `01:00.0` is still `10de:0a65` **GT218 [GeForce 210]** bound to `nouveau`, with **no
+#     `/dev/nvidia*`**. Nothing can offload a layer to it (`--n-gpu-layers 0`), and Strata's
+#     supported list (RTX 20–50, RX 7000/9000, RX 6000-experimental, Arc, Apple Silicon, Strix
+#     Halo, DGX Spark) has never carried a Fermi card. So this is a **pure-CPU** run.
+#   * `/proc/cpuinfo` carries `avx avx2 bmi2 f16c fma` and **no `avx512f`, no `avx512_vnni`, no
+#     `amx`** — Haswell-E. That clears ggml's AVX2 floor but caps the CPU kernels at the pre-
+#     AVX-512 tier, which is the other half of why this box is slow rather than merely small.
+#   * quad-channel DDR4-2400 is a ~38 GB/s ceiling, and that is what a 3.8B-active MoE decode
+#     rate divides into. **No tok/s is claimed here**: the number is in the journal
+#     (`journalctl -u qwen4 | grep -E "eval rate"`), and until it is read it is an estimate.
+#
+# Why llama.cpp and **not** the fleet's Strata fork, despite Strata being this network's usual
+# engine for a next-gen Qwen MoE: Strata's newest release is **v0.2.25, 2026-12-03** — one day
+# before Qwen4-35B-A3B shipped (2026-12-04) — and its catalog has no Qwen4-35B-A3B card and no
+# `SQ` pack (`huggingface.co/strata-engine/Qwen4-35B-A3B-Strata` is a 404). Its `qwen4exp` is an
+# **architecture id** that Qwen3.8-Flash-Next's own GGUFs already carry (`terminal/data/
+# gguf_fingerprints.json`: `"arch": "qwen4exp"` for `unsloth/Qwen3.8-Flash-Next-GGUF`), so the
+# string is not evidence that the new model is supported. Day-0 support is upstream
+# (`huggingface.co/blog/qwen4`: llama.cpp, vLLM, SGLang, transformers, MLX), hence upstream
+# llama.cpp here. Re-verify Strata has caught up with:
+#   curl -s "https://api.github.com/repos/Niko1221/Strata/releases?per_page=1" | grep -o '"tag_name": "[^"]*"'
+#   curl -s -o /dev/null -w '%{http_code}\n' https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata
+# and if a Qwen4 pack exists, this unit should move to Strata — its expert-split + PLE-from-SSD
+# design is a better fit for a GPU-less 56B-param MoE than plain llama.cpp.
+#
+# Why a **third** llama.cpp input rather than moving `llama-cpp-upstream`: that input's header
+# in `../../flake.nix` says moving it "owes two edits in `machines/services3/llama.nix`" (its
+# `npmDepsHash` and its hardcoded `version`), which is debt taken on a *parked* module for an
+# unrelated endpoint. `llama-cpp-qwen4` follows the flake's existing "one input, one job"
+# precedent (`llama-cpp`, `llama-cpp-upstream`, `strata`, `strata-inkling`) and moves nothing
+# else: `nix flake update llama-cpp-qwen4` changes this unit alone.
+#
+# Why `UD-IQ1_S`, and the shard trap that decides it. The model is ~35B main parameters **plus
+# ~20.5B Per-Layer N-gram Embedding (PLE) parameters** (~56B total), so the floor for a
+# *complete* GGUF is high: unsloth's variants total 21.3 GB (IQ1_S), 23.4 GB (IQ2_XXS), 28.7 GB
+# (IQ3_XXS), 35.2 GB (Q4_K_M); ggml-org's smallest is Q4_K_M at 36.0 GB. Against **30 GiB
+# available** (`free -h`, measured — 32 GiB minus the OS) the 21.3 GB file is the only one that
+# leaves room for the 2.0 GB MTP drafter, an 8k KV cache and headroom. Note how this was got
+# wrong once while planning: `UD-IQ1_S` is **two** shards (9,752,076,384 + 11,520,258,240
+# bytes), and a Hub listing sorted by file size reports "9.8 GB" — one shard. A plan built on
+# that number thinks the model is a fifth of its real size. `IQ1_S` is a ~1.5-bit class quant:
+# it is the smallest thing that loads, not a recommendation, and the quality cost is the point.
+#
+# Why **unnamed** and LAN-by-address: a `*.int` name is two rows — `common/int-dns.nix` and
+# `common/front-door.nix` — and rule 24's guards pair them, so naming this endpoint is a
+# decision about the door, exactly as `./status.nix` (:8088) and `./census.nix` (:8087) argue
+# for their own pages. Reach it at `http://10.3.1.23:8093/v1`. It is deliberately *not* in
+# `common/llm-hub-endpoints.nix` or `common/pi-endpoints.nix`: those rows are guarded
+# (`common/check-llm-hub-endpoints.nix`) and key on a door name, so adding a nameless box to
+# them is a separate decision with its own guard edit.
+#
+# Weights live **off the store**, like aibox's `/home/leigh-admin/Models` (see
+# `machines/aibox/strata.nix` on why model data is not in a derivation): `/var/lib/qwen4`,
+# fetched by `qwen4-fetch.service` and **size-verified**, because a truncated shard is not an
+# error at load time — it is a corrupt model that may still answer. The size check is the
+# reason the fetch unit exists separately from the server.
+#
+# Verify:
+#   systemctl status qwen4-fetch qwen4
+#   curl -s 10.3.1.23:8093/v1/models | python3 -m json.tool   # the id, meta.n_ctx
+#   curl -s 10.3.1.23:8093/props | python3 -m json.tool       # /props is at the root, not /v1
+#                                                           # (docs/llm-hub.md §1)
+#   curl -s 10.3.1.23:8093/completion -d '{"prompt":"Hello","n_predict":32}'
+#   journalctl -u qwen4 -b | grep -E "load time|eval rate|spec"   # the measured numbers
+{
+  lib,
+  pkgs,
+  config,
+  INFRA,
+  ...
+}: let
+  cfg = config.services.qwen4;
+
+  repo = "unsloth/Qwen4-35B-A3B-GGUF";
+  baseUrl = "https://huggingface.co/${repo}/resolve/main/";
+
+  # Every file is named with its exact byte length, because "it downloaded" is not a check:
+  # `-C -` resumes, a retried `curl` can end on a short file, and llama.cpp loads a truncated
+  # shard as a model rather than as a failure. Sizes read from the Hub API on 2026-12-04.
+  #
+  # The three relative paths are named rather than indexed out of `files` because list indexing
+  # cannot survive this repo's formatter: `files[0]` is re-written to `files [0]`, which Nix reads
+  # as calling a list, and the dotted `files.[0]` is not syntax at all. Two eval failures to learn
+  # that, both caught by `just check-machines` (AGENTS.md rule 3).
+  shard1Rel = "${cfg.variant}/Qwen4-35B-A3B-${cfg.variant}-00001-of-00002.gguf";
+  shard2Rel = "${cfg.variant}/Qwen4-35B-A3B-${cfg.variant}-00002-of-00002.gguf";
+  mtpRel = "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf";
+
+  files = [
+    {
+      path = shard1Rel;
+      bytes = 9752076384;
+    }
+    {
+      path = shard2Rel;
+      bytes = 11520258240;
+    }
+    {
+      path = mtpRel;
+      bytes = 2006805984;
+    }
+  ];
+
+  modelDir = "/var/lib/${cfg.stateDir}";
+  # llama.cpp finds the second shard from the first's `-00001-of-00002` name, so one path is the
+  # whole model.
+  shard1 = "${modelDir}/${shard1Rel}";
+  mtpFile = "${modelDir}/${mtpRel}";
+
+  # Idempotent and resumable: a file already at its expected size is skipped, so a reboot or a
+  # restart of this unit costs nothing, and a half-written one is resumed by `curl -C -` and
+  # then re-checked. Any size mismatch exits 1, and `Restart = "on-failure"` tries again.
+  fetchScript = pkgs.writeShellScript "qwen4-fetch" ''
+    set -euo pipefail
+    ${lib.concatMapStringsSep "\n" (f: ''
+        want=${toString f.bytes}
+        have=$(stat -c%s '${modelDir}/${f.path}' 2>/dev/null || echo 0)
+        if [ "$have" = "$want" ]; then
+          echo "have ${f.path} ($have bytes)"
+        else
+          echo "fetching ${f.path} (have $have, want $want)"
+          mkdir -p "$(dirname '${modelDir}/${f.path}')"
+          curl -fL --connect-timeout 15 --retry 20 --retry-delay 10 --retry-all-errors \
+            -C - -o '${modelDir}/${f.path}' '${baseUrl}${f.path}'
+          have=$(stat -c%s '${modelDir}/${f.path}' 2>/dev/null || echo 0)
+          if [ "$have" != "$want" ]; then
+            echo "INCOMPLETE: ${f.path} is $have bytes, want $want"
+            exit 1
+          fi
+          echo "fetched ${f.path} ($have bytes)"
+        fi
+      '')
+      files}
+    echo "all ${toString (builtins.length files)} weights present at expected size under ${modelDir}"
+  '';
+in {
+  options.services.qwen4 = {
+    enable = lib.mkEnableOption "Qwen4-35B-A3B on llama.cpp (CPU-only)";
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8093;
+      description = "HTTP port. :8087 is the census, :8088 the dashboard, :8091 the router's Servers tab, :8090 frigate-monitor; :8092 is common/netd's undeployed default, so this takes :8093.";
+    };
+
+    stateDir = lib.mkOption {
+      type = lib.types.str;
+      default = "qwen4";
+      description = "systemd `StateDirectory`, hence /var/lib/<name> — the off-store home of the weights.";
+    };
+
+    ctxSize = lib.mkOption {
+      type = lib.types.int;
+      default = 8192;
+      description = ''
+        KV cache budget, not the model's limit. Qwen4-35B-A3B's *native* context is 1M tokens,
+        and a 1M KV cache does not exist on a 30 GiB box that has already spent 23.3 GiB on
+        weights — so the context is capped, and the `meta.n_ctx` the endpoint reports is the
+        honest, small number. Do not raise it past what is left after the weights.
+      '';
+    };
+
+    threads = lib.mkOption {
+      type = lib.types.int;
+      default = 12;
+      description = "nproc on this box (i7-5820K, 6c/12t). Leaving none free is fine: the box runs nothing else.";
+    };
+
+    variant = lib.mkOption {
+      type = lib.types.str;
+      default = "UD-IQ1_S";
+      description = ''
+        The unsloth quant directory. Only the 21.3 GB `UD-IQ1_S` leaves headroom on 30 GiB:
+        `UD-IQ2_XXS` is 23.4 GB and `UD-IQ3_XXS` 28.7 GB, which with the 2.0 GB drafter and the
+        OS exceed RAM. Changing it changes which shard paths `qwen4-fetch` asks for.
+      '';
+    };
+
+    specDraftNMax = lib.mkOption {
+      type = lib.types.int;
+      default = 3;
+      description = "MTP draft tokens per turn. The Qwen post recommends 3 (+22% on an M5 at Q4); on a CPU-only box the verify pass is the cost, so measure before raising it.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    # A system account with a state dir and nothing else: no groups, no shell, no home in
+    # /home. `StateDirectory` creates /var/lib/qwen4 owned by the user, which is where the
+    # weights go and what a `nixos-rebuild --rollback` leaves alone.
+    users.users.qwen4 = {
+      isSystemUser = true;
+      group = "qwen4";
+      home = modelDir;
+      shell = "/run/current-system/sw/sbin/nologin";
+      createHome = false;
+    };
+    users.groups.qwen4 = {};
+
+    # The weights. A oneshot, deliberately NOT wrapped in INFRA.mkNeverGiveUp: that helper
+    # forces `Restart = "always"`, which for a oneshot means re-running a completed download in
+    # a loop. `on-failure` is the right policy here — a size mismatch or a curl retry burn-out
+    # is the failure it retries on.
+    systemd.services.qwen4-fetch = {
+      description = "Fetch Qwen4-35B-A3B ${cfg.variant} weights to ${modelDir}";
+      after = ["network-online.target" "wait-for-network.service"];
+      wants = ["wait-for-network.service"];
+      wantedBy = ["multi-user.target"];
+
+      # A oneshot's rate limit is a *unit* setting: `serviceConfig.StartLimitIntervalSec` is not
+      # an option nixpkgs defines, so setting it there fails the eval outright.
+      startLimitIntervalSec = 0;
+
+      serviceConfig = {
+        Type = "oneshot";
+        User = "qwen4";
+        Group = "qwen4";
+        StateDirectory = cfg.stateDir;
+        RemainAfterExit = true;
+
+        # 21.3 GB on a gigabit link is minutes at best and an hour on a bad one; the rate limit
+        # is off so a flapping WAN retries forever rather than parking the unit.
+        Restart = "on-failure";
+        RestartSec = 60;
+        TimeoutStartSec = 4 * 3600;
+
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        # Read-only except its own state dir, which is where the weights land.
+        ProtectHome = true;
+        ReadWritePaths = [modelDir];
+
+        # `ExecStart` is a `serviceConfig` key, not a unit key — putting it at unit level fails
+        # the eval with "The option `systemd.services.qwen4-fetch.ExecStart' does not exist",
+        # which is what `just check-machines` caught here (AGENTS.md rule 3: no other gate on
+        # this box evaluates a machine at all).
+        ExecStart = fetchScript;
+      };
+    };
+
+    # The server. `INFRA.mkNeverGiveUp` for the same reason as every long-lived unit here: a
+    # model this large can fail its first load because the page cache is cold or the fetch
+    # landed late, and a unit that gives up after five starts is a page that reads "down" until
+    # someone notices (common/systemd.nix's header owns the argument).
+    systemd.services.qwen4 = INFRA.mkNeverGiveUp {
+      description = "Qwen4-35B-A3B (${cfg.variant}) on llama.cpp, CPU-only, :${toString cfg.port}";
+      after = ["qwen4-fetch.service" "wait-for-network.service"];
+      requires = ["qwen4-fetch.service"];
+      wantedBy = ["multi-user.target"];
+
+      serviceConfig = {
+        User = "qwen4";
+        Group = "qwen4";
+        StateDirectory = cfg.stateDir;
+
+        # --n-gpu-layers 0: the GT218 is in the slot for the console and can take no layer.
+        # --flash-attn + q8_0 KV: the only levers that keep an 8k cache small next to 23.3 GB of
+        # weights. --spec-type draft-mtp uses the model's own MTP head (the 2.0 GB drafter)
+        # rather than a second model, which is what makes speculation affordable here at all.
+        # Read the rendered unit back after changing any of these (AGENTS.md rule 10):
+        #   systemctl cat qwen4
+        ExecStart = ''
+          ${pkgs.llama-cpp-qwen4}/bin/llama-server \
+            --model ${shard1} \
+            --model-draft ${mtpFile} \
+            --spec-type draft-mtp --spec-draft-n-max ${toString cfg.specDraftNMax} \
+            --n-gpu-layers 0 \
+            --threads ${toString cfg.threads} \
+            --ctx-size ${toString cfg.ctxSize} \
+            --flash-attn on \
+            --cache-type-k q8_0 --cache-type-v q8_0 \
+            --host 0.0.0.0 --port ${toString cfg.port}
+        '';
+
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ReadOnlyPaths = [modelDir];
+      };
+    };
+  };
+}
