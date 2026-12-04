@@ -14,13 +14,17 @@
   # hostname of `nixos`.  `./README.md` owns the measured hardware, the arrival state, the
   # name and address decisions, and what the first switch takes away.
   #
-  # What it runs so far is the fleet's measuring floor and nothing else: `common/exporters.nix`
-  # (`node`/`systemd`/`smartctl` on :9100/:9558/:9633), its own status dashboard on :8088
-  # (./status.nix — which is also what makes the router's Servers tab answer for this row
-  # rather than refuse), and pi's endpoint sync via `common/pi-agent.nix`.  There is no
-  # service role yet, deliberately: the box has 12 Haswell-E threads, 414 GiB free and no GPU
-  # worth driving, so what it is *for* is a decision with a doc of its own, not a side effect
-  # of being the fourth box to arrive.
+  # What it runs is the fleet's measuring floor, the census, and since 2026-12-04 an inference
+  # endpoint: `common/exporters.nix` (`node`/`systemd`/`smartctl` on :9100/:9558/:9633), its own
+  # status dashboard on :8088 (./status.nix — which is also what makes the router's Servers tab
+  # answer for this row rather than refuse), `./census.nix`, `./llm-qwen4.nix` (`Qwen4-35B-A3B`
+  # on :8093, unnamed), and pi's endpoint sync via `common/pi-agent.nix`.
+  #
+  # It had no service role at adoption, deliberately: the box has 12 Haswell-E threads, no GPU
+  # worth driving and non-ECC RAM, so what it is *for* was a decision with a doc of its own
+  # rather than a side effect of being the fourth box to arrive.  That decision has now been
+  # taken twice — the verifier, then the model — and `./README.md` "What this box is for" owns
+  # both, including the measured 2.02 tok/s that makes the second one a trade rather than a win.
   #
   # It builds for itself, like every box since 2026-11-23 (`common/nix-gc.nix`'s header), and
   # that costs more here than it sounds like: the first switch of this machine has a cold

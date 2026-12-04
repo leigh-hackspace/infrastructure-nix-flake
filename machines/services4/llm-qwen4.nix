@@ -19,8 +19,12 @@
 #     `amx`** — Haswell-E. That clears ggml's AVX2 floor but caps the CPU kernels at the pre-
 #     AVX-512 tier, which is the other half of why this box is slow rather than merely small.
 #   * quad-channel DDR4-2400 is a ~38 GB/s ceiling, and that is what a 3.8B-active MoE decode
-#     rate divides into. **No tok/s is claimed here**: the number is in the journal
-#     (`journalctl -u qwen4 | grep -E "eval rate"`), and until it is read it is an estimate.
+#     rate divides into. **Measured 2026-12-04, first completion off the box:**
+#     `eval time = 11363.94 ms / 24 tokens` = **2.02 tok/s** decode and `1342.16 ms / 5 tokens` =
+#     **3.73 tok/s** prefill, with MTP `draft acceptance = 0.38710 (12 accepted / 31 generated),
+#     mean len = 2.09`. That is the price of a 1.5625 bpw quant decoded by 12 Haswell-E threads:
+#     the model answers correctly ("Paris") and then degenerates into repetition. Re-read the
+#     current figure with `journalctl -u qwen4 -b | grep -E "eval time|prompt eval|acceptance"`.
 #
 # Why llama.cpp and **not** the fleet's Strata fork, despite Strata being this network's usual
 # engine for a next-gen Qwen MoE: Strata's newest release is **v0.2.25, 2026-12-03** — one day
@@ -196,7 +200,20 @@ in {
     specDraftNMax = lib.mkOption {
       type = lib.types.int;
       default = 3;
-      description = "MTP draft tokens per turn. The Qwen post recommends 3 (+22% on an M5 at Q4); on a CPU-only box the verify pass is the cost, so measure before raising it.";
+      description = "MTP draft tokens per turn. The Qwen post recommends 3 (+22% on an M5 at Q4); on a CPU-only box the verify pass is the cost, so measure before raising it. Measured here at n=3: 0.387 acceptance, mean len 2.09.";
+    };
+
+    alias = lib.mkOption {
+      type = lib.types.str;
+      default = "qwen4-35b-a3b-iq1s";
+      description = ''
+        The name `/v1/models` reports. Without `--alias`, llama.cpp answers with the **filesystem
+        path** (`/var/lib/qwen4/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf`), which is
+        what it did on the first deploy: legal, and useless to anything keying on a model id —
+        `crates/common-rs/llm` reads that field to build pi's `models.json` and `llm-hub`'s cards
+        (`docs/pi-agent-models.md`: an id is *discovered*, never hand-written, so the engine has
+        to say something a person would type).
+      '';
     };
   };
 
@@ -307,6 +324,7 @@ in {
         ExecStart = ''
           ${pkgs.llama-cpp-qwen4}/bin/llama-server \
             --model ${shard1} \
+            --alias ${cfg.alias} \
             --model-draft ${mtpFile} \
             --spec-type draft-mtp --spec-draft-n-max ${toString cfg.specDraftNMax} \
             --n-gpu-layers 0 \
