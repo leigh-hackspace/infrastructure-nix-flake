@@ -283,15 +283,19 @@ in {
   };
 
   # Tools one expects on a Linux server, and the USB ones are the point: `lsusb`
-  # was missing on this box because `common/tools.nix` is deliberately not
-  # imported here (its wait-for-network unit reads the NAS). The rest are the
-  # diagnostic verbs this router's own incidents keep needing: `ethtool` for a
-  # NIC's negotiated speed, `usb-devices`/`lsusb -t` for the phone, `uhubctl`
-  # for a port power cycle, `socat`/`nc` for a socket, `mtr`/`traceroute` for a
-  # path, `iftop`/`iotop` for what is moving.
+  # was missing on this box because `common/tools.nix` is deliberately not imported
+  # here (its wait-for-network unit reads the NAS). The diagnostic verbs this router's
+  # own incidents keep needing — `ethtool` for a NIC's negotiated speed, `mtr` for a
+  # path, `socat`/`nc` for a socket, `iftop` for what is moving — are no longer written
+  # here: they are `common/network-tools.nix`, read by `routerModules` as well as
+  # `commonModules`, so this box and the five service boxes now get the same list from
+  # one place. What is left below is the half only the router needs: `usb-devices` and
+  # `lsusb -t` for the phone, `uhubctl` for a port power cycle, `iw`/`wpa_supplicant`
+  # for the backup WAN, `android-tools` for the tether, and `nettools` for `netstat` —
+  # the one package name that file refuses to put on every box, accepted here and
+  # nowhere else.
   environment.systemPackages = [
     wanManager
-    pkgs.iproute2
     pkgs.iputils
     pkgs.curl
     pkgs.wget
@@ -299,14 +303,9 @@ in {
     pkgs.pciutils
     pkgs.usb-modeswitch
     pkgs.uhubctl
-    pkgs.ethtool
-    pkgs.socat
     pkgs.nettools
     pkgs.inetutils
-    pkgs.mtr
     pkgs.traceroute
-    pkgs.nmap
-    pkgs.iftop
     pkgs.iotop
     pkgs.lsof
     pkgs.htop

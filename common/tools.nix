@@ -51,12 +51,14 @@ in {
     # while `grep` gets the compat mode keyed to argv[0] (docs/grep-dropin.md).
     grepCompat
     ugrep
-    # Networking Tools
+    # Networking Tools — the diagnostic set is one list now: ./common/network-tools.nix, imported by
+    # both `commonModules` and `routerModules`. It has to be its own file for the reason flake.nix
+    # gives: this file cannot be imported on the router (the wait-for-network unit below reads the NAS
+    # host), so a set written here would never reach `gw` — which is the box that has had ethtool, mtr
+    # and dig for years while the five service boxes had none. `openldap` and `speedtest-go` stay here:
+    # a client for an authenticated directory and a bandwidth test are not diagnostics.
     openldap
-    arp-scan
-    tcpdump
     speedtest-go
-    nmap
     # Development Tools
     git
     # GitHub's CLI, for the API rather than for transport: git over ssh already works
