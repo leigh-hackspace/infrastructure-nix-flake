@@ -133,7 +133,11 @@
         else
           echo "fetching ${f.path} (have $have, want $want)"
           mkdir -p "$(dirname '${modelDir}/${f.path}')"
-          curl -fL --connect-timeout 15 --retry 20 --retry-delay 10 --retry-all-errors \
+          # An **absolute** `curl`, not a bare name: `writeShellScript` gives the unit a PATH of
+        # coreutils, findutils, grep, sed and systemd — **no `curl`** — so a bare `curl` is
+        # `command not found`, `status=127`, and that failed a whole activation on the first
+        # deploy of this file.
+        ${pkgs.curl}/bin/curl -fL --connect-timeout 15 --retry 20 --retry-delay 10 --retry-all-errors \
             -C - -o '${modelDir}/${f.path}' '${baseUrl}${f.path}'
           have=$(stat -c%s '${modelDir}/${f.path}' 2>/dev/null || echo 0)
           if [ "$have" != "$want" ]; then
@@ -217,8 +221,16 @@ in {
       description = "Fetch Qwen4-35B-A3B ${cfg.variant} weights to ${modelDir}";
       after = ["network-online.target" "wait-for-network.service"];
       wants = ["wait-for-network.service"];
-      wantedBy = ["multi-user.target"];
 
+      # **No `wantedBy = multi-user.target` — a timer triggers this instead.** The first version
+      # pulled the oneshot into the activation transaction, and one `curl` 127 there was enough
+      # for `switch-to-configuration` to print `the following units failed:
+      # qwen4-fetch.service` and exit 4 — which flips `/run/current-system` to the new
+      # generation *without* confirming it, so `auto-rollback.timer` arms and the box hard-reboots
+      # itself five minutes later (AGENTS.md rule 4; measured 2026-12-04, and `just rollback`
+      # inside that window is what avoided it). A 21 GB download off the public WAN is precisely
+      # the thing that must never be able to decide whether a switch succeeded.
+      #
       # A oneshot's rate limit is a *unit* setting: `serviceConfig.StartLimitIntervalSec` is not
       # an option nixpkgs defines, so setting it there fails the eval outright.
       startLimitIntervalSec = 0;
@@ -251,20 +263,40 @@ in {
       };
     };
 
+    # The download's schedule. `OnUnitActiveSec` keeps re-checking because `RemainAfterExit`
+    # leaves the service `active` between passes, and a pass that finds every file at its
+    # expected size costs three `stat`s — so this is also the self-heal for a weight file that
+    # goes missing later.
+    systemd.timers.qwen4-fetch = {
+      description = "Ensure Qwen4-35B-A3B ${cfg.variant} weights are present and complete";
+      wantedBy = ["multi-user.target"];
+      timerConfig = {
+        OnBootSec = "1min";
+        OnUnitActiveSec = "10min";
+        Persistent = true;
+      };
+    };
+
     # The server. `INFRA.mkNeverGiveUp` for the same reason as every long-lived unit here: a
     # model this large can fail its first load because the page cache is cold or the fetch
     # landed late, and a unit that gives up after five starts is a page that reads "down" until
     # someone notices (common/systemd.nix's header owns the argument).
     systemd.services.qwen4 = INFRA.mkNeverGiveUp {
       description = "Qwen4-35B-A3B (${cfg.variant}) on llama.cpp, CPU-only, :${toString cfg.port}";
-      after = ["qwen4-fetch.service" "wait-for-network.service"];
-      requires = ["qwen4-fetch.service"];
+      # `Requires`/`After` on the fetch unit are deliberately **absent**: naming them here pulls
+      # the 21 GB oneshot back into this unit's transaction and re-couples the download to
+      # activation, which is the exact failure the timer above exists to prevent. The unit
+      # instead fails its `test -e` pre-flight every 5 s until the download lands — a journal line
+      # that reads as "no weights yet", not as a broken engine.
+      after = ["wait-for-network.service"];
+      wants = ["wait-for-network.service"];
       wantedBy = ["multi-user.target"];
 
       serviceConfig = {
         User = "qwen4";
         Group = "qwen4";
         StateDirectory = cfg.stateDir;
+        ExecStartPre = "${pkgs.coreutils}/bin/test -e ${shard1}";
 
         # --n-gpu-layers 0: the GT218 is in the slot for the console and can take no layer.
         # --flash-attn + q8_0 KV: the only levers that keep an 8k cache small next to 23.3 GB of
