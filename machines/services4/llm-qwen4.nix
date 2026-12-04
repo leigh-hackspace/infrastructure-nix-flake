@@ -62,13 +62,24 @@
 # that number thinks the model is a fifth of its real size. `IQ1_S` is a ~1.5-bit class quant:
 # it is the smallest thing that loads, not a recommendation, and the quality cost is the point.
 #
-# Why **unnamed** and LAN-by-address: a `*.int` name is two rows — `common/int-dns.nix` and
-# `common/front-door.nix` — and rule 24's guards pair them, so naming this endpoint is a
-# decision about the door, exactly as `./status.nix` (:8088) and `./census.nix` (:8087) argue
-# for their own pages. Reach it at `http://10.3.1.23:8093/v1`. It is deliberately *not* in
-# `common/llm-hub-endpoints.nix` or `common/pi-endpoints.nix`: those rows are guarded
-# (`common/check-llm-hub-endpoints.nix`) and key on a door name, so adding a nameless box to
-# them is a separate decision with its own guard edit.
+# Why it now has a `*.int` name, and what that cost. A `*.int` name is two rows —
+# `common/int-dns.nix` and `common/front-door.nix` — and rule 24's guards pair them, so naming
+# this endpoint is a decision about the door, exactly as `./status.nix` (:8088) and
+# `./census.nix` (:8087) still argue for their own pages. It was made on 2026-12-04 so that
+# `llm-hub` could hold a card for it: `common/check-llm-hub-endpoints.nix` demands that every
+# hub row's host be a label in the DNS table, a name the door serves, **and** a door row with
+# `strataBearer = true`, because the hub holds no LLM credential of its own (rule 31) — so a
+# card without all three reads as an engine that stopped answering when it is a 401 or a name
+# that never resolved. Reach it at `https://qwen4.int.leighhack.org/v1` (or `http://10.3.1.23:8093/v1`
+# from the LAN). It is in `common/llm-endpoints.nix` as the address mirror the hub header
+# promises, and deliberately **not** in `agentOrder`: that list is the quality ordering for a
+# chat turn, and nothing should land here while a 3060 and a 1080 Ti are answering.
+#
+# One quirk worth knowing before trusting a browser: `GET /` on llama.cpp answers **415 `Error:
+# gzip is not supported by this browser`** to a client that does not send `Accept-Encoding: gzip`
+# (measured 2026-12-04; `curl` without `--compressed` shows it, every browser does not). The
+# name, the door row, `/v1/models`, `/props` and `/health` all answer 200 — the 415 is the
+# bundled web app negotiating an encoding, not the endpoint being down.
 #
 # Weights live **off the store**, like aibox's `/home/leigh-admin/Models` (see
 # `machines/aibox/strata.nix` on why model data is not in a derivation): `/var/lib/qwen4`,

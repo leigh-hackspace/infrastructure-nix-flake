@@ -24,6 +24,9 @@ The one question the inventory half answers: **what models do we have, and what 
 | `strata.int` | services2 — RTX 3060 | `qwen3.8-flash-next-coder-iq1m` | **262144** | text, image | loaded | 262144 | true | yes |
 | `strata2.int` | aibox — Radeon iGPU | `qwen3.8-flash-next-iq2xs` | **262144** | text | loaded | 262144 | false | yes |
 | `strata3.int` | services3 — GTX 1080 Ti | `qwen3.8-flash-next-coder-iq1m` | **131072** | text | loaded | 131072 | false | yes |
+| `qwen4.int` | services4 — no GPU, CPU only | `qwen4-35b-a3b-iq1s` | **8192** | text | loaded | 8192 | false | yes |
+
+The fourth card joined on **2026-12-04** and is the only one with no GPU behind it; its row was measured that day, not on the 28th, and both context sources agree on 8192 because `--ctx-size 8192` is the only context the unit ever sets (`machines/services4/llm-qwen4.nix`).
 
 Four facts come out of that table, and none of them is guessable from the flake:
 
