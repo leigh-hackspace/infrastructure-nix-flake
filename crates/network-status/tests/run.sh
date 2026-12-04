@@ -86,11 +86,22 @@ if [ -z "${NS_TEST_BROWSER:-}" ] && command -v nix > /dev/null; then
 fi
 
 # 3. the app.  `--local` keeps the probe on this box, `--leases-file` points it at the fixture
-#    (a lease line whose hostname is markup, which the parser has to treat as a name), and
-#    `--interval 1` means the page's poll is one second rather than five, so the suite waits
-#    for a poll rather than for a minute.  There is no `--static-dir` any more: the bundle is
-#    embedded in the binary, which is what the deployed unit runs, so the suite drives the same
-#    page a browser gets on gw.
+#    (a lease line whose hostname is markup, which the parser has to treat as a name),
+#    `--interval 1` means the page's poll is one second rather than five, so the suite
+#    waits for a poll rather than for a minute, and `--wake`/`--wake-token` turn on the
+#    one write verb so the Servers tab's button and its authorisation check can be
+#    driven.  There is no `--static-dir` any more: the bundle is embedded in the binary,
+#    which is what the deployed unit runs, so the suite drives the same page a browser
+#    gets on gw.
+#
+# The wake pair is for `testbox=127.0.0.1`, and `--local-prefix 127.0.0.0/8` is what
+# gives that address a derivable directed broadcast (127.255.255.255) — without a
+# prefix covering it the row would honestly answer "no --vlan prefix…", which is a
+# different check (the fixture's second lease already drives the *other* indeterminate
+# case).  The suite never presses the button: it drives the 403 instead, because the
+# request goes straight to the binary rather than through the front door, so no
+# `X-Status-Token` arrives — which is exactly the property worth pinning, and it sends
+# no packet anywhere.
 LEASES="$WORKDIR/dnsmasq.leases"
 # Two real-shaped rows and one header line that is not a lease.
 #
@@ -114,8 +125,9 @@ printf '%s\n' \
   '1900000000 aa:bb:cc:dd:ee:ff 10.3.2.99 <img/onerror=x> *' \
   '1900000001 aa:bb:cc:dd:ee:02 10.9.9.9 tailnet-node *' > "$LEASES"
 "$BIN" --local --bind 127.0.0.1 --port "$PORT" --interval 1 \
-  --leases-file "$LEASES" --vlan vlan226=10.3.2.0/24 \
-  --servers "testbox=127.0.0.1" --status-port 8088 --status-timeout 1 > "$LOG_SERVER" 2>&1 &
+  --leases-file "$LEASES" --vlan vlan226=10.3.2.0/24 --local-prefix 127.0.0.0/8 \
+  --servers "testbox=127.0.0.1" --status-port 8088 --status-timeout 1 \
+  --wake "testbox=aa:bb:cc:dd:ee:ff" --wake-token "suite-token" > "$LOG_SERVER" 2>&1 &
 APP=$!
 
 for _ in $(seq 1 40); do

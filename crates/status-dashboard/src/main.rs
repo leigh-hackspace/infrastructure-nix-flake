@@ -426,27 +426,33 @@ struct Args {
 
 /// Compare a candidate secret against the configured LAN restart token.
 ///
-/// The token is a shared secret checked over the network, so the comparison is
-/// done one byte at a time without short-circuiting: a plain `==` on strings
-/// stops at the first differing byte, and its timing leaks a prefix oracle to
-/// anyone who can send enough requests.  (Byte-at-a-time still returns early in
-/// practice, but every iteration is the same cheap, branch-light work; this is
-/// the best we can do without pulling in a dependency, which this crate
-/// deliberately avoids.)
-fn token_matches(configured: &str, candidate: &str) -> bool {
-    if configured.is_empty() {
-        return false;
-    }
-    let a = configured.as_bytes();
-    let b = candidate.as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= a[i] ^ b[i];
-    }
-    diff == 0
+/// The comparison is the shared one (`common_service::token_matches`): an empty
+/// configured token authorises nothing, and the bytes are compared without
+/// short-circuiting so the timing leaks no prefix oracle.  It used to live here,
+/// and a second write endpoint on a second box would have been a second copy of
+/// those two rules.
+fn user_from(
+    headers: &HashMap<String, String>,
+    restart_token: &str,
+) -> String {
+    headers
+        .get("x-webauth-user")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            // LAN fallback: the *.int vhost (already ACL-restricted
+            // to the local network) injects a shared secret instead
+            // of requiring SSO sign-in.
+            let token = headers
+                .get("x-status-token")
+                .map(|s| s.trim())
+                .unwrap_or_default();
+            if common_service::token_matches(restart_token, token) {
+                "lan".to_string()
+            } else {
+                String::new()
+            }
+        })
 }
 
 fn route(method: &str, path: &str, headers: &HashMap<String, String>, args: &Args) -> (u16, String, String) {
@@ -462,24 +468,7 @@ fn route(method: &str, path: &str, headers: &HashMap<String, String>, args: &Arg
             if !is_safe_unit(&unit) {
                 return (400, "application/json".to_string(), error_object("bad unit name"));
             }
-            let user = headers
-                .get("x-webauth-user")
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    // LAN fallback: the *.int vhost (already ACL-restricted
-                    // to the local network) injects a shared secret instead
-                    // of requiring SSO sign-in.
-                    let token = headers
-                        .get("x-status-token")
-                        .map(|s| s.trim())
-                        .unwrap_or_default();
-                    if token_matches(&args.restart_token, token) {
-                        "lan".to_string()
-                    } else {
-                        String::new()
-                    }
-                });
+            let user = user_from(headers, &args.restart_token);
             if user.is_empty() {
                 return (
                     403,

@@ -2,11 +2,14 @@
 //!
 //! Every program here is a systemd unit that is handed its configuration the same
 //! three ways — `--flag value` arguments, an `EnvironmentFile` with the secrets,
-//! and a `--bind` address — and each of those has a right way to parse that is not
-//! the obvious one.  They were written three times over (filestore,
-//! gocardless-dashboard, switch-gui) and had already started to disagree, which is
-//! how a `--no-auth` escape hatch ends up trusting a hostname that only *looks*
-//! like a loopback address.  They live here so there is one behaviour to audit.
+//! and a `--bind` address — plus a fourth, for the units that take one *write*
+//! verb over the LAN: a shared token in a header.  Each of those has a right way
+//! to parse or compare that is not the obvious one.  They were written three
+//! times over (filestore, gocardless-dashboard, switch-gui) and had already
+//! started to disagree, which is how a `--no-auth` escape hatch ends up trusting
+//! a hostname that only *looks* like a loopback address, and how a token check
+//! ends up accepting an empty header.  They live here so there is one behaviour
+//! to audit.
 //!
 //! ```
 //! use common_service as svc;
@@ -15,6 +18,8 @@
 //! let argv: Vec<String> = args.iter().skip(1).cloned().collect();
 //! assert_eq!(svc::arg(&argv, "--bind", Some("0.0.0.0")).as_str(), "127.0.0.1:8096");
 //! assert!(svc::is_loopback("127.0.0.1:8096"));
+//! assert!(svc::token_matches("s3cret", "s3cret"));
+//! assert!(!svc::token_matches("", ""), "an unset token authorises nothing");
 //! ```
 
 use std::net::IpAddr;
@@ -132,6 +137,44 @@ pub fn is_loopback(bind: &str) -> bool {
         Ok(ip) => ip.is_loopback(),
         Err(_) => host.eq_ignore_ascii_case("localhost"),
     }
+}
+
+/// Does `candidate` match a configured shared secret?
+///
+/// This is how a LAN-only dashboard authorises its one *write* verb (`POST
+/// /api/restart/<unit>`, `POST /api/wake/<name>`) when the request carries no
+/// session: the front door injects a header holding a shared token, and the
+/// service compares it.  Three rules, none of them optional:
+///
+///   * **an empty configured token matches nothing**, not even an empty header.
+///     A service started with a missing sops key must refuse rather than accept
+///     the blank a caller sends when it has no credential to send, and `==` on
+///     two empties is `true`.
+///   * **the length is compared before the bytes**, and the bytes are combined
+///     with `|=` rather than returned on the first difference: a plain `==` on
+///     strings stops at the first differing byte, so its timing is a prefix
+///     oracle for anyone who can send enough requests.  Byte-at-a-time still
+///     returns early in practice, but every iteration is the same cheap,
+///     branch-light work; this is the best that can be done without pulling in
+///     a dependency, which these crates deliberately avoid.
+///   * **it is here rather than in one service.** The comparison was written in
+///     `status-dashboard`, and a second write endpoint on a second box would
+///     have been a second copy of the three rules above — which is the failure
+///     this crate exists to prevent.
+pub fn token_matches(configured: &str, candidate: &str) -> bool {
+    if configured.is_empty() {
+        return false;
+    }
+    let a = configured.as_bytes();
+    let b = candidate.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
 }
 
 #[cfg(test)]
@@ -256,5 +299,28 @@ mod tests {
         assert!(!is_loopback("switch-box"));
         assert!(!is_loopback("switch-box:8097"));
         assert!(!is_loopback("localhost.evil.com"));
+    }
+
+    #[test]
+    fn a_token_matches_only_when_it_is_the_token() {
+        assert!(token_matches("s3cret", "s3cret"));
+        // One byte off, at either end, a different case, and a longer string with
+        // the same prefix.
+        assert!(!token_matches("s3crdt", "s3cret"));
+        assert!(!token_matches("S3cret", "s3cret"));
+        assert!(!token_matches("s3cret", "s3cret1"));
+        assert!(!token_matches("s3cret", "s3cre"));
+    }
+
+    #[test]
+    fn an_unset_token_authorises_nothing() {
+        // The shape that bites: a unit whose secret was missing starts with an
+        // empty token, a caller with no credential sends an empty header, and `==`
+        // on two empties is `true` — which reads as "authorised" on the one verb
+        // that changes a box's state.  Empty configured matches nothing at all.
+        assert!(!token_matches("", ""));
+        assert!(!token_matches("", "anything"));
+        // An empty *candidate* is still just a wrong answer.
+        assert!(!token_matches("s3cret", ""));
     }
 }

@@ -257,6 +257,30 @@ table.conn td.empty { text-align: center; padding: 16px 0; }
 .dial-good { color: var(--good); }
 .dial-bad { color: var(--bad); }
 .dial-url { font-family: var(--mono); font-size: 11px; line-height: 1.25; word-break: break-all; }
+/* The Servers tab's wake cell (docs/ups-and-fleet-shutdown.md §8, as amended
+   2026-12-08).  The button is a plain action, not a pill: it changes nothing on
+   this box, so it gets no verdict colour and must not read as a status.  The MAC
+   under it is the packet's receipt in advance — the same string the journal
+   prints — and the sentence under a row that has no button is the backend's own,
+   naming which fact is missing.  `.wake-msg` is the answer to the press, ok or
+   otherwise, so a failed POST is visible in the cell rather than swallowed. */
+.wake { display: flex; flex-direction: column; gap: 2px; }
+.wake-row { display: flex; align-items: baseline; gap: 7px; }
+.wake-btn {
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 9px;
+  border: 1px solid #354052;
+  border-radius: 4px;
+  background: #222a36;
+  color: var(--text);
+  cursor: pointer;
+}
+.wake-btn:hover:not(:disabled) { border-color: #4a5769; background: #2a333f; }
+.wake-btn:disabled { opacity: .55; cursor: default; }
+.wake-target { font-family: var(--mono); font-size: 11px; line-height: 1.25; }
+.wake-none { font-size: 11px; line-height: 1.35; max-width: 22ch; }
+.wake-msg { font-size: 11px; line-height: 1.35; color: var(--warn); max-width: 22ch; }
 /* The Servers panel's UPS strip.  One line, and not a column per server —
    `docs/ups-and-fleet-shutdown.md` §8's second rule: the UPS proves a fact
    about this box, never about another machine, so it gets its own block.  The

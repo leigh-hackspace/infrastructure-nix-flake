@@ -25,7 +25,7 @@ src/
             /api/connections, /api/leases, /api/servers)
   connections.rs  the "Active connections" panel: filters + flow table
   leases.rs       the "DHCP leases" panel: filters + lease table with countdowns
-  servers.rs      the "Servers" panel: the dial, the lease, the traffic window and the verdict beside each target
+  servers.rs      the "Servers" panel: the dial, the lease, the traffic window, the verdict beside each target, and the one Wake button
   wan.rs          the "Uplink" panel: the WAN supervisor's ranking, verbatim from its status file
   format.rs       byte / rate / time / duration formatting
   chart.rs        dependency-free canvas drawing + sparkline
@@ -79,7 +79,8 @@ Tests: `crates/network-status/tests/` — `just network-status-test`.
 | `GET /api/history`  | full rolling history JSON (ts, per-if rates, conntrack, load) |
 | `GET /api/connections` | the flow table: `{connections, hosts, totals, filter, defaults, tracked, active, matched, returned, unaccounted, unparsed, ts, interval}` — see `machines/gw/network-status.nix` and `docs/services.md` for the query contract (`min_age`, `min_bytes`, `min_bps`, `q`, `kind`, `sort`, `limit`) and what each direction means |
 | `GET /api/leases`   | the DHCP lease table: `{leases, vlans, networks, vlan_labels, filter, defaults, now, lease_ttl, file, total, skipped, matched, returned, expired, unknown_ttl, generated, max_left}` — query contract (`q`, `vlan`, `net`, `max_left`, `sort`, `limit`) and why a lease's length is recovered rather than read are in `docs/services.md` |
-| `GET /api/servers` | the Servers tab: one row per target (`{name, ip, verdict, dial, lease, traffic, status_url}`), each with the evidence beside its verdict, plus the UPS block — the design is `docs/ups-and-fleet-shutdown.md` §8 |
+| `GET /api/servers` | the Servers tab: one row per target (`{name, ip, verdict, dial, lease, traffic, status_url, wake}`), each with the evidence beside its verdict, plus the UPS block — the design is `docs/ups-and-fleet-shutdown.md` §8 |
+| `POST /api/wake/<name>` | the tab's one write verb: sends the router's magic packet to that target and answers `{ok, name, mac, dest, port, sent}`. `wake.offered` on the row is what decides whether the button is drawn; when it is not, `wake.reason` is the backend's own sentence for which fact is missing, and the cell prints it. The credential is **not in the bundle** — the front door injects `X-Status-Token` (`lanToken = true` on the `network-info` row in `common/front-door.nix`), so the page cannot leak it and no cross-origin page can forge it; a 403 or 429 is shown in the cell, verbatim. Never press it from a test: `tests/suite.mjs` drives the 403 instead. §8's 2026-12-08 amendment is the decision. |
 
 Both tables are polled on the same 5 s tick as `/api/history`. The lease table re-reads dnsmasq's file on the router side (a 3.5 KB read for ~50 rows), so polling it is cheap and it keeps the countdowns honest without a second timer.
 

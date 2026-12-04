@@ -7,7 +7,7 @@
 //! which is kept as text here and parsed over in `conntrack.rs`.
 
 use crate::model::{compute_issues, rate, Iface, Snapshot};
-use crate::Args;
+use crate::args::Args;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Stdio};

@@ -25,11 +25,22 @@
 # list of which device talked to which address, the lease table adds what each of
 # those devices calls itself, and both are served to anyone the front door's LAN
 # ACL admits (the `int-` rule in `common/config.nix`) — plus services1, which is
-# the only remote host `./firewall.nix` opens 8091 to.  The API itself stays
-# unauthenticated, as the rest of it always has been; the ACL is the access
+# the only remote host `./firewall.nix` opens 8091 to.  The **read** API itself
+# stays unauthenticated, as the rest of it always has been; the ACL is the access
 # control, and these tables are the reason that sentence now carries more than it
 # used to.  `machines/gw/lease-reader.nix` states what handing the lease file's
 # names to that audience means, in the same paragraph that decides it.
+#
+# The one **write** verb is the exception, and saying so is the point: `POST
+# /api/wake/<name>` sends a Wake-on-LAN magic packet, so it is not covered by "the
+# ACL is the access control" — an ACL that decides who may *read* this box's /proc
+# says nothing about who may change another box's power state.  It requires the
+# `X-Status-Token` header `common/front-door.nix` injects on the vhost
+# (`lanToken = true`), the same credential `status-dashboard` already demands for
+# its own `POST /api/restart/<unit>`; `crates/network-status/src/wake.rs` owns the
+# check, the MAC list and the journal line each accepted press leaves behind, and
+# `docs/ups-and-fleet-shutdown.md` §8 owns why a *power* or *restart* button is
+# still not this page's to have.
 #
 # Consequence for deploying this box: its system contains a Rust crate (and that crate
 # embeds a wasm bundle), so a switch here compiles.  Since 2026-11-23 nothing delegates
@@ -49,6 +60,7 @@
 }: let
   VLANS = import ../../common/vlans.nix;
   HOSTS = import ../../common/hosts.nix;
+  RECORDS = import ../../common/dns-records.nix;
   TABLES = import ./lib/network-tables.nix;
 
   # The SPA and the binary that embeds it — `CRANE.spaApp`, the one shape every
@@ -69,7 +81,7 @@
     (CRANE.spaApp {
       name = "network-status";
       version = "0.1.0";
-      sharedCrates = ["json" "web" "build-spa"];
+      sharedCrates = ["json" "web" "build-spa" "service"];
       spaSharedCrates = ["ui"];
     }).binary;
 
@@ -100,6 +112,46 @@
   # before changing any of this — the reason is in its header and it is not
   # obvious).
   conntrackGroup = config.users.groups.conntrack-readers.name;
+
+  # The Servers tab's target list, in one place because two flags have to agree
+  # on it: `--servers` names the rows, and `--wake` names which of them may be
+  # woken.  `wake.rs` refuses a name that is on one list and not the other, so a
+  # second hand-maintained list would be a fact that can disagree with itself.
+  serverNames = ["services1" "services2" "services3" "services4" "aibox" "nas"];
+
+  # `--wake <name>=<mac>`, one pair per target, taken from `common/dns-records.nix`
+  # by **address** rather than by name.
+  #
+  # Why the reservation and not the lease file the same service already reads:
+  # dnsmasq drops a row once its lease lapses, so a box switched off for a day has
+  # no lease left to read a MAC out of — which is exactly the box a wake button is
+  # for.  The `dhcp-host=` lines this flake generates are the binding the router
+  # will always honour, so they outlive the lease and cannot disagree with it.
+  #
+  # Matched on `ipv4` because the two tables do not share a spelling: `common/hosts.nix`
+  # calls the NAS `nas` (10.3.1.6) and `common/dns-records.nix` calls the same
+  # record `nas2`, whose own comment records that asymmetry.  A name-based join
+  # would silently drop the NAS's button; an address-based one reads the row the
+  # router already answers.
+  #
+  # The first MAC of the list is the one used, which is what the record's own
+  # comment calls "the NIC that carries VLAN 225" for a box with two.  A name with
+  # no reservation, or a record with no `macs`, gets **no `--wake` pair at all**
+  # rather than a placeholder: the row then says `no --wake row for this name`,
+  # which is the missing fact named, where `00:00:00:00:00:00` would send a packet
+  # to an invented address and report success.
+  wakeArgs = lib.concatLists (map
+    (
+      n: let
+        byIp = lib.filterAttrs (_: r: (r.ipv4 or null) == HOSTS.${n}) RECORDS;
+        macs =
+          if byIp == {}
+          then []
+          else (builtins.head (builtins.attrValues byIp)).macs or [];
+      in
+        lib.optionals (macs != []) ["--wake" "${n}=${lib.head macs}"]
+    )
+    serverNames);
 in {
   assertions = [
     {
@@ -240,7 +292,7 @@ in {
         # explain.
         ++ [
           "--servers"
-          (lib.concatStringsSep "," (map (n: "${n}=${HOSTS.${n}}") ["services1" "services2" "services3" "services4" "aibox" "nas"]))
+          (lib.concatStringsSep "," (map (n: "${n}=${HOSTS.${n}}") serverNames))
           "--status-port"
           "8088"
           "--status-timeout"
@@ -248,6 +300,34 @@ in {
           "--ups-name"
           "apc"
         ]
+        # --- the wake verb (`POST /api/wake/<name>`) ---------------------------
+        # The one write endpoint this box serves, and the reason the tab has a
+        # button.  `wake.rs` owns the packet, the destination and who may ask;
+        # what the unit adds is the MAC list (above) and the secret the check
+        # compares against.
+        #
+        # `--wake-token` is the *same* `status_dashboard_lan_token` the door
+        # injects as `X-Status-Token` on the vhost (`lanToken = true` in
+        # `common/front-door.nix`) and that `status-dashboard` already requires
+        # for `POST /api/restart/<unit>`, so there is one credential to rotate and
+        # one header to trust — a browser cannot put it on a cross-origin request,
+        # and the bundle never sees it.  It is a build-time `readFile`
+        # (world-readable in the store, which `common/sops.nix` records by name)
+        # because the value has to match the door's rendered header, which is
+        # itself a built file.
+        #
+        # An empty token does not disable the endpoint — it makes it reachable and
+        # never successful — so the binary's startup line names `token: NOT SET`
+        # rather than leaving an operator to discover it by pressing a button.
+        ++ [
+          "--wake-token"
+          (builtins.toJSON (builtins.readFile (config.sopsSecretText "status_dashboard_lan_token")))
+          "--wake-port"
+          "9"
+          "--wake-min-interval"
+          "10"
+        ]
+        ++ wakeArgs
         ++ vlanArgs);
     };
   };

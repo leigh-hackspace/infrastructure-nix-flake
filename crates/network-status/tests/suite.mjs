@@ -477,12 +477,21 @@ await run('every class the components emit has a rule in the sheet', async () =>
 // dashboard on :8088 — so whether the dial answers is a fact about the test box, not about
 // the page, exactly the dependence the fixture is built to avoid.  What is checked is that
 // the verdict comes from the backend's own set, that the row names the URL it dialled, and
-// that the tab offers no control at all: `docs/ups-and-fleet-shutdown.md` §8's second rule
-// is that this page has no power buttons, and a page that grew one would still pass every
-// other check here.  Same reason the UPS block is only checked for being present and
-// legible: a test box has no NUT, and `ups_block` reports that as a named channel rather
-// than as a zero, which is the behaviour worth pinning.
-await run('the servers tab shows the evidence, and no control', async () => {
+// that the tab's only control is the one `docs/ups-and-fleet-shutdown.md` §8 allows on
+// 2026-12-08: a `Wake` button.  A *power*, *restart* or *fleet* control is still forbidden
+// and still counted — `load`/`poweroff` are NUT's VITAL commands and the UPS carries this
+// box's own load, so the one box a power button here could reach is the box serving the
+// page — so the assertion counts buttons that are not `.wake-btn` rather than buttons at
+// all, which is what a page that grew a power control would trip.
+//
+// The button is never pressed.  What the suite drives instead is the refusal: the request
+// goes straight to the binary, not through the front door, so no `X-Status-Token` arrives
+// and the endpoint must answer 403.  That is the property the whole verb hangs on — a page
+// that reaches the binary directly cannot change a box's state — and it costs no packet.
+// Same reason the UPS block is only checked for being present and legible: a test box has
+// no NUT, and `ups_block` reports that as a named channel rather than as a zero, which is
+// the behaviour worth pinning.
+await run('the servers tab shows the evidence, its one wake button, and no power control', async () => {
   const [servers] = await tabsByName('Servers');
   await servers.click();
   const row = await until('a server row', async () => {
@@ -510,7 +519,41 @@ await run('the servers tab shows the evidence, and no control', async () => {
   assert.match(row, /not any server/i, 'the UPS is its own block, not a per-server verdict');
   assert.match(row, /killpower/i, "and the block carries NUT's decision — the only intervention window there is");
 
-  const controls = await page.locator('[role=tabpanel]:not([hidden]) button, [role=tabpanel]:not([hidden]) input[type=button], [role=tabpanel]:not([hidden]) form').count();
+  // The affordance itself: one button on the row whose `--wake` pair the fixture gave,
+  // printing the MAC the packet will carry — the same string the journal will name.
+  const panel = page.locator('[role=tabpanel]:not([hidden])');
+  const wakeButtons = panel.locator('.wake-btn');
+  assert.equal(await wakeButtons.count(), 1, 'exactly one wake button, on the row with a --wake row');
+  assert.match(row, /aa:bb:cc:dd:ee:ff/, 'the row prints the MAC from --wake, so the press is not opaque');
+
+  // And the gate: the suite talks to the binary directly, so no `X-Status-Token` reaches
+  // it, and the write verb must refuse rather than send.  A 200 here would mean any page
+  // on the LAN that can reach the port can wake a server.
+  const gate = await page.evaluate(async () => {
+    const r = await fetch('/api/wake/testbox', { method: 'POST' });
+    return { status: r.status, body: await r.text() };
+  });
+  assert.equal(gate.status, 403, `POST /api/wake without the door's header must 403, got ${gate.status}: ${gate.body}`);
+  assert.match(gate.body, /X-Status-Token/, `and say which credential is missing: ${gate.body}`);
+
+  // The verb is not reachable by a GET, either — no link, `<img src>` or prefetch
+  // can press it.  What a GET answers is the SPA shell (the table's rule for every
+  // unmatched GET, which is how `#leases` survives a reload), so what is pinned is
+  // that the answer is HTML rather than the endpoint's JSON — the handler was not
+  // reached, and no packet was considered.
+  const get = await page.evaluate(async () => {
+    const r = await fetch('/api/wake/testbox');
+    return { status: r.status, type: r.headers.get('content-type') || '', body: await r.text() };
+  });
+  assert.match(get.type, /text\/html/, `GET /api/wake must not reach the wake handler: ${get.type} ${get.body}`);
+  assert.ok(!get.body.includes('"ok"'), `GET /api/wake returned the endpoint's body: ${get.body}`);
+
+  // The rule §8 still holds: no power, restart or fleet control.  Buttons that are not
+  // the wake one are what would trip this.
+  const controls = await page.evaluate(() =>
+    [...document.querySelectorAll('[role=tabpanel]:not([hidden]) button, [role=tabpanel]:not([hidden]) input[type=button], [role=tabpanel]:not([hidden]) form')]
+      .filter((e) => !e.classList.contains('wake-btn')).length,
+  );
   assert.equal(controls, 0, 'the Servers tab offers no power, restart or fleet control (§8)');
 });
 

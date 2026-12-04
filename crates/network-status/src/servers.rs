@@ -52,16 +52,88 @@
 //! deployed `gw` binary: a comment is a record in the source, and the binary
 //! serving the page did not move for it.
 //!
-//! The buttons this tab must not have are in the same doc; there are none.
+//! The buttons this tab has, and the ones it must not have, are §8's decision:
+//! a `poweroff`/`load`/`restart` control is still not this page's to have (the UPS
+//! carries this box's own load, and the state side belongs to each box's own
+//! dashboard, which the row links to).  A `Wake` button is the one verb §8's
+//! reasoning does not cover — one unprivileged UDP datagram that cannot touch this
+//! box's power — and `wake.rs` owns who may send it and from which MAC.
 
+use crate::args::Args;
 use crate::flows::Flows;
 use crate::leases;
+use crate::nets::Localness;
 use crate::probe::now_ts;
+use crate::ups::{ups_block, UpsBlock};
+use crate::wake;
 use common_json::quoted;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::net::{IpAddr, TcpStream};
 use std::time::Duration;
+
+/// What the row may offer to do about a dark box, and why not if it may not.
+///
+/// Always present on the wire rather than null, so the page has one shape to
+/// render and can say *why* a button is missing — the same habit as "no lease"
+/// beside a box that has none, rather than a silent blank.
+#[derive(Clone, Debug)]
+pub struct WakeInfo {
+    /// True only when `POST /api/wake/<name>` would send a packet for this row.
+    pub offered: bool,
+    /// The MAC from `--wake`, when there is one.
+    pub mac: Option<String>,
+    /// The directed broadcast it would be sent to, derived from the `--vlan`
+    /// prefix the address falls in — printed so the page can name the destination
+    /// the same way the journal does.
+    pub dest: Option<String>,
+    /// Why there is no button, in the endpoint's own words, so the table and a
+    /// refused POST can never explain the same absence two different ways.
+    pub reason: Option<String>,
+}
+
+/// The wake affordance for one target: is its MAC known to this box, and does its
+/// address have a broadcast to send to?  The three refusals are the three facts
+/// the flake or the router may not have, each named separately because they are
+/// fixed in different places — `--wake` (this unit), the reservation
+/// (`common/dns-records.nix`) and the `--vlan` list (`common/vlans.nix`).
+fn wake_for(
+    targets: &[wake::Target],
+    local: &Localness,
+    name: &str,
+    ip: IpAddr,
+) -> WakeInfo {
+    if targets.is_empty() {
+        return WakeInfo {
+            offered: false,
+            mac: None,
+            dest: None,
+            reason: Some("wake disabled (no --wake)".into()),
+        };
+    }
+    let Some(t) = targets.iter().find(|t| t.name == name) else {
+        return WakeInfo {
+            offered: false,
+            mac: None,
+            dest: None,
+            reason: Some("no --wake row for this name".into()),
+        };
+    };
+    match wake::destination(local, ip) {
+        wake::Destination::Broadcast(b) => WakeInfo {
+            offered: true,
+            mac: Some(t.mac.to_string()),
+            dest: Some(b.to_string()),
+            reason: None,
+        },
+        _ => WakeInfo {
+            offered: false,
+            mac: Some(t.mac.to_string()),
+            dest: None,
+            reason: wake::refusal_reason(local, ip),
+        },
+    }
+}
 
 /// One server the dashboard was told about. `ip` is what every channel keys on.
 #[derive(Clone, Debug, PartialEq)]
@@ -277,134 +349,6 @@ impl Verdict {
     }
 }
 
-/// The two values the tab prints, pulled out of an `upsc` dump.
-///
-/// Exact keys, not prefixes. `upsc apc` on this router answers, in this order:
-///
-/// ```text
-/// battery.charge: 100
-/// battery.charge.low: 10
-/// battery.charge.warning: 50
-/// ```
-///
-/// so a prefix match lands on 50 and the page tells an operator with a full
-/// battery that it is half empty — the one number on this tab that changes what
-/// somebody decides to do during an outage. The test below is that real dump.
-fn upsc_values(text: &str) -> (Option<String>, Option<u32>) {
-    let mut status = None;
-    let mut charge = None;
-    for line in text.lines() {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        match k.trim() {
-            "ups.status" => status = Some(v.trim().to_string()),
-            "battery.charge" => charge = parse_charge(v),
-            _ => {}
-        }
-    }
-    (status, charge)
-}
-
-/// The charge as a whole percent.
-///
-/// NUT prints `battery.charge` as `100` on some drivers and `100.0` on others
-/// (and `upsc` itself has been seen with a trailing `%`), and the tab has one
-/// use for the number: a line beside the runtime. So the leading integer is
-/// what is kept, and a value that is not a number at all stays unknown rather
-/// than becoming zero.
-fn parse_charge(v: &str) -> Option<u32> {
-    v.trim()
-        .trim_end_matches('%')
-        .split('.')
-        .next()?
-        .trim()
-        .parse::<u32>()
-        .ok()
-}
-
-/// The UPS block: a fact about this box's own load, not about any server.
-#[derive(Clone, Debug)]
-pub struct UpsBlock {
-    pub name: String,
-    pub status: Option<String>,
-    pub charge_pct: Option<u32>,
-    pub upssched_running: Option<usize>,
-    pub killpower: bool,
-    pub error: Option<String>,
-}
-
-impl UpsBlock {
-    /// The block's own thread died.  There is no UPS verdict to fall back on —
-    /// §8: the UPS proves a fact about this box, never about a server — so the
-    /// row it belongs to is blank with the reason, not quietly `None`.
-    fn crashed() -> Self {
-        UpsBlock {
-            name: String::new(),
-            status: None,
-            charge_pct: None,
-            upssched_running: None,
-            killpower: false,
-            error: Some("the UPS block's own thread died".into()),
-        }
-    }
-}
-
-/// `upsc <name>`: reachable or not, and the two facts this tab prints — the
-/// status line and the battery charge. Missing is a fact, not a crash.
-fn ups_block(name: &str) -> UpsBlock {
-    let mut out = UpsBlock {
-        name: name.to_string(),
-        status: None,
-        charge_pct: None,
-        upssched_running: None,
-        killpower: std::path::Path::new("/run/killpower").exists(),
-        error: None,
-    };
-    match std::process::Command::new("upsc").arg(name).output() {
-        Ok(o) => {
-            if o.status.success() {
-                let text = String::from_utf8_lossy(&o.stdout);
-                let (status, charge) = upsc_values(&text);
-                out.status = status;
-                out.charge_pct = charge;
-            } else {
-                out.error = Some(format!("upsc exited {}", o.status.code().unwrap_or(-1)));
-            }
-        }
-        Err(e) => out.error = Some(format!("upsc: {e}")),
-    }
-    match std::process::Command::new("pgrep")
-        .args(["-c", "upssched"])
-        .output()
-    {
-        Ok(o) => {
-            // `pgrep -c` prints the count *and* exits 1 when it is zero, which
-            // is the healthy idle state — so the number is read first and the
-            // exit status is only consulted when there is no number to read
-            // (measured on the router 2026-11-29: `0`, rc 1).
-            let text = String::from_utf8_lossy(&o.stdout);
-            match text.trim().parse::<usize>() {
-                Ok(n) => out.upssched_running = Some(n),
-                Err(_) if o.status.code() == Some(1) => out.upssched_running = Some(0),
-                Err(_) => {
-                    if out.error.is_none() {
-                        out.error = Some(format!(
-                            "upssched: pgrep answered nothing usable (exit {})",
-                            o.status.code().unwrap_or(-1)
-                        ));
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            if out.error.is_none() {
-                out.error = Some(format!("pgrep: {e}"));
-            }
-        }
-    }
-    out
-}
 
 /// Everything one render needs, gathered in one pass.
 pub struct ServersView {
@@ -423,6 +367,8 @@ pub struct ServerView {
     pub traffic: Option<(i64, i64)>,
     /// dialed URL as the page reports it.
     pub status_url: Option<String>,
+    /// what the row may offer to do about a dark box, and why not.
+    pub wake: WakeInfo,
 }
 
 /// The verdict, in the order §8 fixes it — read as a decision tree, not as a
@@ -491,16 +437,43 @@ fn abandoned(l: &LeaseInfo, now: i64, ttl: i64) -> bool {
 /// the page is being read is exactly the case that would time out first.  Same
 /// reason for the UPS block joining the same scope: `upsc` asks a daemon that
 /// may not be there.
+/// The knobs every row reads, bundled because the alternative is a ten-argument
+/// `build`: this file used to take one parameter per flag, and the wake verb's two
+/// more pushed it past `clippy::too_many_arguments`.  They are one record now, so
+/// the next channel adds a field rather than a positional argument — the same
+/// reason `flows::Query` is a struct and not seven parameters.
+pub struct Options<'a> {
+    /// The status dashboards' port; 0 disables the dial.
+    pub status_port: u16,
+    /// The bounded dial's timeout, in seconds.
+    pub status_timeout_secs: u64,
+    /// The NUT UPS to read the block for.
+    pub ups_name: &'a str,
+    /// dnsmasq's lease file, or `None` when this process was told not to read one.
+    pub lease_file: Option<&'a str>,
+    /// The lease length the router hands out (`--lease-ttl`).
+    pub lease_ttl: i64,
+    /// The `--wake` list, which decides which rows may offer a button.
+    pub wake: &'a [wake::Target],
+    /// The `--vlan`/`--local-prefix` list, which decides each row's broadcast.
+    pub local_nets: &'a Localness,
+}
+
 pub fn build(
     args_servers: &[ServerTarget],
-    args_status_port: u16,
-    args_status_timeout_secs: u64,
-    args_ups_name: &str,
-    lease_file: Option<&str>,
-    lease_ttl: i64,
     traffic: &HashMap<IpAddr, i64>,
+    opts: &Options<'_>,
     now: i64,
 ) -> ServersView {
+    let Options {
+        status_port: args_status_port,
+        status_timeout_secs: args_status_timeout_secs,
+        ups_name: args_ups_name,
+        lease_file,
+        lease_ttl,
+        wake: wake_targets,
+        local_nets,
+    } = *opts;
     let rows: Vec<crate::names::LeaseLine> = match lease_file {
         Some(path) => leases::read(path).map(|f| f.rows).unwrap_or_default(),
         None => Vec::new(),
@@ -556,6 +529,7 @@ pub fn build(
                 lease: lease.clone(),
                 traffic: seen.map(|ts| (ts, now.saturating_sub(ts))),
                 status_url: status_url.clone(),
+                wake: wake_for(wake_targets, local_nets, &target.name, target.ip),
             });
         }
         (rows_out, ups_h.join().unwrap_or_else(|_| UpsBlock::crashed()))
@@ -573,6 +547,20 @@ fn json_str_opt(s: &Option<String>) -> String {
         Some(v) => quoted(v),
         None => "null".into(),
     }
+}
+
+/// The row's wake affordance. `offered` is the only thing the page has to trust:
+/// `mac`/`dest` are present when the flake has a reservation for the name, and
+/// `reason` is the endpoint's own sentence when there is no button, so the table
+/// and a refused POST cannot explain the same absence differently.
+fn wake_json(w: &WakeInfo) -> String {
+    format!(
+        "{{\"offered\":{},\"mac\":{},\"dest\":{},\"reason\":{}}}",
+        w.offered,
+        json_str_opt(&w.mac),
+        json_str_opt(&w.dest),
+        json_str_opt(&w.reason),
+    )
 }
 
 /// Render `/api/servers`.
@@ -612,7 +600,7 @@ pub fn json(view: &ServersView) -> String {
         );
         let _ = write!(
             out,
-            "{{\"name\":{},\"ip\":{},\"verdict\":{},\"dial\":{},\"lease\":{},\"traffic\":{},\"status_url\":{}}}",
+            "{{\"name\":{},\"ip\":{},\"verdict\":{},\"dial\":{},\"lease\":{},\"traffic\":{},\"status_url\":{},\"wake\":{}}}",
             quoted(&s.name),
             quoted(&s.ip.to_string()),
             quoted(s.verdict.as_str()),
@@ -620,6 +608,7 @@ pub fn json(view: &ServersView) -> String {
             lease_json,
             traffic,
             json_str_opt(&s.status_url),
+            wake_json(&s.wake),
         );
     }
     out.push_str("],\"ups\":");
@@ -666,7 +655,7 @@ pub fn parse_targets(raw: &str) -> (Vec<ServerTarget>, Vec<String>) {
 /// The `/api/servers` handler: an empty target list is a disabled tab and
 /// answers 404 rather than `{}` — "no servers configured" must not read as
 /// an empty table of healthy servers, and the same honesty rule as `--no-leases`.
-pub(crate) fn handler(args: &crate::Args, flows: &std::sync::Mutex<Flows>) -> common_web::Reply {
+pub(crate) fn handler(args: &Args, flows: &std::sync::Mutex<Flows>) -> common_web::Reply {
     if args.servers.is_empty() {
         return common_web::Reply::json(
             404,
@@ -684,16 +673,16 @@ pub(crate) fn handler(args: &crate::Args, flows: &std::sync::Mutex<Flows>) -> co
             .filter_map(|t| g.last_seen_for(&t.ip).map(|ts| (t.ip, ts)))
             .collect()
     };
-    let view = build(
-        &args.servers,
-        args.status_port,
-        args.status_timeout_secs,
-        &args.ups_name,
-        args.leases_file.as_deref(),
-        args.lease_ttl,
-        &traffic,
-        now,
-    );
+    let opts = Options {
+        status_port: args.status_port,
+        status_timeout_secs: args.status_timeout_secs,
+        ups_name: &args.ups_name,
+        lease_file: args.leases_file.as_deref(),
+        lease_ttl: args.lease_ttl,
+        wake: &args.wake,
+        local_nets: &args.local_nets,
+    };
+    let view = build(&args.servers, &traffic, &opts, now);
     common_web::Reply::json(200, &json(&view))
 }
 
@@ -850,41 +839,108 @@ mod tests {
     }
 
     #[test]
-    fn an_upsc_dump_is_read_by_exact_key() {
-        // Copied from `upsc apc` on the router, 2026-11-29, in the order NUT
-        // prints it: `battery.charge.low` and `.warning` follow the real value,
-        // and reading keys by prefix lands on `.warning` and reports 50%.
-        let dump = "battery.charge: 100\n\
-                    battery.charge.low: 10\n\
-                    battery.charge.warning: 50\n\
-                    battery.runtime: 1012\n\
-                    battery.voltage: 27.1\n\
-                    ups.load: 24\n\
-                    ups.status: OL\n";
-        let (status, charge) = upsc_values(dump);
-        assert_eq!(status.as_deref(), Some("OL"));
-        assert_eq!(charge, Some(100), "the sibling keys are not the charge");
-        // `ups.load` is a percentage too and is not the charge either; a dump
-        // without a charge leaves it unknown rather than zero.
-        let (status, charge) = upsc_values("ups.load: 24\nups.status: OL\n");
-        assert_eq!(status.as_deref(), Some("OL"));
-        assert_eq!(charge, None);
-    }
-
-    #[test]
-    fn a_charge_survives_the_shapes_nut_prints() {
-        assert_eq!(parse_charge("100"), Some(100));
-        assert_eq!(parse_charge("100.0"), Some(100));
-        assert_eq!(parse_charge(" 97.4 "), Some(97));
-        assert_eq!(parse_charge("100%"), Some(100));
-        assert_eq!(parse_charge("unknown"), None);
-    }
-
-    #[test]
     fn no_evidence_at_all_is_unknown_not_dark() {
         // No lease, no traffic, no dial: not distinguishable from switched
         // off, so the row says that rather than guessing.
         assert_eq!(judge(true, false, None, None, 1_000, 86_400), Verdict::Unknown);
+    }
+
+    fn wake_targets(pairs: &[&str]) -> Vec<wake::Target> {
+        let mut out = Vec::new();
+        for p in pairs {
+            let (mut t, _) = wake::parse_targets(p);
+            out.append(&mut t);
+        }
+        out
+    }
+
+    #[test]
+    fn the_wake_cell_names_the_absence_and_which_fact_is_missing() {
+        // Three different blanks, three different sentences, because they are
+        // fixed in three different files: the unit's own `--wake`, the
+        // reservation in `common/dns-records.nix`, and the `--vlan` list in
+        // `common/vlans.nix`.  A silent cell would hide all three.
+        let mut l = Localness::new(&[]);
+        l.add_named(&["vlan225=10.3.1.0/24".to_string()]);
+        let ip: IpAddr = "10.3.1.20".parse().unwrap();
+
+        let off = wake_for(&[], &l, "services1", ip);
+        assert!(!off.offered);
+        assert_eq!(off.reason.as_deref(), Some("wake disabled (no --wake)"));
+
+        let unreserved = wake_for(&wake_targets(&["aibox=84:47:09:40:d2:25"]), &l, "services1", ip);
+        assert!(!unreserved.offered);
+        assert_eq!(
+            unreserved.reason.as_deref(),
+            Some("no --wake row for this name")
+        );
+
+        let on = wake_for(&wake_targets(&["services1=c8:d3:ff:a5:b2:25"]), &l, "services1", ip);
+        assert!(on.offered, "a reserved name inside a known block: {on:?}");
+        assert_eq!(on.mac.as_deref(), Some("c8:d3:ff:a5:b2:25"));
+        assert_eq!(
+            on.dest.as_deref(),
+            Some("10.3.1.255"),
+            "the directed broadcast of the prefix"
+        );
+        assert_eq!(on.reason, None);
+
+        // A known MAC whose address no prefix describes has no derivable
+        // broadcast, so no button — with the MAC still printed, because that half
+        // of the fact is not missing.
+        let outside = wake_for(
+            &wake_targets(&["nas2=3c:a8:2a:a0:23:45"]),
+            &l,
+            "nas2",
+            "10.9.9.9".parse().unwrap(),
+        );
+        assert!(!outside.offered);
+        assert_eq!(outside.mac.as_deref(), Some("3c:a8:2a:a0:23:45"));
+        assert_eq!(
+            outside.reason.as_deref(),
+            Some("no --vlan prefix the router was told about contains it")
+        );
+    }
+
+    #[test]
+    fn the_json_carries_the_wake_cell_on_every_row() {
+        let mut local_nets = Localness::new(&[]);
+        local_nets.add_named(&["vlan225=10.3.1.0/24".to_string()]);
+        let wake = wake_targets(&["services1=c8:d3:ff:a5:b2:25"]);
+        let opts = Options {
+            status_port: 0,
+            status_timeout_secs: 1,
+            ups_name: "apc",
+            lease_file: None,
+            lease_ttl: 86_400,
+            wake: &wake,
+            local_nets: &local_nets,
+        };
+        let view = build(
+            &[
+                ServerTarget {
+                    name: "services1".into(),
+                    ip: "10.3.1.20".parse().unwrap(),
+                },
+                ServerTarget {
+                    name: "aibox".into(),
+                    ip: "10.3.1.32".parse().unwrap(),
+                },
+            ],
+            &HashMap::new(),
+            &opts,
+            1_000,
+        );
+        let body = json(&view);
+        assert!(body.contains("\"wake\":{\"offered\":true"), "{body}");
+        assert!(body.contains("\"mac\":\"c8:d3:ff:a5:b2:25\""), "{body}");
+        assert!(body.contains("\"dest\":\"10.3.1.255\""), "{body}");
+        assert!(body.contains("\"reason\":null"), "{body}");
+        // And the row with no `--wake` pair still carries the cell, saying why.
+        assert!(
+            body.contains("\"reason\":\"no --wake row for this name\""),
+            "{body}"
+        );
     }
 
     #[test]

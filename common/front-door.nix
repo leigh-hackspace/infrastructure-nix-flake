@@ -123,8 +123,17 @@ in {
 
     # The router's own dashboard (machines/gw/network-status.nix). Reachable from the
     # router itself via `lo`, so the JSON API keeps its one-address firewall rule.
+    #
+    # `lanToken` is what makes its one *write* verb work: `POST /api/wake/<name>`
+    # requires the `X-Status-Token` header injected below, the same credential
+    # `status-dashboard`'s `POST /api/restart/<unit>` already demands.  The read API
+    # stays unauthenticated (the `lan` ACL is the access control); a verb that
+    # changes another box's state is not, and this is the only way to prove a
+    # request came through the door rather than from a page in the browser —
+    # `crates/network-status/src/wake.rs` owns the check and §8 owns the decision.
     "network-info.int.leighhack.org" = {
       upstream = "http://${hosts.router}:8091";
+      lanToken = true;
     };
 
     # The gate. `login` is a front-door name (it is in `common/int-dns.nix`'s `names`), so

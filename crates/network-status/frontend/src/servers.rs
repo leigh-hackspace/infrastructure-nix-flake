@@ -10,16 +10,24 @@
 //! the dial it tried (named, per row), the contact age, the lease handout, and
 //! the verdict beside them rather than in place of them.
 //!
-//! The second rule is a fact about the page rather than a nicety: **there is no
-//! button here.** The UPS block is a statement about this box's own load, and
-//! the one thing a restart control on this page could reach is the box serving
-//! the page — the state side belongs to each box's own status dashboard, which
-//! the row links to rather than re-invents. `ups.rs` stays a read-only panel for
-//! the same reason.
+//! The second rule is a fact about the page rather than a nicety: **no power,
+//! restart or fleet control lives here.** The UPS block is a statement about this
+//! box's own load, and the one thing a restart control on this page could reach is
+//! the box serving the page — the state side belongs to each box's own status
+//! dashboard, which the row links to rather than re-invents. `ups.rs` stays a
+//! read-only panel for the same reason.
+//!
+//! The one button a row does carry is `Wake`, and §8's reasoning is what separates
+//! the two: `load`/`poweroff` are NUT's VITAL instant commands and the UPS carries
+//! this box's own load, so a power verb here can take the router down — while a
+//! magic packet is one unprivileged UDP datagram that cannot touch this box's
+//! power, or a running box's state at all. `src/wake.rs` owns who may send it,
+//! from which MAC and to which address; this panel only offers the press and
+//! prints the answer, including the reason a row has no button at all.
 
 use dioxus::prelude::*;
 
-use crate::api::{ServerRow, ServersResponse};
+use crate::api::{post_wake, ServerRow, ServersResponse};
 use crate::format::fmt_dur;
 use crate::state::Store;
 
@@ -129,6 +137,81 @@ fn dial_cell(s: &ServerRow) -> Element {
     }
 }
 
+/// The wake cell: the button, or the reason there is not one.
+///
+/// Three states, and the third is the one that matters most, because it is the
+/// only way an operator learns the flake has no reservation for a box: a row
+/// whose `--wake` pair is missing, or whose address no `--vlan` prefix covers,
+/// prints the backend's own sentence rather than a blank cell or a dead button.
+/// The `mac`/`dest` under the button are the packet's receipt in advance — the
+/// same two strings the journal prints when it is pressed.
+///
+/// The button is disabled while a press is in flight and for as long as the row
+/// is the one being sent, so a double-click cannot queue two POSTs; the backend's
+/// own `--wake-min-interval` is the second brake, and its 429 text is what shows
+/// up in the cell, not a page-side countdown the two could disagree with.
+fn wake_cell(
+    s: &ServerRow,
+    mut pending: Signal<Option<String>>,
+    mut msg: Signal<Option<(String, String)>>,
+) -> Element {
+    let name = s.name.clone();
+    let is_pending = pending.read().as_deref() == Some(name.as_str());
+    let shown = msg
+        .read()
+        .as_ref()
+        .filter(|(m_name, _)| *m_name == name)
+        .map(|(_, text)| text.clone());
+    let button = if s.wake.offered {
+        let label = if is_pending { "Waking…" } else { "Wake" };
+        let mac = s.wake.mac.clone().unwrap_or_default();
+        let dest = s.wake.dest.clone().unwrap_or_default();
+        let title = format!("send a Wake-on-LAN magic packet to {mac} on the broadcast of {dest}");
+        let onclick = {
+            let name = name.clone();
+            move |_| {
+                let name = name.clone();
+                spawn(async move {
+                    pending.set(Some(name.clone()));
+                    let text = match post_wake(&name).await {
+                        Ok(ack) => format!("sent to {}", ack.dest),
+                        Err(e) => e,
+                    };
+                    msg.set(Some((name.clone(), text)));
+                    pending.set(None);
+                });
+            }
+        };
+        rsx! {
+            div {
+                class: "wake-row",
+                button { class: "wake-btn", disabled: is_pending, title, onclick, "{label}" }
+                span { class: "wake-target muted", "{mac}" }
+            }
+        }
+    } else {
+        // No button, and the reason in words: which fact is missing, and where it
+        // would be added.
+        let why = s
+            .wake
+            .reason
+            .clone()
+            .unwrap_or_else(|| "no wake row".to_string());
+        rsx! {
+            span { class: "wake-none muted", title: "{why}", "{why}" }
+        }
+    };
+    rsx! {
+        div {
+            class: "wake",
+            {button}
+            if let Some(text) = shown {
+                div { class: "wake-msg", "{text}" }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn ServersPanel(store: Store) -> Element {
     let servers_ref = store.servers.read();
@@ -136,6 +219,12 @@ pub fn ServersPanel(store: Store) -> Element {
     let err = err_ref.clone();
     let data = servers_ref.clone();
     let now = data.as_ref().map(|d| d.now).unwrap_or(0);
+    // Which row has a POST in flight, and the last answer each row got.  Both are
+    // local to the panel: the poll replaces `data` every 5 s, and a wake's receipt
+    // is not something the backend re-reports, so it lives here for as long as the
+    // tab is mounted.
+    let pending = use_signal(|| Option::<String>::None);
+    let msg = use_signal(|| Option::<(String, String)>::None);
 
     let Some(d) = data else {
         return rsx! {
@@ -176,6 +265,7 @@ pub fn ServersPanel(store: Store) -> Element {
                         th { class: "num", "Lease left" }
                         th { class: "num", "Handout" }
                         th { class: "num", "Contact" }
+                        th { "Wake" }
                     }
                 }
                 tbody {
@@ -183,7 +273,7 @@ pub fn ServersPanel(store: Store) -> Element {
                         tr {
                             td {
                                 class: "muted empty",
-                                colspan: "7",
+                                colspan: "8",
                                 "No servers are configured — the backend has no --servers list, which is a different fact from \"none of them are up\"."
                             }
                         }
@@ -216,6 +306,7 @@ pub fn ServersPanel(store: Store) -> Element {
                             td { class: "num muted", "{lease_left(s)}" }
                             td { class: "num muted", "{handout_str(s, now)}" }
                             td { class: "num muted", "{contact_str(s, now)}" }
+                            td { {wake_cell(s, pending, msg)} }
                         }
                     }
                 }
@@ -223,6 +314,10 @@ pub fn ServersPanel(store: Store) -> Element {
             p {
                 class: "muted",
                 "`unreachable` is read before `dark`, so a router that lost its own route does not report every server dead; a box with no lease and no traffic is not distinguishable from switched off and says `unknown`."
+            }
+            p {
+                class: "muted",
+                "`Wake` sends a magic packet from this router to the MAC its reservation gives it, on the directed broadcast of the `--vlan` block the address falls in — the flake's `common/dns-records.nix`, not the lease file, because a box switched off for a day has no lease row left to read a MAC out of and that is the box the button is for. There is no power, restart or fleet control here: the UPS carries this box's own load, and each box's own dashboard, linked from the row, is where a restart belongs."
             }
             p {
                 class: "muted",
@@ -236,7 +331,7 @@ pub fn ServersPanel(store: Store) -> Element {
             {ups_block(&d)}
             p {
                 class: "muted",
-                "The UPS proves a fact about the router's own load and runtime; it is never a server's verdict. There is no power or fleet control here: the one box a button on this page could reach is the box serving it. Each box's own dashboard, linked from the row, is where a restart belongs."
+                "The UPS proves a fact about the router's own load and runtime; it is never a server's verdict. There is no power or fleet control here: the one box a *power* button on this page could reach is the box serving it. Each box's own dashboard, linked from the row, is where a restart belongs."
             }
         }
     }

@@ -10,3 +10,4 @@ path = "src/main.rs"
 [dependencies]
 common-json = { path = "../common-rs/json" }
 common-web = { path = "../common-rs/web" }
+common-service = { path = "../common-rs/service" }

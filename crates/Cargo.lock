@@ -1500,6 +1500,7 @@ version = "0.1.0"
 dependencies = [
  "common-build-spa",
  "common-json",
+ "common-service",
  "common-web",
 ]
 
@@ -2438,6 +2439,7 @@ name = "status-dashboard"
 version = "0.1.0"
 dependencies = [
  "common-json",
+ "common-service",
  "common-web",
 ]
 

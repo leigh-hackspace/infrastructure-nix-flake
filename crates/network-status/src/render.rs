@@ -4,7 +4,7 @@
 
 use crate::json::{jopt_num, jopt_u64};
 use crate::model::{HistoryPoint, Snapshot};
-use crate::Args;
+use crate::args::Args;
 use common_json::quoted;
 use std::collections::BTreeSet;
 

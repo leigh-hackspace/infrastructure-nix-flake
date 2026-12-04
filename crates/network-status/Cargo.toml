@@ -11,6 +11,10 @@ path = "src/main.rs"
 [dependencies]
 common-json = { path = "../common-rs/json" }
 common-web = { path = "../common-rs/web" }
+# `token_matches` for the one write verb (`POST /api/wake`): the same empty-token
+# and constant-time rules `status-dashboard`'s `POST /api/restart` uses, so there
+# is one behaviour to audit rather than two (AGENTS.md rule 2).
+common-service = { path = "../common-rs/service" }
 
 # Shared build.rs helper that embeds the SPA bundle (common-rs/build-spa).
 [build-dependencies]

@@ -549,6 +549,36 @@ pub async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, St
     res.json::<T>().await.map_err(|e| format!("decode: {e}"))
 }
 
+/// The one write this page makes: `POST /api/wake/<name>`.
+///
+/// The credential is **not here** — the front door injects `X-Status-Token`
+/// (`common/front-door.nix`'s `lanToken = true`), which no cross-origin page can
+/// put on a request and the SPA has no way to leak.  So there is no token in the
+/// bundle, nothing to rotate in the page, and a 403 means the door's header did
+/// not arrive — an error the panel shows verbatim rather than swallowing, because
+/// "the button did nothing" is otherwise indistinguishable from "the box is
+/// off".  The body is empty and the name is in the path, so a form post cannot
+/// reach it either: the verb needs a real same-origin `fetch`.
+pub async fn post_wake(name: &str) -> Result<WakeAck, String> {
+    let url = format!("/api/wake/{}", enc(name));
+    let res = gloo_net::http::Request::post(&url)
+        .send()
+        .await
+        .map_err(|e| format!("fetch: {e}"))?;
+    if !res.ok() {
+        // The reason is the backend's own sentence — including the 429's
+        // "woken Ns ago; try again in Ns" — so a retry countdown needs no
+        // second copy of the rule in the page.
+        let status = res.status();
+        return Err(res
+            .json::<ApiError>()
+            .await
+            .map(|e| e.error)
+            .unwrap_or_else(|_| format!("HTTP {status}")));
+    }
+    res.json::<WakeAck>().await.map_err(|e| format!("decode: {e}"))
+}
+
 /// The connection table. The filter is applied by the backend — the table is thousands
 /// of rows and the page shows a hundred — so changing the age or the search box costs
 /// one request, not a re-download of everything.
@@ -629,6 +659,49 @@ pub struct ServerRow {
     /// The URL the dial tried, or null when the dial is off.
     #[serde(default)]
     pub status_url: Option<String>,
+    /// What this row may offer to do about a dark box, and why not.
+    ///
+    /// Always present rather than optional: the three ways there is no button are
+    /// three different missing facts, and the cell says which (`reason`) — the
+    /// same sentence `POST /api/wake` answers with, so the table and the verb
+    /// cannot explain the same absence differently.
+    #[serde(default)]
+    pub wake: WakeCell,
+}
+
+/// The `wake` cell of a Servers row (`src/servers.rs`'s `WakeInfo`).
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct WakeCell {
+    /// True only when pressing the button would send a packet.
+    #[serde(default)]
+    pub offered: bool,
+    /// The MAC from the router's `--wake` list, when the flake has a reservation.
+    #[serde(default)]
+    pub mac: Option<String>,
+    /// The directed broadcast it would go to, derived from the `--vlan` prefix.
+    #[serde(default)]
+    pub dest: Option<String>,
+    /// Why there is no button, when there is not.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// What `POST /api/wake/<name>` answers on success — the packet's own receipt,
+/// so the page can show the same MAC and destination the journal recorded.
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct WakeAck {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mac: String,
+    #[serde(default)]
+    pub dest: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub sent: i64,
 }
 
 #[derive(Deserialize, Clone, PartialEq, Debug, Default)]

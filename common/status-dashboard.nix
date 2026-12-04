@@ -31,7 +31,7 @@
     pname = "status-dashboard";
     version = "0.1.0";
     member = "status-dashboard";
-    sharedCrates = ["json" "web"];
+    sharedCrates = ["json" "web" "service"];
   };
 in {
   options.services.status-dashboard = {

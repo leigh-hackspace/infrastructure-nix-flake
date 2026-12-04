@@ -42,7 +42,7 @@ in {
         nginx_sso_client_secret = "authentik client secret inside nginx-sso's generated YAML config.";
         unifi_db_password = "Password inside the UniFi controller's mongodb URI.";
         mattermost_authentik_secret = "authentik client secret inside mattermost's config file.";
-        status_dashboard_lan_token = "Restart token that must match in three places at once: the dashboard's --restart-token, the nginx header on the LAN vhosts, and services2's dashboard.";
+        status_dashboard_lan_token = "Restart token that must match in four places at once: the dashboard's --restart-token, the nginx header on the LAN vhosts (lanToken), services2's dashboard, and the router's --wake-token for network-info's POST /api/wake — one credential so there is one thing to rotate, and one header a browser cannot forge.";
         grafana_admin_password = "Grafana admin password, set via its provisioning env (the plaintext-store warning this emits is a known finding).";
         grafana_secret_key = "Grafana's signing secret key, same provisioning file.";
         strata_api_key = "Bearer key inside the Strata engines' own generated run configs (services2 and aibox) and inside the door's proxy to them; one secret for both because `strataBearer` in common/front-door.nix injects a single header, so a per-engine key would 401 the door's path.";

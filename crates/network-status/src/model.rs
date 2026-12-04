@@ -7,9 +7,9 @@
 //! the two call sites must not disagree about what that means.
 
 use crate::flows::Flows;
-use crate::Args;
+use crate::args::Args;
 use crate::MAX_HISTORY;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 
 // ---------------------------------------------------------------------------
@@ -81,6 +81,14 @@ pub(crate) struct State {
     /// it.  Only the sampler writes it, so a handler only ever reads a completed
     /// sample.
     pub(crate) flows: Mutex<Flows>,
+    /// Wall-clock seconds of the last magic packet sent to each name, so
+    /// `--wake-min-interval` can refuse the second one (`wake.rs`).
+    ///
+    /// In memory and per process, deliberately: it is a brake on a stuck page and
+    /// a double-click, not a record.  The journal is the record — every accepted
+    /// wake is logged there — so nothing has to survive a restart to be audited,
+    /// and a restart that clears it costs one extra packet at most.
+    pub(crate) wake_last: Mutex<HashMap<String, i64>>,
 }
 
 impl State {
@@ -91,6 +99,7 @@ impl State {
             last: Mutex::new(None),
             history: Mutex::new(VecDeque::with_capacity(MAX_HISTORY)),
             flows: Mutex::new(Flows::new(hosts_files, leases_file)),
+            wake_last: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -252,6 +261,10 @@ pub(crate) mod tests {
             status_port: 8088,
             status_timeout_secs: 2,
             ups_name: "apc".into(),
+            wake: Vec::new(),
+            wake_port: 9,
+            wake_token: String::new(),
+            wake_min_interval: 10,
         }
     }
 
