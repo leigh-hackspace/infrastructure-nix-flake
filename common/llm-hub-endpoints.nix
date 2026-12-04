@@ -32,6 +32,7 @@ let
     "services2"
     "aibox"
     "services3"
+    "services4"
   ];
 
   endpoints = {
@@ -51,6 +52,14 @@ let
       name = "services3 — GTX 1080 Ti";
       baseUrl = "https://strata3.int.leighhack.org/v1";
       note = "CUDA 12.8 / sm_61 (Pascal), the same pack as services2, slower; `machines/services3/strata.nix`";
+    };
+
+    # No card at all, so `name` says what the box has instead — which is the only honest
+    # label for a row whose speed is set by an AVX2-only CPU, not by a GPU tier.
+    "services4" = {
+      name = "services4 — no GPU, CPU only";
+      baseUrl = "https://qwen4.int.leighhack.org/v1";
+      note = "12× Haswell-E, AVX2 only, DDR4-2400; llama.cpp with no layer offloaded (`--n-gpu-layers 0`); `machines/services4/llm-qwen4.nix`";
     };
   };
 in {

@@ -109,6 +109,7 @@
     "monster"
     "network-info"
     "prometheus"
+    "qwen4"
     "retro"
     "services1-status"
     "services2-status"

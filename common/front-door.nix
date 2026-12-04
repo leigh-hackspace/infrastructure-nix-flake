@@ -276,6 +276,26 @@ in {
         1 MiB.'';
     };
 
+    # The fleet's only **CPU-served** engine: services4 has no usable GPU (a `10de:0a65`
+    # GT218 on `nouveau` takes no layer), so ~3.8 tok/s comes out of 12 Haswell-E threads
+    # at a 1.5625 bpw quant of a ~56B-param MoE. It is a `direct` row like the other
+    # inference names, and `strataBearer` is what lets `llm-hub` — which holds no LLM
+    # credential of its own (rule 31) — ask it through the door. llama.cpp ignores the
+    # injected key; the row is the guard's contract, not an auth requirement here.
+    # `timeouts`/`proxyBuffering` are the row because a 64-token completion on this box
+    # can sit at 260 ms/token, and SSE must not be buffered.
+    "qwen4.int.leighhack.org" = {
+      upstream = "http://${hosts.services4}:8093";
+      bodySize = "1024M";
+      timeouts = "3600s";
+      proxyBuffering = false;
+      strataBearer = true;
+      note = ''
+        llama.cpp, CPU-only, on the box `machines/services4/README.md` rules out for
+        everything else; `machines/services4/llm-qwen4.nix`. 8k ctx, and the weights
+        are off-store in /var/lib/qwen4 (a 21.3 GB download never inside a switch).'';
+    };
+
     # The 10.3.1.30 VM (5).
     "access-api.int.leighhack.org" = {
       upstream = "http://10.3.1.30:8083";
