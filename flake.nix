@@ -255,6 +255,12 @@
         is still importing after a power cut.  tools.nix's wait-for-network unit
         reads `config.infra.nas.host`, which only exists with nas.nix, so the two are
         added and removed together — which is the check that keeps them out.
+      * `./common/network-tools.nix` **is** imported on both lists, and that is why it is
+        a file of its own rather than a block inside tools.nix: the network diagnostics
+        (ethtool, dig, mtr, socat, iproute2, tcpdump, nmap, arp-scan, iftop) have to be the
+        same list on the router and on the service boxes, and a list written in tools.nix
+        could only ever reach five of the six.  It carries no option, no unit and no NAS
+        reference, so the pair rule above still holds.
       * no `./common/containers.nix` and no `nixos-utils`' containers module: a
         router runs dnsmasq, pppd, openvpn, tailscale, nft and its own small
         dashboard (machines/gw/network-status.nix), and nothing else.
@@ -286,6 +292,7 @@
       ./common/build-cache.nix
       ./common/ssh-hop.nix
       ./common/nas.nix
+      ./common/network-tools.nix
       ./common/tools.nix
       ./common/users.nix
     ];
@@ -297,6 +304,7 @@
       ./common/nix-gc.nix
       ./common/build-cache.nix
       ./common/ssh-hop.nix
+      ./common/network-tools.nix
     ];
 
     mkSystem = {

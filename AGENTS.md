@@ -46,6 +46,7 @@ Rules and pointers, nothing else. Not a log, not an archive, not a place to reco
 | run a full network upgrade | `docs/network-upgrade-runbook.md` — a nixpkgs bump moves the NVIDIA driver, so a switched-but-not-rebooted GPU box answers 502 with zero failed units (`just pending-reboot`) |
 | touch `docs/follow-ups.md` or ask what is broken but tolerated | that file is the backlog; `docs/work-log-2026-11.md` is this month, and a closed month is deleted |
 | change what `grep` is, or why it prints `ugrep … (grep compat)` | `docs/grep-dropin.md` and `common/tools.nix` — an alias is not the mechanism and the name is load-bearing |
+| add or change what network tooling a box has | `common/network-tools.nix` — the one list both `commonModules` and `routerModules` read, so it is the only place a tool can reach `gw`; `common/tools.nix` cannot be imported there, and `machines/gw/wan-backup.nix` keeps only the USB/serial half |
 | touch a Dioxus SPA (there are five) or its headless-browser suite | `docs/filestore-gotchas-2026-10-05.md` and that crate's `tests/README.md` — a suite that selects by position drives the wrong panel, and an unstyled page passes every behavioural check |
 | add a component to `crates/common-rs/ui/` or wire another app to it | `docs/component-library.md` |
 | restructure `flake.nix`/`common/`, or are new here | `README.md` (layout, the "where a fact lives" table, the doc index at its bottom) and `docs/nix-dev-workflow.md` |
