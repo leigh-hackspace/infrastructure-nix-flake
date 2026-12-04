@@ -19,12 +19,16 @@
 #     `amx`** — Haswell-E. That clears ggml's AVX2 floor but caps the CPU kernels at the pre-
 #     AVX-512 tier, which is the other half of why this box is slow rather than merely small.
 #   * quad-channel DDR4-2400 is a ~38 GB/s ceiling, and that is what a 3.8B-active MoE decode
-#     rate divides into. **Measured 2026-12-04, first completion off the box:**
-#     `eval time = 11363.94 ms / 24 tokens` = **2.02 tok/s** decode and `1342.16 ms / 5 tokens` =
-#     **3.73 tok/s** prefill, with MTP `draft acceptance = 0.38710 (12 accepted / 31 generated),
-#     mean len = 2.09`. That is the price of a 1.5625 bpw quant decoded by 12 Haswell-E threads:
-#     the model answers correctly ("Paris") and then degenerates into repetition. Re-read the
-#     current figure with `journalctl -u qwen4 -b | grep -E "eval time|prompt eval|acceptance"`.
+#     rate divides into. **Measured 2026-12-04 on this box, this quant, `-t 12`:**
+#     `llama-bench -p 1 -n 32` gives `tg32 = 3.80 / 3.83 tok/s` decode and `pp1 = 3.69 / 3.71
+#     tok/s` prefill, and `llama-cli` agrees (`[ Generation: 3.8 t/s ]`). The **first version of
+#     this unit served only 2.02-2.14 tok/s** (`eval time = 11363.94 ms / 24 tokens`) because it
+#     added `--flash-attn on`, `--cache-type-k/v q8_0` and `--spec-type draft-mtp`; MTP's `draft
+#     acceptance = 0.38710 (12 accepted / 31 generated), mean len = 2.09` bought nothing, and the
+#     q8_0 KV cache had nothing to save (an 8k cache is ~0.5 GB of 30 GiB). So the unit now
+#     passes no such flags: **bare is ~1.9x faster**, and the model still answers correctly
+#     ("Paris") before degenerating into repetition, which is the quant, not the flags. Re-read
+#     the live figure with `journalctl -u qwen4 -b | grep -E "eval time|prompt eval"`.
 #
 # Why llama.cpp and **not** the fleet's Strata fork, despite Strata being this network's usual
 # engine for a next-gen Qwen MoE: Strata's newest release is **v0.2.25, 2026-12-03** — one day
@@ -52,7 +56,7 @@
 # *complete* GGUF is high: unsloth's variants total 21.3 GB (IQ1_S), 23.4 GB (IQ2_XXS), 28.7 GB
 # (IQ3_XXS), 35.2 GB (Q4_K_M); ggml-org's smallest is Q4_K_M at 36.0 GB. Against **30 GiB
 # available** (`free -h`, measured — 32 GiB minus the OS) the 21.3 GB file is the only one that
-# leaves room for the 2.0 GB MTP drafter, an 8k KV cache and headroom. Note how this was got
+# leaves room for an 8k KV cache and headroom. Note how this was got
 # wrong once while planning: `UD-IQ1_S` is **two** shards (9,752,076,384 + 11,520,258,240
 # bytes), and a Hub listing sorted by file size reports "9.8 GB" — one shard. A plan built on
 # that number thinks the model is a fifth of its real size. `IQ1_S` is a ~1.5-bit class quant:
@@ -101,8 +105,12 @@
   # that, both caught by `just check-machines` (AGENTS.md rule 3).
   shard1Rel = "${cfg.variant}/Qwen4-35B-A3B-${cfg.variant}-00001-of-00002.gguf";
   shard2Rel = "${cfg.variant}/Qwen4-35B-A3B-${cfg.variant}-00002-of-00002.gguf";
-  mtpRel = "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf";
 
+  # Two files, not three: an earlier version also pulled a 2.0 GB `mtp-Qwen4-35B-A3B-Q8_0.gguf`
+  # drafter for --spec-type draft-mtp. MTP measured 0.387 acceptance (12 accepted / 31
+  # generated) at 2.02 tok/s, and the bare server measures 3.80-3.83 tok/s, so the drafter
+  # bought nothing here and cost 2 GB of the 30 GiB available. It is not fetched, and the
+  # file already on a box that ran the old unit is inert.
   files = [
     {
       path = shard1Rel;
@@ -112,17 +120,12 @@
       path = shard2Rel;
       bytes = 11520258240;
     }
-    {
-      path = mtpRel;
-      bytes = 2006805984;
-    }
   ];
 
   modelDir = "/var/lib/${cfg.stateDir}";
   # llama.cpp finds the second shard from the first's `-00001-of-00002` name, so one path is the
   # whole model.
   shard1 = "${modelDir}/${shard1Rel}";
-  mtpFile = "${modelDir}/${mtpRel}";
 
   # Idempotent and resumable: a file already at its expected size is skipped, so a reboot or a
   # restart of this unit costs nothing, and a half-written one is resumed by `curl -C -` and
@@ -195,12 +198,6 @@ in {
         `UD-IQ2_XXS` is 23.4 GB and `UD-IQ3_XXS` 28.7 GB, which with the 2.0 GB drafter and the
         OS exceed RAM. Changing it changes which shard paths `qwen4-fetch` asks for.
       '';
-    };
-
-    specDraftNMax = lib.mkOption {
-      type = lib.types.int;
-      default = 3;
-      description = "MTP draft tokens per turn. The Qwen post recommends 3 (+22% on an M5 at Q4); on a CPU-only box the verify pass is the cost, so measure before raising it. Measured here at n=3: 0.387 acceptance, mean len 2.09.";
     };
 
     alias = lib.mkOption {
@@ -316,22 +313,21 @@ in {
         ExecStartPre = "${pkgs.coreutils}/bin/test -e ${shard1}";
 
         # --n-gpu-layers 0: the GT218 is in the slot for the console and can take no layer.
-        # --flash-attn + q8_0 KV: the only levers that keep an 8k cache small next to 23.3 GB of
-        # weights. --spec-type draft-mtp uses the model's own MTP head (the 2.0 GB drafter)
-        # rather than a second model, which is what makes speculation affordable here at all.
-        # Read the rendered unit back after changing any of these (AGENTS.md rule 10):
-        #   systemctl cat qwen4
+        # Nothing else is passed, and that is the measured result, not an omission. The first
+        # version of this unit added --flash-attn on, --cache-type-k/v q8_0 and --spec-type
+        # draft-mtp to keep an 8k cache small next to 23.3 GB of weights; llama-bench on the
+        # same box and quant decoded at 3.80-3.83 tok/s bare while that unit served 2.02-2.14
+        # tok/s, so the economy flags cost close to half the throughput and the drafter cost
+        # another 2 GB of RAM. An 8k q8_0 KV cache is ~0.5 GB against 30 GiB available, so
+        # there was nothing to economise. Read the rendered unit back after changing any of
+        # these (AGENTS.md rule 10): systemctl cat qwen4
         ExecStart = ''
           ${pkgs.llama-cpp-qwen4}/bin/llama-server \
             --model ${shard1} \
             --alias ${cfg.alias} \
-            --model-draft ${mtpFile} \
-            --spec-type draft-mtp --spec-draft-n-max ${toString cfg.specDraftNMax} \
             --n-gpu-layers 0 \
             --threads ${toString cfg.threads} \
             --ctx-size ${toString cfg.ctxSize} \
-            --flash-attn on \
-            --cache-type-k q8_0 --cache-type-v q8_0 \
             --host 0.0.0.0 --port ${toString cfg.port}
         '';
 
