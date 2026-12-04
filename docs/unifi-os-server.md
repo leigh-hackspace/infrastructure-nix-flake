@@ -87,6 +87,8 @@ Four things the appliance assumes that a container does not give it, each fixed 
 3. **`/var/log/nginx` must exist** (it is inside the bind-mounted `/var/log`, which arrives empty) → same trick for `nginx.service`.
 4. **MongoDB's datadir arrives owned by the host** because it is a bind mount → `ExecStartPre=+… chown mongodb:mongodb` (`+` = run as root, since the unit is `User=mongodb`).
 
+A fifth drop-in is mounted but is not one of those four assumptions: `unifi.service.d/stop-timeout.conf` sets `TimeoutStopSec=60s` over the vendor's `15min`, which is a repair-time trap rather than a boot-time one. See [The 27117 wedge](#the-27117-wedge-2026-12-04) — that wait is why clearing a wedge cost 9m32s of dead inform endpoint when 60s of it was the only real work.
+
 Two identity details, both in `preStart`:
 
 - `uos_uuid` is **derived from `/etc/machine-id`** (`uuidgen -s -n @dns -N "$(cat /etc/machine-id)"`), not random, so a recreated container keeps the same appliance identity and does not look like a new device to Ubiquiti's cloud.
@@ -194,6 +196,114 @@ ssh -i ~/.ssh/agent-hop-key leigh-admin@10.3.1.1 \
 ```
 
 and what it did next is the controller's log (the same `/inform` check as the cutover above, from the same container). Adoption itself is the controller's — the UI's pending-devices list — and not something the flake can do.
+
+## The 27117 wedge (2026-12-04)
+
+**A `mongo-db` thread of the Network Application's JVM can hold the application's own MongoDB lock and spin at a full core forever, while the controller answers every health check you already have.** It was live for **23.5 hours** on `services1`, at **97.9 % of one core**, and nothing on the alert board said so: the container was `Up`, `mongod` answered `ping`, `/inform` returned `200` in 1 ms, the UI loaded, and `systemd` reported zero failed units.
+
+It is a driver bug behind a lock, so it never self-clears, and the only repair is a process restart. It is now guarded by `crates/unifi-watchdog` on a timer — see [The guard](#the-guard-unifi-watchdog).
+
+### What the thread is doing
+
+The wedged thread, from a `SIGQUIT` thread dump:
+
+```
+"mongo-db" #18043 [365437] daemon prio=5 os_prio=0 cpu=82597777.85ms elapsed=84600.41s nid=365437 runnable
+   java.lang.Thread.State: RUNNABLE
+     at com.mongodb.internal.Locks.withInterruptibleLock(Locks.java:68)
+     at com.mongodb.internal.connection.BaseCluster.withLock(BaseCluster.java:249)
+     at com.mongodb.internal.connection.SingleServerCluster.withLock(SingleServerCluster.java:46)
+     at ...DefaultSdamServerDescriptionManager.handleExceptionBeforeHandshake  <- the driver's outage path
+     at ...DefaultServer.getConnection -> SyncOperationHelper.executeRetryableRead -> RetryingSyncSupplier.get
+     at com.mongodb.client.internal.MongoDatabaseImpl.runCommand
+     at com.ubnt.service.system.IYsmAbI.TbFu
+     at com.ubnt.service.u.fYGnwOUpd.QONpkgX
+       - locked <0x000000054c0da1b8>                                            <- the app-wide Mongo lock
+```
+
+It never leaves the driver's "server went away before the handshake" retry loop, and it holds `com.ubnt.service.u.fYGnwOUpd` — the obfuscated MongoDB singleton — for the whole time. Every other worker the pool spawns enters `QONpkgX`, blocks on that monitor and stays there: **228 of 236 live `mongo-db` threads were `BLOCKED` on `0x000000054c0da1b8`** with ~0 ms of CPU each, and thread indices had run `#34 → #18607`, i.e. ~18.5 k workers spawned into the queue.
+
+The two numbers that calibrate every threshold in the guard, because they are the two rows this incident produced:
+
+| | hottest `mongo-db` thread | live `mongo-db` threads | JVM's hottest thread overall |
+| --- | --- | --- | --- |
+| **Wedged** (2026-12-04) | 97.9 % of a core, 22.94 h CPU over 23.5 h elapsed | 236 | 97.9 % |
+| **Healthy** (after the restart) | 0.0 % | 1 | 1.6 % (a `C2` JIT thread) |
+
+### What set it off
+
+The Network Application **supervises its own `mongod`**: the process on 27117 is a child of the JVM (host `ppid` = the `java` pid; a `process reaper (pid 367864)` thread in the dump is the JVM waiting on it). The 27017 instance is the separate, near-empty one. When the child dies, the app respawns it — and the driver thread that was mid-operation when it died is the one that wedges:
+
+```
+2026-12-03T16:58:15 E STORAGE [WTCheckpointThread] WiredTiger error (28) … file:collection-264-….wt   <- errno 28 = ENOSPC
+2026-12-03T17:03:01 F - [WTCheckpointThread] Fatal Assertion 50853 at …/wiredtiger_util.cpp 420
+2026-12-03T17:03:01 F - ***aborting after fassert() failure            (pid 364593)
+2026-12-03T17:12:52 F - ***aborting after fassert() failure            (pid 365592)   <- second crash, same cause
+2026-12-03T17:16:31 MongoDB starting pid=366473 port=27117             <- respawned by the app
+2026-12-03T17:28:23 MongoDB starting pid=367864 port=27117             <- the one still running
+```
+
+The wedged thread's `elapsed=84600s` back-computes to **17:27:20 on Dec 3** — the moment after the second respawn. It spun from then until 16:50 on Dec 4.
+
+**The ENOSPC itself is still unexplained and is the open risk.** `mongod`'s dbpath is `/usr/lib/unifi/data/db` → a symlink to `/var/lib/unifi` → host `/srv/unifi-os-server/unifi` on `/`, which now reads **56 G free, 20 % of inodes**. So the filesystem briefly had essentially nothing and then recovered ~50 G — a transient consumer that filled and freed. The host journal carries no `No space left on device` for the window, and the existing `DiskSpaceLow` rule fires at `< 10 %` of 216 G = **21 G free**, which is far too late for a WiredTiger checkpoint. Treat the wedge guard as treating the symptom; the disk watermark is the thing still worth tightening.
+
+### How to see it by hand
+
+Two traps make the obvious commands fail, and both cost time during the incident:
+
+* **There is no `jstack`** — the image ships `temurin-25-jre`, whose `bin/` is only `java`. Use `kill -3 <host pid>`, which is safe: it prints a thread dump at a safepoint and does not restart anything.
+* **`podman logs` is empty for this container** (log driver `journald`), and the JVM's `fd/1` is the **in-container** journald's stdout socket because `--systemd=always` makes `unifi.service` a unit of the container's own systemd. So the dump is in the container's journal, and `journalctl` prefixes every line with a timestamp unless you pass `-o cat` — which is why grepping the dump for `^"thread-name"` finds nothing:
+
+```console
+$ sudo kill -3 $(pgrep -x java); sleep 4
+$ sudo podman exec unifi-os-server sh -c \
+    "journalctl -u unifi --since '5 min ago' --no-pager -o cat" | grep -A25 '"mongo-db"'
+```
+
+To find *which* thread is hot from outside the container, sample `/proc/<pid>/task/*/stat` — `ps %cpu` is a **lifetime average** (`20 %` over 4.8 days hid a thread at 97.9 %), and `top`'s `TIME` column formats 22.9 h as `22,51`:
+
+```console
+# ticks delta / CLK_TCK / wall seconds — note the 1000, not 100
+$ a=$(awk '{print $14+$15}' /proc/<pid>/task/<tid>/stat); t0=$(date +%s%N); sleep 25
+$ b=$(awk '{print $14+$15}' /proc/<pid>/task/<tid>/stat); t1=$(date +%s%N)
+$ awk -v d=$((b-a)) -v dt=$(( (t1-t0)/1000000 )) 'BEGIN{printf "%.1f%%\n", 1000*d/100/dt}'
+```
+
+A thread's `/proc/<tid>/status` `PPid` is its **thread group leader's** parent, not its own creation order, so a `mongo-db` tid *lower* than the JVM's pid is not evidence of a separate process — confirm with `ls /proc/<pid>/task/<tid>`.
+
+### Why clearing it took 9m32s
+
+`unifi.service` ships `TimeoutStopUSec=15min`, and a wedged JVM cannot honour `SIGTERM`: its shutdown hook calls into the same `QONpkgX` path and blocks on the lock the wedged thread holds. `systemctl restart unifi` therefore sits `deactivating / stop-sigterm` for a quarter of an hour — and **`8080/inform` stops answering the instant `SIGTERM` lands** (`curl` → `HTTP 000` in 0.2 ms), so every device is unable to inform for the entire wait. Measured: 9m32s restart, **8m33s of it this timeout alone**.
+
+Three things were learned the hard way, in order:
+
+1. `systemctl --no-block restart` is the right way to *queue* it, but it does not shorten it.
+2. `TimeoutStopSec` is `15min` and `KillMode=process` — so only the JVM is signalled and its `mongod` child is never touched, which is why a child left holding 27117 is the thing to watch for on the next start (`EADDRINUSE`).
+3. `kill -TERM <mongod>` does **not** unblock the JVM: the wedge is a `ReentrantLock` spin, not a socket read, so losing the database does not break it out. What works is `systemctl kill -s KILL unifi`, which is exactly what the timeout would have done 7 minutes later — and doing it *after* `mongod` has exited cleanly on its own is the safe order, because then there is no orphan to collide with when the new JVM respawns one.
+
+`TimeoutStopSec=60s` is now a drop-in (`unifi.service.d/stop-timeout.conf`), which bounds *any* restart — planned or not — and is what makes an automated heal affordable.
+
+### The guard: `unifi-watchdog`
+
+`crates/unifi-watchdog` (Rust, no dependencies; see its README for the CLI's trap list) reads `/proc/<java>/task/*` on `services1` and applies a **conjunction**, because neither half alone means anything: one thread of the watched class at ≥ `--thread-pct` in **every** interval of the window, **and** ≥ `--max-threads` live threads of that name. Spin alone fires on any `C2` compile burst or GC storm; a pile alone fires on any pool that grew and is now idle. Together they are the signature above (97.9 % + 236 vs 1.6 % + 1).
+
+`machines/services1/services/unifi-os-server.nix` installs it as a oneshot + timer (`infra.unifiWatchdog.*`, enabled by declaration) that runs `heal` — `podman exec unifi-os-server systemctl restart unifi`, rate-limited to one per `infra.unifiWatchdog.heal.minInterval` and recorded *before* the command runs so a lost box cannot cause a second concurrent bounce.
+
+It adds no metric, no scrape row and no alert rule: a non-zero exit lands the oneshot in `failed`, which the existing `ServiceFailed` rule already alerts on. The exit code is the interface — `0` healthy · **`10` wedged** · `20` could not look · `2` bad flags · **`30` restart failed** · **`40` wedged but deferred** — and `20` is deliberately never collapsed into `0`: a guard that guesses "fine" when it could not look is the failure mode that hides the next one of these.
+
+```console
+$ just unifi-watchdog-status      # the deployed unit's argv and its last verdict
+$ just unifi-watchdog-run         # run the check now (may heal, like the timer does)
+```
+
+### Recovery, verified (2026-12-04)
+
+Restarted at 16:50:54, `active/running` at **17:00:26** (9m32s, 8m33s of it the stop timeout). After it came back:
+
+* Hottest thread on the fresh JVM **1.6 %** (`C2`); no thread anywhere near 100 % (second opinion over 15 s: 1.6 %).
+* `mongo-db` thread count back to **1**, accumulated CPU **0.00 h** (was 236 / 22.94 h).
+* `/inform` answering `200` again from **17:00:33**; `mongod` respawned on 27117 as the new JVM's child.
+* All four APs `adopted=true`, `connected_ago_s` 22–58 s. **`last_seen` for one AP lagged** (737 s) even though it informed with `200` and its `connected_at` was fresh — the DB field trails the access log, so verify with `connected_at` and `access.log`, never with `last_seen` alone.
 
 ## Taking it back out
 

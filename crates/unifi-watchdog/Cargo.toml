@@ -1,0 +1,17 @@
+[package]
+name = "unifi-watchdog"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "unifi-watchdog"
+path = "src/main.rs"
+
+# No dependencies, on purpose — the same rule `crates/ups-watchdog` and
+# `crates/network-status` keep. Everything this program needs is a file under
+# /proc and one store path (`podman`) that the unit puts on its PATH. A crates.io
+# graph would be one more thing standing between "the controller is wedged" and
+# "the timer fixed it", and — because `common/crane.nix` reads the workspace
+# `Cargo.lock` at *evaluation* time — a new dependency here would dirty every
+# crane-built crate on every box.
+[dependencies]

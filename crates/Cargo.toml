@@ -79,6 +79,7 @@ members = [
   "status-dashboard",
   "switch-gui",
   "switch-gui/dto",
+  "unifi-watchdog",
   "ups-watchdog",
   "voice-assistant",
   "wan-manager",
