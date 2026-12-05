@@ -16,14 +16,27 @@
 //! The router is the only box with an interface in every VLAN, so it is the only one
 //! that can put a directed broadcast on the block a sleeping NIC listens to.  The
 //! MAC comes from `--wake name=mac`, which `machines/gw/network-status.nix` derives
-//! from `common/dns-records.nix` — the table that already generates the `dhcp-host=`
-//! lines, so it is the address this router will always hand to that lease, not a
-//! second copy of it.
+//! from `common/dns-records.nix`'s **`wake` field** through
+//! `machines/gw/lib/wake-targets.nix` — and that field is deliberately not the
+//! reservation's first MAC.  A magic packet's L2 destination is broadcast, so what
+//! decides whether a NIC wakes is the comparison its filter makes against the address
+//! in the payload, and that address is the board's own: never a VLAN child's synthetic
+//! one (`systemd.network.netdevs`' `MACAddress =`).  Measured 2026-12-08 across all six
+//! rows, `macs[0]` was a virtual address on services1 and on aibox, so both buttons
+//! reported success and woke nothing; `docs/ups-and-fleet-shutdown.md` §8's "Amended
+//! 2026-12-08" holds that measurement, and `common/dns-records.nix`'s `wake` field
+//! header holds how to read a correct one off a box nobody has looked at.
 //!
 //! The lease file is *not* the MAC source, and that is the whole point of the flag:
 //! dnsmasq drops a reservation's row once its lease lapses, so a box switched off
 //! for a day has no row to read a MAC out of — which is exactly the box a wake
-//! button is for.  The reservation outlives the lease.
+//! button is for, and two of the six (services1 and the NAS) hold no lease at all
+//! because they answer statically.  The reservation outlives the lease.
+//!
+//! A correct MAC is only half of it: the target's NIC has to be armed, which is
+//! `common/wake-on-lan.nix` on each box, because `ethtool -s … wol g` is a runtime
+//! driver setting no reboot keeps.  aibox measured `Wake-on: d` — off — on that day, so
+//! a packet to it died at the NIC whatever address it carried.
 //!
 //! # The packet, and where it is sent
 //!

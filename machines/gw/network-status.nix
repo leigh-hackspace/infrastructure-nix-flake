@@ -62,6 +62,7 @@
   HOSTS = import ../../common/hosts.nix;
   RECORDS = import ../../common/dns-records.nix;
   TABLES = import ./lib/network-tables.nix;
+  WAKE = import ./lib/wake-targets.nix;
 
   # The SPA and the binary that embeds it — `CRANE.spaApp`, the one shape every
   # browser-served app in this fleet shares (common/crane.nix has the recipe, the pinned
@@ -119,39 +120,38 @@
   # second hand-maintained list would be a fact that can disagree with itself.
   serverNames = ["services1" "services2" "services3" "services4" "aibox" "nas"];
 
-  # `--wake <name>=<mac>`, one pair per target, taken from `common/dns-records.nix`
-  # by **address** rather than by name.
+  # `--wake <name>=<mac>`, one pair per target, read out of `common/dns-records.nix`
+  # by **address** by `./lib/wake-targets.nix` — the file that owns that reading, so
+  # `./lib/check-network-tables.nix` asserts the same one and cannot drift from it.
   #
-  # Why the reservation and not the lease file the same service already reads:
-  # dnsmasq drops a row once its lease lapses, so a box switched off for a day has
-  # no lease left to read a MAC out of — which is exactly the box a wake button is
-  # for.  The `dhcp-host=` lines this flake generates are the binding the router
-  # will always honour, so they outlive the lease and cannot disagree with it.
+  # Why the reservation and not the lease file the same service already reads: dnsmasq
+  # drops a row once its lease lapses, so a box switched off for a day has no lease
+  # left to read a MAC out of — which is exactly the box a wake button is for, and two
+  # of these six rows (services1, `nas2`) have no lease at all because they answer
+  # statically.  Matched on `ipv4` because the two tables do not share a spelling:
+  # `common/hosts.nix` calls the NAS `nas` (10.3.1.6) and `common/dns-records.nix`
+  # calls the same record `nas2`, and a name-based join would drop that row's button.
   #
-  # Matched on `ipv4` because the two tables do not share a spelling: `common/hosts.nix`
-  # calls the NAS `nas` (10.3.1.6) and `common/dns-records.nix` calls the same
-  # record `nas2`, whose own comment records that asymmetry.  A name-based join
-  # would silently drop the NAS's button; an address-based one reads the row the
-  # router already answers.
+  # It reads the record's **`wake` field**, and not `macs[0]` — the bug this line had.
+  # The two differ on services1 and on aibox, and `macs[0]` on both is a VLAN child's
+  # synthetic address (`systemd.network.netdevs`' `MACAddress =`, `84:47:09:40:d2:25`
+  # on aibox).  The router really does hand that address out — `GET :8091/api/leases`
+  # answers `aibox 84:47:09:40:d2:25 10.3.1.32` — but a sleeping NIC compares a magic
+  # packet against its own hardware address register, and that register holds the
+  # board's address, never a software address.  The journal already held the result:
+  # `wake services1 mac=c8:d3:ff:a5:b2:25 … (magic packet sent)` — a button that
+  # reported success and woke nothing.  Measured across all six boxes on 2026-12-08
+  # (the NIC's own address, its `Supports Wake-on`, its current `Wake-on`); the
+  # decision and the numbers are `docs/ups-and-fleet-shutdown.md` §8's "Amended
+  # 2026-12-08".
   #
-  # The first MAC of the list is the one used, which is what the record's own
-  # comment calls "the NIC that carries VLAN 225" for a box with two.  A name with
-  # no reservation, or a record with no `macs`, gets **no `--wake` pair at all**
-  # rather than a placeholder: the row then says `no --wake row for this name`,
-  # which is the missing fact named, where `00:00:00:00:00:00` would send a packet
-  # to an invented address and report success.
-  wakeArgs = lib.concatLists (map
-    (
-      n: let
-        byIp = lib.filterAttrs (_: r: (r.ipv4 or null) == HOSTS.${n}) RECORDS;
-        macs =
-          if byIp == {}
-          then []
-          else (builtins.head (builtins.attrValues byIp)).macs or [];
-      in
-        lib.optionals (macs != []) ["--wake" "${n}=${lib.head macs}"]
-    )
-    serverNames);
+  # A name with no `wake` field gets **no `--wake` pair at all** rather than a
+  # placeholder: the row then says `no --wake row for this name`, which is the missing
+  # fact named, where `00:00:00:00:00:00` would send a packet to an invented address
+  # and report success.  Only the NAS is such a row, and its field is marked
+  # unverified in `common/dns-records.nix` because `ssh leigh-admin@10.3.1.6` cannot
+  # be pinned (`common/ssh-known-hosts.nix` carries no row for it).
+  wakeArgs = WAKE.wakeFlags RECORDS HOSTS serverNames;
 in {
   assertions = [
     {
@@ -159,6 +159,34 @@ in {
       # creates is a unit that fails at start, on the router, during a switch.
       assertion = config.users.users ? network-status;
       message = ''systemd.services.network-status runs as `User = "network-status"`, which no module defines: ./conntrack-reader.nix (imported by ./default.nix) owns the account and its group.'';
+    }
+    {
+      # Every row of the Servers tab can be woken, so a missing field is a finding on
+      # this box during a switch rather than a button that quietly disappears.  The
+      # guard that says the same thing at `just check` time is
+      # ./lib/check-network-tables.nix, over the same two tables.
+      assertion =
+        lib.all
+        (
+          n: let
+            r = WAKE.recordOf RECORDS HOSTS n;
+          in
+            r != null && (r ? wake)
+        )
+        serverNames;
+      message = "a machine in machines/gw/network-status.nix's `serverNames` has no `wake` field in common/dns-records.nix, so its Servers-tab row can never offer a Wake button: ${
+        lib.concatStringsSep ", "
+        (
+          lib.filter
+          (
+            n: let
+              r = WAKE.recordOf RECORDS HOSTS n;
+            in
+              r == null || !(r ? wake)
+          )
+          serverNames
+        )
+      }";
     }
   ];
 
@@ -303,8 +331,8 @@ in {
         # --- the wake verb (`POST /api/wake/<name>`) ---------------------------
         # The one write endpoint this box serves, and the reason the tab has a
         # button.  `wake.rs` owns the packet, the destination and who may ask;
-        # what the unit adds is the MAC list (above) and the secret the check
-        # compares against.
+        # what the unit adds is the MAC list (above, read by ./lib/wake-targets.nix)
+        # and the secret the check compares against.
         #
         # `--wake-token` is the *same* `status_dashboard_lan_token` the door
         # injects as `X-Status-Token` on the vhost (`lanToken = true` in

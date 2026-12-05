@@ -52,7 +52,26 @@
 #             the address is unowned. 2026-10-26: 12 records were emptied this
 #             way (the ten PI-ROOM boards, `apps1`, `yunohost`), each saying so
 #             at its own entry.
-#   macs      hardware addresses, as they appear on the wire
+#   macs      hardware addresses, as they appear on the wire — *including a VLAN
+#             child's synthetic one*, which is why `macs[0]` is not a NIC address on
+#             every row.  See `wake` below.
+#   wake      the MAC of the box's **physical** NIC: what `POST /api/wake/<name>`
+#             (`crates/network-status/src/wake.rs`, driven by
+#             `machines/gw/network-status.nix`) puts in a magic packet, and the
+#             argument a `wake-on-lan.nix` unit gives the NIC at boot.  A separate
+#             field because a sleeping NIC compares the packet against its own
+#             hardware address register, and that register holds the address burned
+#             into the board — never the software address a VLAN child was handed by
+#             `systemd.network.netdevs`, however real that address is to this router
+#             (measured 2026-12-08, and `docs/ups-and-fleet-shutdown.md` §8's
+#             "Amended 2026-12-08" owns the failure).
+#             The rule for filling one in, and the only way to get it right for a box
+#             nobody has looked at: `ip -d link show dev <parent>` on the box, which
+#             prints a `permaddr` **only when the parent's address differs from the
+#             one the driver reports** — so a row with no `permaddr` has its
+#             permanent MAC equal to the address its `.link` rule matches, and that
+#             match line is a measurement already in this flake rather than something
+#             copied from a label.
 #   clientIds DHCP client IDs, without the `id:` prefix
 #
 # The names are the devices' own, not DNS names: dnsmasq answers them as a bare
@@ -72,9 +91,10 @@
       "fd99:dead:beef:225d::20"
     ];
     macs = [
-      "c8:d3:ff:a5:b2:25" # the NIC that carries VLAN 225
+      "c8:d3:ff:a5:b2:25" # the synthetic address of `vlan225`, which is what carries .20
       "c8:d3:ff:a5:be:7c" # renamed to `lan` in machines/services1/networking.nix
     ];
+    wake = "c8:d3:ff:a5:be:7c"; # the I210's own; no `permaddr` on `lan` (read 2026-12-08)
     clientIds = ["00:02:00:00:ab:11:e5:55:4a:3e:88:2f:66:5e"];
   };
   services2 = {
@@ -82,6 +102,7 @@
     ipv4 = "10.3.1.21";
     ipv6 = [];
     macs = ["70:85:c2:53:f1:d4"];
+    wake = "70:85:c2:53:f1:d4"; # igb; `vlan225` carries the same address, so one MAC serves both
     clientIds = [];
   };
   aibox = {
@@ -91,7 +112,26 @@
       "2001:8b0:1d14:225::32"
       "fd99:dead:beef:225d::32"
     ];
-    macs = ["84:47:09:40:d2:25"];
+    # The physical NIC first, because `macs[0]` used to be the wake target and this is
+    # the row that proves the two lists are not the same question; `dns.nix` emits the
+    # list as a comma-separated `ether=` set and dnsmasq matches it in any order, and
+    # the router's lease table has always answered `84:47:09:40:d2:25` (verified
+    # after the reorder, `GET :8091/api/leases`), which is what this row is for.
+    macs = [
+      "84:47:09:40:d2:80" # `lan`, the board's RTL8125B; what a magic packet is for
+      "84:47:09:40:d2:25" # the synthetic address of `vlan225`, which is what carries .32
+    ];
+    # **Not the same fact as `macs[0]` in general, and the difference is the whole
+    # reason `wake` exists.**
+    # `84:47:09:40:d2:25` is `vlan225`'s synthetic address; the board's RTL8125B
+    # (`lan`, matched by `machines/aibox/networking.nix`'s `.link` rule on
+    # `84:47:09:40:d2:80`) is the silicon that answers a magic packet, and its
+    # siblings `d2:81` (`enp2s0`, link down) and `d3:27` (`br227`) are two more
+    # synthetic addresses on the same base.  Addressed to `d2:25` the packet is a
+    # success that wakes nothing — measured 2026-12-08, and it is why the NIC here
+    # also runs `Wake-on = "g"`: that box read `d` (off) until `wake-on-lan.nix`
+    # landed.
+    wake = "84:47:09:40:d2:80";
     clientIds = ["00:02:00:00:ab:11:96:35:cb:b3:58:98:28:b0"];
   };
   # The name the device answers to is `nas2`, the old box's own: common/hosts.nix
@@ -103,6 +143,13 @@
     ipv4 = "10.3.1.6";
     ipv6 = [];
     macs = ["3c:a8:2a:a0:23:45"];
+    wake = "3c:a8:2a:a0:23:45"; # TrueNAS; the one row here **nobody has been able to read back** —
+    # `ssh leigh-admin@10.3.1.6` fails with `Host key verification failed` because
+    # ./ssh-known-hosts.nix carries no row for the NAS even though
+    # docs/nas-and-borg.md says the hop key and passwordless sudo are installed there
+    # (2026-12-08).  It is a lease row rather than a virtual child, so the value is
+    # the MAC this router hands out; verifying it is the open item in
+    # docs/follow-ups.md.
     clientIds = [];
   };
   # The IdP's address, and note what this record is now: since the 2026-10-28 cutover it
@@ -385,6 +432,7 @@
     ipv4 = "10.3.1.22";
     ipv6 = [];
     macs = ["70:8b:cd:a8:50:bc"];
+    wake = "70:8b:cd:a8:50:bc"; # I219-V; `vlan225` carries the same address, so one MAC serves both
     clientIds = [];
   };
   # services4, adopted 2026-12-03 — see `common/hosts.nix` for the four readings that
@@ -407,6 +455,7 @@
     ipv4 = "10.3.1.23";
     ipv6 = [];
     macs = ["38:2c:4a:72:49:ae"]; # the board's wired I218-V (`e1000e`)
+    wake = "38:2c:4a:72:49:ae"; # the same port: no VLAN child on this box
     clientIds = [];
   };
 

@@ -19,6 +19,13 @@
     ./hardware-configuration.nix
     ./immich.nix
     ../../common/exporters.nix
+    # Arm Wake-on-LAN on this box's RTL8125B.  **This is the box the module exists
+    # for:** it measured `Wake-on: d` (off) on 2026-12-08, so every magic packet the
+    # router's Wake button sent there died at the NIC whatever address it carried, and
+    # the same day's audit found its wake target had been a VLAN child's synthetic
+    # address rather than the board's own.  `common/wake-on-lan.nix`'s header and
+    # `docs/ups-and-fleet-shutdown.md` §8's "Amended 2026-12-08".
+    ../../common/wake-on-lan.nix
     # pi's endpoint list (docs/pi-agent-models.md). This box is `strata` in
     # common/pi-endpoints.nix: the engine it runs is dialled through the front door
     # like everywhere else, so aibox asks gw a question rather than reading its own

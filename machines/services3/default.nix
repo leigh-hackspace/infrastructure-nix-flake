@@ -71,6 +71,12 @@
     # ./README.md "Open items" and docs/follow-ups.md.
     ../../common/exporters.nix
 
+    # Arm Wake-on-LAN on this box's I219-V (`common/wake-on-lan.nix` for the mechanism,
+    # `docs/ups-and-fleet-shutdown.md` §8 for the 2026-12-08 measurement).  The interface
+    # it arms is the one ./vlan225.nix renames, read out of that file's `.link` rule
+    # rather than spelled here.
+    ../../common/wake-on-lan.nix
+
     # The box's own status dashboard, opened to the LAN on :8088. This is what makes the
     # Servers tab's `services3` row answer instead of refusing: `crates/network-status/src/servers.rs`
     # dials the address, and until now this box ran no dashboard at all, so the row could only

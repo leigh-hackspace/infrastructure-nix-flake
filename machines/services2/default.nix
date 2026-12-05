@@ -48,6 +48,13 @@
     # observability.nix), which scrapes 10.3.1.21 over the LAN.
     ../../common/exporters.nix
 
+    # Arm Wake-on-LAN on this box's NIC (`common/wake-on-lan.nix`'s header for why a
+    # unit rather than a setting, and the 2026-12-08 measurement).  Its `Wake-on`
+    # could not be read that day because `ethtool` is only in this box's generation
+    # from the `common/network-tools.nix` deploy onward — which is the other reason
+    # this is config and not a one-off command.
+    ../../common/wake-on-lan.nix
+
     # `programs.pi-agent` (docs/pi-agent-models.md): this box is both a client of the
     # fleet's endpoints and one of them (`strata-services2` in
     # common/pi-endpoints.nix), so its own engine being stopped is the ordinary case —

@@ -103,6 +103,12 @@ pub struct Args {
     /// MAC for `POST /api/wake/<name>`.  Empty means the wake endpoint is off and
     /// answers 404 — the tab then has no button on any row, which is the state
     /// `docs/ups-and-fleet-shutdown.md` §8 decided on and still argues for.
+    ///
+    /// The MAC is `common/dns-records.nix`'s `wake` field — the board's own NIC
+    /// address — and **not** its reservation's first MAC: on 2026-12-08 that first
+    /// entry was a VLAN child's synthetic address on two of six rows, and the packets
+    /// were addressed at an address no NIC owns (`wake.rs`'s header owns the reason,
+    /// §8 the measurement).
     pub wake: Vec<wake::Target>,
     /// The UDP port the magic packet is sent to (`--wake-port`).  9 is the
     /// conventional WOL port; 7 is the other one.

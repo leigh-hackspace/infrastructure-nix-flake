@@ -30,6 +30,7 @@ let
   CONFIG = import ../../../common/config.nix;
   INT = import ../../../common/int-dns.nix;
   TABLES = import ./network-tables.nix;
+  WAKE = import ./wake-targets.nix;
 
   # The Pi Room image's two PAPER printers (machines/pi-room-sys/printers-data.nix —
   # not the 3D print servers, which are docs/printer-servers.md's).  A row does not
@@ -177,6 +178,19 @@ let
     builtins.attrValues
     (builtins.mapAttrs (name: r: r // {inherit name;}) RECORDS);
   macs = builtins.concatLists (map (r: r.macs) recordValues);
+  # --- the wake MACs ---------------------------------------------------------
+  # A record's `wake` is a MAC like any other and the "no MAC is claimed twice"
+  # assertion above cannot see it, so it is collected the same way and checked the
+  # same way: a wake MAC on two records is two boxes whose wake buttons send each
+  # other's packets, which is invisible until somebody presses one.
+  wakeMacs = builtins.filter (m: m != null) (map (r: r.wake or null) recordValues);
+  # Every MAC the wake field names must be one the table already knows about, and
+  # this is the assertion that would have caught the deployed bug: `wake` naming an
+  # address no record carries is a MAC nobody has measured, copied from a label or a
+  # BIOS screen, and it is indistinguishable from a working one until a button fails.
+  # `macs` is the set the table has measured, so the field has to come out of it.
+  unknownWakeMacs =
+    builtins.filter (r: (r.wake or null) != null && !builtins.elem r.wake r.macs) recordValues;
   # A row's record name, with a row that has none reading as the empty string rather
   # than dying in `hasAttr` — a malformed row must name itself, not kill the check.
   rowRecord = n: PRINTERS.${n}.record or "";
@@ -372,6 +386,72 @@ in
         })
         macs))))
     ''duplicate MAC across records: ${builtins.toJSON macs}''
+  );
+  # No wake MAC is claimed twice either (see above for why the field needs its own
+  # copy of that assertion rather than the general one).
+  assert (
+    need
+    (builtins.length wakeMacs
+      == builtins.length (builtins.attrValues (builtins.listToAttrs (map (m: {
+          name = m;
+          value = null;
+        })
+        wakeMacs))))
+    ''duplicate wake MAC across records: ${builtins.toJSON wakeMacs}''
+  );
+  # A `wake` field must name an address the same record already carries in `macs`:
+  # the field is a *reading* of the box, not a new device, and 2026-12-08 is the day
+  # a wake target was addressed at a VLAN child's synthetic address because the two
+  # lists were conflated.  A value outside `macs` is either a stale field or a MAC
+  # somebody invented, and neither can be told from a working one at the button end.
+  assert (
+    need
+    (unknownWakeMacs == [])
+    ''a record whose `wake` MAC is not one of its own `macs`: ${
+        builtins.toJSON (map (r: "${r.name} wake=${r.wake or ""} macs=${builtins.toJSON r.macs}") unknownWakeMacs)
+      }''
+  );
+  # Every box the router's Servers tab offers (`serverNames` in
+  # ../network-status.nix) has a wake MAC.  A missing one is a row whose button is
+  # gone and whose sentence is the only thing left, which is a defensible state for a
+  # box nobody has measured (the NAS, until its host key is pinned) and not one for a
+  # flake machine this table already carries an address for.  `network-status.nix`
+  # asserts the same thing at deploy time; this is the half that runs under `just check`.
+  #
+  # Scanned over **every** record's address rather than over a list of names, and the
+  # rule is therefore the wider one: a name whose address no record claims is allowed
+  # (that is the router itself, and the three switches — see `common/hosts.nix`), and
+  # a name that does have a record must have the field.  Why not scan the deployed list
+  # instead: it is a nix string literal inside ../network-status.nix, and reading nix
+  # out of nix is the second fact this repo spends its guards avoiding.  What the wider
+  # rule catches today is exactly the four it should — `router` (this box), `switch1`..`switch3`
+  # (Telnet-managed, never a `serverNames` row) have no record at all, and a *new* flake
+  # machine whose reservation nobody gave a `wake` field fails here rather than arriving
+  # as a Servers row with a dead button beside a sentence.
+  assert (
+    need
+    (
+      builtins.all
+      (
+        n: let
+          r = WAKE.recordOf RECORDS HOSTS n;
+        in
+          r == null || (r ? wake)
+      )
+      (builtins.attrNames HOSTS)
+    )
+    ''a machine in common/hosts.nix whose record in common/dns-records.nix has no `wake` field: ${
+        builtins.toJSON (
+          builtins.filter
+          (
+            n: let
+              r = WAKE.recordOf RECORDS HOSTS n;
+            in
+              r != null && !(r ? wake)
+          )
+          (builtins.attrNames HOSTS)
+        )
+      }''
   );
   # --- a machine's printer rows against the records table ---------------------
   # The Pi Room image's paper-printer queues, against the records they dial.  Why an

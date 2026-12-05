@@ -32,6 +32,11 @@
     # the scraper and one of the scraped — see services/observability.nix and
     # common/exporters.nix for what that costs).
     ../../common/exporters.nix
+    # Arm Wake-on-LAN on the NIC that carries this box's reserved address: a wake
+    # filter is a runtime driver setting, so without a unit to re-apply it every boot a
+    # correct MAC still wakes nothing.  `common/wake-on-lan.nix` has the 2026-12-08
+    # readings and `docs/ups-and-fleet-shutdown.md` §8 the decision.
+    ../../common/wake-on-lan.nix
     # Whose inference endpoints pi may dial, discovered rather than asserted:
     # ../../common/pi-agent.nix, common/pi-endpoints.nix, docs/pi-agent-models.md.
     # This box held one of the four hand-written `models.json` copies it replaces, and

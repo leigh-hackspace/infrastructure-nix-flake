@@ -65,6 +65,11 @@
     # the router's Servers tab.
     ../../common/exporters.nix
 
+    # Arm Wake-on-LAN on the board's I218-V (`common/wake-on-lan.nix` for the mechanism
+    # and the 2026-12-08 measurement).  The interface comes from ./networking.nix's
+    # `.link` rule, which matches the same MAC `common/dns-records.nix` reserves .23 on.
+    ../../common/wake-on-lan.nix
+
     # The box's own status dashboard, opened to the LAN on :8088.  LAN by address and
     # deliberately unnamed: a `*.int` name is a pair of rows (`common/int-dns.nix` +
     # `common/front-door.nix`, AGENTS.md rules 14 and 24) and naming this box's dashboard is
