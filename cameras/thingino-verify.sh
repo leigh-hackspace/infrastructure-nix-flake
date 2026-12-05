@@ -66,8 +66,11 @@ if [ -f "$IMAGES/uenv.txt" ]; then
     done
     # The rescue gate is the payload-update mechanism (RESCUE.KRN/RESCUE.RFS +
     # S98 eating the markers).  An env without it is a unit that cannot be
-    # updated by card, so it is checked, not assumed.
-    if grep -q 'fatload mmc 0 ${baseaddr} RESCUE.KRN' "$IMAGES/uenv.txt"; then
+    # updated by card, so it is checked, not assumed.  -F is load-bearing:
+    # the pattern contains ${baseaddr}, and this fleet's grep is the ugrep
+    # dropin (docs/grep-dropin.md), which reads a mid-pattern $ as an anchor
+    # and reports the gate missing on every build -- measured 2026-12-05.
+    if grep -qF 'fatload mmc 0 ${baseaddr} RESCUE.KRN' "$IMAGES/uenv.txt"; then
         echo "ok    uenv.txt bootcmd carries the SD rescue gate"
     else
         echo "FAIL  uenv.txt bootcmd has no RESCUE.KRN gate — this env cannot take a rescue card"

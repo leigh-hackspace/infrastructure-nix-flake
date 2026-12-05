@@ -29,18 +29,18 @@
 # flipping this public (and rotate both PSKs before that day).
 FW_GIT_URL="git@github.com:cjdell/thingino-firmware.git"
 FW_BRANCH="ssc333-infinity6b0"
-# The pin survives only as its tag: recreating the SSOT as a standalone repo (§7 of the
-# build-deploy doc) replayed the branch, so `1286efbd3` is on no branch and a fresh
-# `git clone -b ssc333-infinity6b0` lands past it — `thingino-build.sh` then refuses, as it
-# should.  Build the fleet image from `git checkout c110-fleet-20261031`; the branch tip is a
-# different image and needs its own pin move.  Measured 2026-11-04: `git log
-# c110-fleet-20261031..ssc333-infinity6b0` counts 30 commits, 20 of them replays of work already
-# in the tag's lineage and 10 genuinely new (audio, night latch, wifi watchdog, its own
-# tapo-c110.md guide), and the firmware repo's own outcome log records a payload pushed to cam5
-# on 2026-11-02 whose artifact md5s are NOT the two below.  So ARTIFACTS is the bytes of record,
-# not a read of any unit; what a unit runs is read off the unit.
-FW_COMMIT="1286efbd3b5a348ea49f27fba8dea7b62e71e222"          # "c110 overlay: bake Leighhack as a second Wi-Fi network"
-FW_COMMIT_SHORT="1286efbd3"
+# The pin survived only as its tag until 2026-12-05: recreating the SSOT as a standalone
+# repo (§7 of the build-deploy doc) replayed the branch, so `1286efbd3` is on no branch and
+# a fresh `git clone -b ssc333-infinity6b0` lands past it — `thingino-build.sh` then refuses,
+# as it should.  **Moved 2026-12-05 to the branch tip** (`032325b85`, the bounded wifi
+# ladder + the container-build fix; the doc's §1 "a pin move is a decision, not an
+# inheritance") so the tree a fresh clone lands on IS the pin and `cam-fw-build` accepts a
+# fresh machine.  ARTIFACTS below and FW_RELEASE are still the 2026-10-31/11-11 bytes of
+# record — the new image earns its own release only after a unit has run it; until then a
+# pin and the artifact table deliberately disagree, and that disagreement is written down
+# in docs/camera-thingino-build-deploy-2026-10-31.md §1, not here.
+FW_COMMIT="032325b85b92729f5de0841a6eeaa6fd70d2df82"          # "container: fall back to a PATH shim when the prebuild's sudo cannot run" (on top of 9f1971840, the bounded wifi ladder)
+FW_COMMIT_SHORT="032325b85"
 FW_REPO="cjdell/thingino-firmware"
 # The bench scratchpad that grew the port is retired; the fleet's checkout of the
 # SSOT lives outside it.  THINGINO_TREE overrides per invocation.
@@ -55,7 +55,13 @@ FW_RELEASE_URL="https://github.com/cjdell/thingino-firmware/releases/tag/${FW_RE
 # what `git submodule update --init --recursive` must land on.  NEVER `--remote`
 # (the fork's Makefile rule runs `git submodule update --remote` and the C110 work
 # deliberately pins against it — bench AGENTS tip 4).
-BUILDROOT_PIN="727b904c13bbc2a9a7a530b1f8e47d7d180c2768"
+# Moved 2026-12-05 with the pin move to 9f1971840: the branch carries its own
+# buildroot pointer ("buildroot: bump to 2026.08.1"), and the firmware the
+# units actually run (the 2026-11-11 payload) was built against THIS one, not
+# the 727b904c this file pinned until now -- the old pin described the retired
+# c110-fleet-20261031 bytes only. Plain `git submodule update --init --recursive`
+# lands here; never `--remote`.
+BUILDROOT_PIN="b68feded2f4fffddb521c0484714e76c1ff8a1de"
 
 # --- the flash geometry the image is built for --------------------------------
 # From the build's own uenv.txt (not retyped from prose); the layout is
