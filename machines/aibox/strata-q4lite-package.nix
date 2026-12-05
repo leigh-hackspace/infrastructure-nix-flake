@@ -1,0 +1,97 @@
+# strata-q4-lite: Strata's standalone Qwen4-35B-A3B engine, built from the SAME flake
+# `strata` input as ./strata-package.nix (AGENTS.md rule 2 — one recipe per engine, but
+# these are two programs, not two copies).
+#
+# Why this is a separate derivation and not a target of the main engine build:
+# upstream ships it as its own CMake project at `engine/src/q4lite/` ("Standalone like
+# src/ling32"), and it is NOT added by add_subdirectory from engine/CMakeLists.txt — the
+# release packages it apart (`strata-q4-lite-0.1.74-linux-x86_64-hip-rx6000.tar.gz` and
+# friends, Strata 0.2.26, 2026-12-04: the day Qwen4-35B-A3B shipped). It compiles Ling's
+# generic S_K kernels plus the Flash-Next kernels at the `q4_lite` geometry, so it needs
+# neither rocBLAS nor hipBLAS — only the HIP runtime — which makes it a *smaller* build
+# than the flash_next engine beside it.
+#
+# The card: identical trick to ./strata-package.nix. rocminfo reports gfx1035, the tree
+# accepts gfx1030 (RDNA2, same wave32 + 64 KiB LDS + v_dot4_i32_i8 ISA — and upstream's
+# own Linux AMD packages are per-arch exactly this way: hip-rx6000 for gfx1030/1031), so
+# the kernels are compiled for gfx1030 and ./strata.nix sets
+# HSA_OVERRIDE_GFX_VERSION=10.3.0 for the runtime.
+#
+# Upstream's own caveat, recorded here so nobody rediscovers it: the Qwen4 decode/prefill
+# speed-up macros (STRATA_Q4_OPT) are CUDA-only — "a HIP q4_lite build … compiles the text
+# it had" (engine/cmake/strata_geometry.cmake) — and the release notes say the Linux AMD
+# packages were compile-checked, with runtime evidence on RX 6700 XT (also gfx1030) and
+# R9700 (RDNA4). ./STRATA.md's 2026-12-05 section is this box's measurement.
+#
+# The serve layer is NOT here: `strata-server` (python -m serve.server) still comes from
+# ./strata-package.nix, and its qwen4_kind/qwen4_dialect modules turn this binary plus the
+# run config in ./strata.nix into the engine's argv (strata_control/qwen4_family.py's
+# STRATA_BUILD_FLAGS / STRATA_SERVE_FLAGS tables are the contract — the engine exits 2 on
+# any flag it does not know, so the serve layer, not this file, decides the command line).
+{
+  lib,
+  stdenv,
+  cmake,
+  rocmPackages,
+  zstd,
+  # The upstream Strata source tree (the flake's `strata` input, flake = false: the tree's
+  # store path). The CMake project is at engine/src/q4lite within it.
+  src,
+  hipArch ? "gfx1030",
+}:
+stdenv.mkDerivation (finalAttrs: {
+  pname = "strata-q4-lite";
+  # Same convention as ./strata-package.nix: the input floats on upstream main, the tree
+  # is what it is locked to; the version lives in engine/CMakeLists.txt (0.1.74.2 at the
+  # 2026-12-04 lock) and the binary prints it (`strata-q4-lite --version`).
+  version = "unstable";
+
+  inherit src;
+
+  # The standalone project inside the tree; the cmake setup hook runs
+  # `mkdir -p build; cd build; cmake $cmakeDir`, so this is relative to `build/`, i.e.
+  # from the source root's subdirectory (same shape as ./strata-package.nix's ../engine).
+  cmakeDir = "../engine/src/q4lite";
+
+  nativeBuildInputs = [
+    cmake
+  ];
+
+  buildInputs = [
+    rocmPackages.clr # find_package(hip CONFIG REQUIRED) -> hip::host
+    zstd # the .strata reader's decompression; without it the build silently takes the vendored static copy, so name it
+  ];
+
+  cmakeFlags = [
+    "-DQ4LITE_HIP=ON"
+    "-DQ4LITE_HIP_ARCH=${hipArch}"
+    "-DCMAKE_HIP_COMPILER=${rocmPackages.clr.hipClangPath}/clang++"
+    "-DCMAKE_PREFIX_PATH=${
+      lib.makeSearchPath "lib/cmake" [
+        rocmPackages.clr
+      ]
+    }"
+  ];
+
+  installPhase = ''
+    runHook preInstall
+    mkdir -p $out/bin
+    install -Dm755 strata-q4-lite $out/bin/strata-q4-lite
+    # The two-second guard, in the spirit of ./strata-package.nix's import check: the
+    # binary must run and name its version. Needs no card and no model.
+    $out/bin/strata-q4-lite --version
+    runHook postInstall
+  '';
+
+  passthru = {
+    inherit hipArch;
+  };
+
+  meta = {
+    description = "strata-q4-lite: Strata's Qwen4-35B-A3B (.strata Compact/Balanced/Ultra) engine (HIP/${hipArch})";
+    homepage = "https://github.com/Niko1221/Strata";
+    license = lib.licenses.mit;
+    platforms = ["x86_64-linux"];
+    mainProgram = "strata-q4-lite";
+  };
+})

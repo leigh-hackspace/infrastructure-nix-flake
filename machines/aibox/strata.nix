@@ -1,7 +1,21 @@
-# Strata on aibox: Qwen3.8-Flash-Next (125B total / 6B active MoE) on the
+# Strata on aibox: Qwen4-35B-A3B (35B total / ~3.8B active MoE + 20.5B PLE) on the
 # Radeon 660M iGPU + system RAM + NVMe.  Served on the LAN as
 # https://strata2.int.leighhack.org (a row in `common/front-door.nix`, terminated by
 # `gw`) and, unproxied, on http://10.3.1.32:8080/v1.
+#
+# Since 2026-12-05 this unit serves Qwen4-35B-A3B (Strata's Ultra pack), where it served
+# Qwen3.8-Flash-Next IQ2_XS until then.  The engine is a SECOND program from the same
+# input — `strata-q4-lite` (./strata-q4lite-package.nix), Strata's standalone Qwen4
+# engine that arrived with app 0.2.26 / engine 0.1.74 the day the model shipped — while
+# the serve layer (`strata-server`, still ./strata-package.nix) is the one that grew the
+# qwen4_kind/qwen4_dialect modules and the run-config keys below.  Everything before this
+# paragraph — the Qwen3.8 measurements, the #267/#884 stall record, the plateau, the
+# prefill walls — is ./STRATA.md, which stays the measurement record for this unit and
+# for the engine it ran; the Qwen4 section at its top is this box's first readings.
+# Only one of the two can be resident at a time (both want this box's whole 59.6 GiB),
+# and the old pack's data on disk (~/Models/Qwen3.8-Flash-Next-GSQ-RCO-GGUF +
+# ~/Strata/{pack,mtp}) is untouched, so reverting is a git revert of this file, not a
+# re-download.
 #
 # Disabled 2026-10-17, re-enabled 2026-10-28 — deliberately not written as a `# PARKED`
 # marker, because this module *is* imported and rule 23 makes that grep the list of what
@@ -10,32 +24,18 @@
 # is back on because the engine is what this box was bought for, and on 2026-11-23 the
 # builder duty went away altogether (common/nix-gc.nix's header), so the two no longer
 # compete for the same 59 GiB — except when this box builds for itself, which is bounded
-# in ./configuration.nix and protected here by `MemoryMin`/`OOMScoreAdjust` below.  Read
-# ./STRATA.md before changing expertCache, context or the runtime —
-# it is the measurement record, and the two are not independent (the "plateau"
-# section: every cache/placement/draft configuration measured lands at
-# 225-231 ms/window = 9.4-9.6 tok/s, because both halves are compute-bound).
+# in ./configuration.nix and protected here by `MemoryMin`/`OOMScoreAdjust` below.
+# Read ./STRATA.md before changing context, the PLE choice or the runtime — it is the
+# measurement record, for this engine and the one before it.
 #
-# What the 2026-10-28 un-parking changed, in one paragraph.  The engine now builds
-# from the flake's `strata` input instead of its own nine-releases-stale pin
-# (./strata-package.nix), so it moves with `nix flake update strata` like services2's
-# CUDA engine does; the endpoint is a front-door name rather than a location on this
-# box's own nginx (this box has no nginx — `services.nginx.virtualHosts` here would
-# have created a second, unguarded door, which is what `common/front-door.nix`
-# exists to prevent); the engine has an `api_key` (below); and `services.strata.
-# rocm10Runtime` can swap nixpkgs' ROCm 7.2 for the ROCm 10 userspace runtime
-# (./rocm10-runtime.nix), which is the only known mitigation for the #879
-# poisoned-context class.  What it did NOT change: the flags, which are the measured
-# config, and the fact that llama-server and strata cannot be resident at once.
-#
-# Why this can work on a box with no VRAM:
-#   Strata is not an offloader. Its tiers are: experts resident in RAM (the arena),
-#   a GPU expert cache for the hot ones, a CPU pool for the cold ones, and the 28.8
-#   GB n-gram (PLE) table read unbuffered from the SSD. On an iGPU every "VRAM"
-#   allocation is GTT, i.e. the SAME RAM as the arena - so the GPU tier adds
-#   compute, not bandwidth. Decode is bandwidth-bound: ~2.7 GB of weights read per
-#   token at ~50 GB/s. A dense 27B reads ~21 GB per token, which is exactly why
-#   llama.cpp sits at 2 tok/s here; this model reads ~8x less per token.
+# Why this can work on a box with no VRAM (unchanged from the Qwen3.8 era, and Qwen4
+# is the same argument at a smaller number): Strata is not an offloader. Its tiers are
+# experts resident in RAM, a GPU tier for the hot ones, and the PLE n-gram table on the
+# NVMe. On an iGPU every "VRAM" allocation is GTT, i.e. the SAME RAM as the expert
+# tiers — so the GPU tier adds compute, not bandwidth, and what matters is how many
+# bytes a token reads. Qwen4-35B-A3B is ~3.8B active against Flash-Next's ~6B, on a
+# card whose dense 27B decodes at ~2 tok/s: this model is the reason the card is
+# usable at all.
 #
 # Card/arch: rocminfo says gfx1035, which Strata's cmake refuses (it accepts
 # gfx1100/gfx1101/gfx1200/gfx1201 validated, gfx1101/gfx1200 community,
@@ -54,43 +54,35 @@
 # llama-server, and 502 while strata has the box.  ./STRATA.md "Operational notes"
 # has the numbers for swapping the two by hand.
 #
-# Model data is NOT in the store. It is prepared ONCE by hand before this unit will
-# start (the unit has ConditionPathExists on the pack index), and it SURVIVED the
-# parking - the flake never owned it.  On this box it is already there:
-# /home/leigh-admin/Models/Qwen3.8-Flash-Next-GSQ-RCO-GGUF (64 GB) +
-# /home/leigh-admin/Strata/{pack/iq2xs,mtp/rt}, prepared 2026-10-05.  The pack and MTP
-# runtime do NOT have to be re-made for the 0.1.52 engine: `data/expert-profile.bin`,
-# `data/expert-profile-coder.bin` and `data/draft_vocab.bin` are byte-identical at
-# 0.1.43.1 and 0.1.52 (sha256 of all three re-compared on 2026-10-28), and the pinned
-# llama.cpp - the other thing a pack depends on - is `3cf03257` at both tags.  To do
-# it from scratch (or for a different quant):
+# Model data is NOT in the store and there is NOTHING to prepare by hand any more —
+# unlike the Qwen3.8 pack (iq_pack + mtp runtime, the recipe that lived here until
+# 2026-12-05), Strata's `.strata` files ship prepacked with their own tokenizer and
+# expert guide.  Three files under /home/leigh-admin/Models/Qwen4-35B-A3B-Strata, each
+# checksummed in that directory's CHECKSUMS.sha256 (the SHA-256s are published on
+# huggingface.co/strata-engine/Qwen4-35B-A3B-Strata and pinned by
+# terminal/strata_control/qwen4_family.py in the input):
 #
-#   # from the checkout, and NEVER through `builtins.getFlake "/abs/path"`: a path
-#   # ref copies the whole working tree (7+ GB of cargo/dioxus target dirs + .git, not
-#   # just the 26 MB of source) into the store on every call - see
-#   # docs/nix-dev-workflow.md.
-#   STRATA=$(cd ~/Projects/infrastructure-nix-flake && nix build .#strata --no-link --print-out-paths)
-#   mkdir -p /home/leigh-admin/Models/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/IQ2_XS
-#   cd /home/leigh-admin/Models/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/IQ2_XS
-#   # 1. the two shards (68 GB total; shard 2 is the single PLE table):
-#   for i in 1 2; do curl -L -C - -o Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-0000$i-of-00002.gguf \
-#     "https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/resolve/main/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-0000$i-of-00002.gguf"; done
-#   # 2. the pack (index + dense tensors + tokenizer, ~1.5 GB):
-#   $STRATA/bin/strata-prep iq_pack.py --gguf .../IQ2_XS/...-00001-of-00002.gguf \
-#     --out /home/leigh-admin/Strata/pack/iq2xs
-#   # 3. the MTP draft runtime (~6 GB; the GSQ-RCO GGUF ships NO MTP head, so
-#   #    the 31 mtp.* tensors always come from the BF16 checkpoint):
-#   $STRATA/bin/strata-prep mtp_fetch.py fetch --out /home/leigh-admin/Strata/mtp
-#   $STRATA/bin/strata-prep mtp_fetch.py verify --out /home/leigh-admin/Strata/mtp
-#   $STRATA/bin/strata-prep mtp_pack.py --src /home/leigh-admin/Strata/mtp \
-#     --experts q2_0 --out /home/leigh-admin/Strata/mtp/mtp-q2_0.gguf
-#   $STRATA/bin/strata-prep mtp_rt.py --gguf /home/leigh-admin/Strata/mtp/mtp-q2_0.gguf \
-#     --out /home/leigh-admin/Strata/mtp/rt
-#   cp $STRATA/share/strata/data/draft_vocab.bin /home/leigh-admin/Strata/mtp/rt/
+#   Qwen4-35B-A3B-Ultra.strata      28.08 GB  the model (Ultra = 97.6 % next-token
+#                                             agreement with the BF16 original; the
+#                                             Balanced/Compact tiers are the fallbacks)
+#   Qwen4-35B-A3B-PLE-Q8_0.gguf     21.76 GB  the PLE n-gram table every pack needs
+#                                             (Q8_0 because this box's RAM holds it;
+#                                             Q4 is 11.52 GB and the smaller trade)
+#   Qwen4-35B-A3B-MTP.strata         0.38 GB  the optional MTP draft layer (the run
+#                                             config's qwen4_mtp key; serve turns it
+#                                             into --mtp … --spec 2)
 #
-# Check the card first (before downloading anything), and again after any change to
-# the engine or the runtime, because it costs seconds and is the only cheap proof the
-# GPU path is alive at all:
+#   BASE=https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/main
+#   curl -fsSL -C - -O "$BASE/Qwen4-35B-A3B-Ultra.strata"   # …and the two above
+#
+# Not fetched, deliberately: the Vision shard (0.89 GB) — `strata-q4-lite` does not read
+# pictures yet on any backend (STRATA_BUILD_FLAG_READY["vision"] is False; upstream says
+# pictures come with app 0.2.28) — and the Loop add-on (off by default upstream: a
+# second reasoning pass, "slower, a little closer to the original").  Both are follow-ups,
+# not oversights; ./STRATA.md's Qwen4 section says so.
+#
+# Check the card first (it costs seconds and is the only cheap proof the GPU path is
+# alive at all):
 #   $STRATA/bin/strata-device --list-devices   # with HSA_OVERRIDE_GFX_VERSION=10.3.0
 #   $STRATA/bin/strata-device --selftest
 #
@@ -112,10 +104,18 @@
 }: let
   cfg = config.services.strata;
 
-  # The engine, built from the flake's `strata` input (upstream main) - the same
-  # source services2's CUDA engine builds from, so the two cannot drift by nine
-  # releases again.
+  # The serve layer (`strata-server` = python -m serve.server, plus the pack tools),
+  # built from the flake's `strata` input (upstream main) - the same source services2's
+  # CUDA engine builds from, so the two cannot drift by nine releases again.  The
+  # flash_next engine binary it also builds is NOT what serves now; the package stays
+  # because the serve layer lives in it, and because it is the rollback path.
   strataPkg = pkgs.callPackage ./strata-package.nix {
+    src = strata;
+  };
+
+  # The engine that actually serves: Strata's standalone Qwen4-35B-A3B program, same
+  # input, its own CMake project (./strata-q4lite-package.nix says why it is separate).
+  strataQ4Pkg = pkgs.callPackage ./strata-q4lite-package.nix {
     src = strata;
   };
 
@@ -124,145 +124,38 @@
   # why nixpkgs cannot express this (it has exactly one ROCm).
   rocm10 = pkgs.callPackage ./rocm10-runtime.nix {};
 
-  # Model layout. The GGUFs stay under ~/Models with everything else there;
-  # only the hand-prepared pack and MTP runtime live under modelDir.
-  ggufDir = "/home/leigh-admin/Models/Qwen3.8-Flash-Next-GSQ-RCO-GGUF";
-  modelDir = "/home/leigh-admin/Strata";
-  packDir = "${modelDir}/pack/iq2xs";
-  nativeGguf = "${ggufDir}/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf";
-  pleGguf = "${ggufDir}/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf";
-  mtpDir = "${modelDir}/mtp/rt";
-  expertProfile = "${strataPkg}/share/strata/data/expert-profile.bin";
+  # Model layout: three downloaded files, nothing prepared (the header above owns the
+  # where/why, and STRATA.md's Qwen4 section the receipts).
+  qwen4Dir = "/home/leigh-admin/Models/Qwen4-35B-A3B-Strata";
+  ultraPack = "${qwen4Dir}/Qwen4-35B-A3B-Ultra.strata";
+  pleGguf = "${qwen4Dir}/Qwen4-35B-A3B-PLE-Q8_0.gguf";
+  mtpFile = "${qwen4Dir}/Qwen4-35B-A3B-MTP.strata";
 
-  # aibox's budget (59.6 GiB RAM, no dedicated VRAM). Measured with
-  # cat /sys/class/drm/card0/device/mem_info_gtt_used and `free`:
-  #   experts (IQ2_XS arena)  33.02 GiB  always in RAM (engine: "experts loaded:
-  #                            33.02 GiB at ~4.9 GiB/s", 12 s)
-  #   expert cache            4096 slots ~5.7 GiB GTT (each expert blob is
-  #                            1,382,400 B; 2132 slots = 2.88 GiB measured, 8607
-  #                            = 11.52 GiB). GTT is the SAME RAM as the arena, so
-  #                            this buys GPU compute, not bandwidth - see STRATA.md.
-  #                            NEVER "auto": it reads hipMemGetInfo's ~52 GiB of
-  #                            free GTT and fills the machine.
-  #   dense weights + buffers  ~4 GiB    (GTT)
-  #   KV int8 at 131072        ~1.8 GiB  (13.7 KB/token; --kv-resident keeps
-  #                            32768 cells/QSA layer on the GPU, the rest in RAM)
-  #   PLE table                0         (28.8 GB read from NVMe, --ple-io direct)
-  # Measured total: 8.66 GiB GTT + 46 GiB RAM used at expertCache=2048; 17.9 GiB
-  # GTT + 54 GiB at 8192 (only 4.7 GiB left - too tight for a box that also runs
-  # frigate/immich/whisper). 4096 lands at ~50 GiB used, ~10 GiB headroom - which is the
-  # 131072-context figure; measured with this unit's 262144 context loaded on 2026-10-28
-  # it is 54 GiB used, 6.9 GiB available, 15.1 GiB of GTT. Size what else shares the box
-  # off the 6.9, not the 10.
-  # Raise --max-context only with the RAM for it: 262144 costs ~3.6 GiB of KV,
-  # 524288 ~7.2 GiB + YaRN 2.
+  # aibox's budget (59.6 GiB RAM, no dedicated VRAM), for this engine. The numbers are
+  # upstream's fit table (terminal/strata_control/qwen4_fit.py in the input) read against
+  # this box, and STRATA.md's Qwen4 section is where the measured ones live once loaded:
+  #   Ultra pack              26.2 GiB  the model file; experts tiered by the engine
+  #                                     (its own --ram-budget-mib auto = physical - 10 GiB,
+  #                                     Q4-ELASTIC auto)
+  #   PLE Q8_0 table          20.3 GiB  host side (--embed-host); Q8_0 because this box's
+  #                                     RAM holds it - Q4 is 10.7 GiB and the fallback
+  #                                     dial if the box runs tight
+  #   KV int8 at 262144       ~2.9 GiB  10,560 B/token over 10 full-attention layers +
+  #                                     the 1.25 KiB/token indexer; the 30 GDN layers are
+  #                                     a fixed ~63 MB. --kv int8 is "same quality as
+  #                                     fp16, faster prompt reading" (the engine's own
+  #                                     words); fp16 would double this line.
+  #   working + MTP + buffers ~2 GiB
+  # That is ~51 GiB of the 59.6 pool, against the Qwen3.8 config's measured 54 GiB used /
+  # 6.9 GiB available - the same pressure, so `MemoryMin`/`OOMScoreAdjust` below are kept
+  # as they were, and the box's build cap (./configuration.nix) is what keeps a compile
+  # from being the thing that dies.
   #
-  # That headroom is now shared with the build farm (this box builds for the whole
-  # network), which is the honest cost of un-parking: a nix build and the arena want
-  # the same DDR5.  expertCache is the dial - 2048 frees ~2.9 GiB for ~10 % decode
-  # (./STRATA.md's table) - and `--conversation-cache-mib 0` below is the other one,
-  # because leaving it unset lets a future release reserve from what is left.
+  # Context: 262144, what this unit ran before and what the conversation record assumes;
+  # the .strata builds cap at 524288 (upstream: 1M is for the Unsloth GGUF builds until
+  # the engine's elastic KV grows past it), and 524288 would add ~2.9 GiB of KV. Raise
+  # it only with a measurement behind it.
   context = 262144;
-  expertCache = 4096;
-
-  # Explicit chunk, not "auto": auto picks the largest chunk the expert cache can
-  # LEND (4096 at 2048 slots). Measured prefill was 44.6 tok/s at 4096 and 46.0 at
-  # 8192 - the chunk is not what limits prefill here, but asking for 8192 costs
-  # nothing and is strictly better.  Keep it explicit: a bare `auto` may reach 16384
-  # on gfx12 (0.1.44), and this engine reports gfx1030, so the only honest spelling
-  # of "what chunk do I run" is the number.
-  prefillChunk = "8192";
-
-  engineArgs = [
-    "--pack"
-    packDir
-    "--native"
-    nativeGguf
-    "--ple-gguf"
-    pleGguf
-    # Explicit, not the default it replaces. 0.1.42's start-up probe (#1425, #1549, #1629)
-    # switched the 28.8 GB n-gram table to `mmap` by itself below 15 000 rows/s; 0.1.43 stopped
-    # making that choice on any platform (#2040: a SATA SSD tops out at 10-14K rows/s with
-    # direct's 16 reads in flight and mapped reads were 7x slower there), so the probe now only
-    # warns and the switch is opt-in STRATA_PLE_AUTO_MMAP=1. The flag is therefore no longer a
-    # guard against the probe - it is the measured config stated out loud, and it stays for that:
-    # mmap would put a 28.8 GB table in the page cache on a box that runs with ~5 GiB available,
-    # and STRATA.md's "do not chase the PLE table" still holds (waitA 0.24 ms: no I/O stall in
-    # the profile).
-    "--ple-io"
-    "direct"
-    "--expert-profile"
-    expertProfile
-    "--expert-cache"
-    (toString expertCache)
-    "--prefill"
-    prefillChunk
-    "--spec"
-    "4"
-    "--spec-min-p"
-    "0.5"
-    "--mtp"
-    mtpDir
-    "--max-context"
-    (toString context)
-    "--kv"
-    "int8"
-    "--kv-resident"
-    "32768"
-    # Parked conversations, on - but read the measured line before you turn this knob on
-    # somewhere else, because it is not what it was bought for.  Deployed and measured on
-    # this box 2026-10-28 (./STRATA.md, "Prefill 2.2x, and what the conversation cache
-    # actually parks"): a REPEATED prompt costs 1.2 s instead of 158 s
-    # (`restored 13064 tokens (checkpoint) in 37 ms`), and a prompt that has GROWN by 30
-    # tokens costs the full 157.5 s with `reused 0` - parking matches on prompt identity,
-    # not on prefix, so agent-turn traffic (prompt_t + new text every turn) gets nothing
-    # from it.  It stays on because it costs nothing until something repeats (`bytes=0`
-    # idle), retries and re-issued identical prompts are real here, and it demonstrably
-    # did not slow the non-repeat case.  It is NOT the answer to long agent contexts.
-    #
-    # Sizing, measured: one parked 13K-token conversation is 436 MB
-    # (`snapshot_bytes` in the engine's own accounting), so the 1536 MiB cap holds about
-    # three of them - eviction at the cap was observed at `parked=3 bytes=1.22 GiB`, which
-    # is the LRU doing its job.  1536 is also exactly what 0.1.48.1's own auto rule (#3493:
-    # 40% of available - 2560 MiB, 256 MiB steps) computes at this box's measured 6964 MiB
-    # available with the arena loaded - the auto default made explicit so a restart cannot
-    # silently pick another number when the load changes shape.
-    #
-    # Why it cannot hurt the build farm: the budget is a CAP and every park is refused
-    # unless MemAvailable covers it plus `--conversation-cache-min-free-mib` (default 2560)
-    # - `conversation_memory_admit(available, allocation, floor)` in
-    # include/strata/core/conversation_memory.hpp - so while a nix build runs, the engine
-    # parks nothing and a would-be resume is a fresh read.  Degrades, never fails.
-    # `available_host_bytes()` is MemAvailable/cgroup-limited and NEVER counts swap, and
-    # the same floor gates parking as well as sizing; that argument, with receipts, is
-    # machines/services2/STRATA.md, "The conversation cache cannot be bought with the swap
-    # file", and it reads identically on this card.  Slots=3 matches the three-conversation
-    # budget; min-tokens 2048 is the guard that stops a one-shot probe evicting a real
-    # conversation (its log line is `skip parking (N tokens, below the M minimum)`).
-    "--conversation-cache-mib"
-    "1536"
-    "--conversation-cache-slots"
-    "3"
-    "--conversation-cache-min-tokens"
-    "2048"
-    # Plan v0.3 P6 delivers the "PCIe" share (the cache misses handed to the GPU
-    # instead of the CPU pool) three ways: `dma` stages them with the copy engine,
-    # `direct` lets the grouped kernel read the pinned expert arena through its
-    # device alias, and `auto` resolves to a copy kernel inside the graph (mode 2,
-    # 16 staging blobs). aibox has no link - the arena and the cache are the same
-    # DDR5 - so `direct` is the mode that matches the hardware: it deletes the copy.
-    # Measured (strata-tune/run-arms-uma.sh, 2026-10-08): the copy stage (`waitB`)
-    # 6.95 -> 0.14 ms/window, the grouped read through the alias +2 ms/window, net
-    # 229.7 -> 227.0 ms/window (9.3 -> 9.4 tok/s). Small, and the reason is not the
-    # speed: it takes the in-graph copy path out of decode, which is the #884 class
-    # trigger. `--pcie-mode dma` measured the same speed (230.4 ms/window) but does
-    # its copies with SDMA, i.e. it keeps that trigger, so do not swap them.
-    # `--pcie-frac` is deliberately NOT set: the probe's 0.55 is not a link
-    # measurement here, yet sweeping it says it is the right answer anyway
-    # (0.25 -> 8.1 tok/s, 0 -> 7.5, 1.0 -> 9.3, default -> 9.4).
-    "--pcie-mode"
-    "direct"
-  ];
 
   # The key clients must present on /v1/* (`Authorization: Bearer <key>`, or
   # `x-api-key`; serve/server.py _authorized).  Upstream's startup warning for not
@@ -284,15 +177,46 @@
   # is "it is interpolated into the JSON run config the unit execs".
   apiKey = builtins.readFile (config.sopsSecretText "strata_api_key");
 
-  # The run config serve/server.py reads: the engine binary, its args, the
-  # tokenizer.
-  configFile = pkgs.writeText "strata-iq2xs.json" (
+  # The run config serve/server.py reads. For Qwen4 it is three keys richer than the
+  # Qwen3.8 one, and the argv is NOT written here the way it used to be: `exe` naming
+  # strata-q4-lite (or arch/model_name saying qwen4) routes the start through the serve
+  # layer's qwen4_kind, whose job is exactly this translation - `qwen4_mtp` becomes
+  # `--mtp <file> --spec 2`, the Loop key becomes the loop flags only when the build and
+  # card are ready, and every flag the engine does not know is dropped with a log line
+  # instead of an exit 2 (the engine's argv contract is
+  # strata_control/qwen4_family.py's STRATA_BUILD_FLAGS/STRATA_SERVE_FLAGS tables, which
+  # is upstream's single place for it - see that file's header for why the table exists).
+  configFile = pkgs.writeText "strata-qwen4-ultra.json" (
     builtins.toJSON {
-      exe = "${strataPkg}/bin/strata";
-      args = engineArgs;
+      exe = "${strataQ4Pkg}/bin/strata-q4-lite";
+      args = [
+        "--model"
+        ultraPack
+        "--ple-gguf"
+        pleGguf
+        "--max-ctx"
+        (toString context)
+        "--kv"
+        "int8"
+      ];
       cwd = "/var/lib/strata";
-      tokenizer = "${packDir}/tokenizer";
-      model_name = "qwen3.8-flash-next-iq2xs";
+      # The serve layer's default tokenizer path is `<engine pkg>/share/strata/pack/full/tokenizer`,
+      # which no package ships; Qwen4's tokenizer files live in the model repo's `tokenizer/`
+      # folder (verified byte-for-byte against the repo's own SHA256SUMS), and serve generates
+      # the vocab.json it needs into that directory on first start - so it must be writable,
+      # which is why this names the model directory's copy, not a store path.
+      tokenizer = "${qwen4Dir}/tokenizer";
+      model_name = "qwen4-35b-a3b-ultra";
+      # What the serve layer routes on (qwen4_kind.is_qwen4 / is_strata_build); both say
+      # "Qwen4's Ultra build on the standalone host" and neither is a guess - they name
+      # the same words upstream's own tables key on.
+      arch = "qwen4exp_q4_lite";
+      # The MTP draft layer: serve adds `--mtp <file> --spec 2` (K=2 is what upstream's
+      # lanes measured, Q4-CORE #53/#56). "auto" lets it step off by itself if the engine
+      # says mtp=0; there is no Loop key, because Loop is off by default upstream and its
+      # HIP readiness is compile-checked only (see the header).
+      qwen4_mtp = mtpFile;
+      qwen4_mtp_mode = "auto";
       log = "/var/lib/strata/strata.log";
       # The names this server answers to.  nginx forwards the incoming Host header
       # upstream (NixOS' default `proxy_set_header Host $host`), and host_allowed() in
@@ -313,95 +237,36 @@
       # which is why they are store paths (./rocm10-runtime.nix).
       lib_dirs = lib.optionals cfg.rocm10Runtime ["${rocm10}/lib"];
       env = {
-        # gfx1035 -> gfx1030, so the engine's device check (src/core/device.cu,
-        # which compares gcnArchName with the compiled STRATA_HIP_ARCHS) accepts
-        # the 660M and rocBLAS/Tensile kernels are selected for gfx1030.
+        # gfx1035 -> gfx1030, unchanged from the Qwen3.8 era and unchanged in reason:
+        # the card reports gfx1035, both engines are compiled for gfx1030, and upstream's
+        # own Linux AMD packages draw the same arch line (hip-rx6000 is gfx1030/1031).
         HSA_OVERRIDE_GFX_VERSION = "10.3.0";
         HIP_VISIBLE_DEVICES = "0";
 
-        # Reliability workarounds for the open gfx1030 `verify: timed out at
-        # layer N (#267)` stall. Upstream #884 traces it to a ROCm barrier
-        # packet that is never passed when the MMQ prompt path, the adaptive
-        # expert swaps and SDMA copies are used together - exactly our stock
-        # config. This does the adaptive swaps' H2D copies with a kernel
-        # instead of SDMA, so it keeps the MMQ prompt speed (unlike
-        # HSA_ENABLE_SDMA=0, which costs 10-24% prompt) and 3-11% decode
-        # (unlike disabling swaps with --adapt-every). See STRATA.md.
-        STRATA_HIP_ADAPT_KERNEL_COPY = "1";
-        # Second, independent mechanism (upstream #750/#920): on this iGPU
-        # every GPU allocation is a KFD userptr over the same DDR5 the expert
-        # arena uses, and when the kernel reclaims a pinned page the GPU's
-        # queues are suspended until the page is restored - which shows up as
-        # the same verify timeout. Keeping ROCr off USERPTR for paged host
-        # allocations avoids it (measured as the same median upstream).
+        # Kept from the Qwen3.8 config, because the mechanism is ROCr's and not the
+        # engine's (upstream #750/#920): on this iGPU every GPU allocation is a KFD
+        # userptr over the same DDR5 as the pinned host memory, and when the kernel
+        # reclaims a pinned page the GPU's queues are suspended until it is restored.
+        # strata-q4-lite pins host memory too (the PLE table and the expert tier are
+        # host-resident by design), so the same trap is in reach and the same one-line
+        # mitigation applies.
         HSA_USERPTR_FOR_PAGED_MEM = "0";
 
-        # The watchdog's limit, raised from the 60 s default to 180 s (the same net the
-        # off-network R9700 box has run since 2026-11-20).  Not a tolerance of hangs: on
-        # this card the *legitimate* pause is the length of the default limit.  The engine
-        # counts them per request — "the graphics driver paused the GPU for N ms during
-        # this request while Linux moved memory the GPU uses" — and this box's own log
-        # holds requests paused for 24 519, 24 636, 51 678, 63 973 and 133 139 ms, against
-        # a 60 s limit, with 354 270 ms of such pauses in one engine run.  A request that
-        # was going to finish was therefore being failed by the watchdog, and the
-        # `no progress` abort of 2026-11-23 13:01:31 (./STRATA.md) is one of those: the
-        # GPU had finished what it held (the #267 release path finished it in 1078 ms) and
-        # the host had been waiting on a flag across a reclaim.
-        # Cost of 180: a genuinely stuck engine holds the single serving slot 3 min
-        # instead of 1 before the server restarts it.
-        STRATA_WATCHDOG_S = "180";
-        # Armed deliberately, and this is the reason it was previously "only ever set
-        # while capturing": the #267-class stall came back on 2026-11-23 after a clean
-        # run from 2026-10-07, and ./STRATA.md's own instruction on recurrence was to
-        # capture this trace block.  It is the only artifact that separates the two
-        # candidate causes (#649 memory-starved CPU pool vs a lost GPU wait), and without
-        # it the next reader has one journal line and a 39 GiB process to reason from.
-        # Costs nothing unless a verify window times out.  Drop it when the class is
-        # closed; STRATA_KERNEL_AUDIT is NOT set, because that one adds ~10 nodes per
-        # layer to the captured graph and is a measurement cost, not a passive trace.
-        STRATA_VERIFY_TRACE = "1";
-
-        # THE PROMPT PATH'S NUMBERS CHANGE WITH THIS ONE - and on this box it pays 2.21x.
-        # The engine printed the tip on every start of this card (`strata prefill: HIP
-        # device 0 gfx1030 - tip: STRATA_HIP_PROMPT_F16=1 reads long prompts about 2x
-        # faster here (FP16 prompt GEMMs, rocBLAS is tuned only for FP16 on gfx103x; the
-        # numbers differ slightly, see docs/AMD_HIP.md)`); it is opt-in at
-        # src/prefill/gemm.cu:588 (#835) and, when on, replaces the tip with its own
-        # line ending "not bit-identical" (gemm.hpp:137 is the 0/1 override).
-        # Measured here 2026-10-28 against the same 13,069-token prompt: 349.7 s (37.4
-        # tok/s) before, 158.4 s (82.5 tok/s) after, and a second fresh prompt in the
-        # after arm read at 81.7 tok/s - so the claim is real on this hardware, and
-        # prefill is the wall this box actually has (a 100K-token prompt: ~45 min at the
-        # old rate, ~20 min at this one).  Decode is untouched (10.4-12.4 tok/s both
-        # arms), as expected for a prompt-path switch.
-        # What it costs: "not bit-identical" is upstream's wording, and this box cannot
-        # bound it - greedy output at temperature 0 is already not reproducible here run
-        # to run (docs/follow-ups.md, "An md5 of the completion is a weak A/B instrument"),
-        # so no digest comparison would have meant anything either way.  Revert = delete
-        # this line; it is env, so the revert is one restart and no rebuild.
-        STRATA_HIP_PROMPT_F16 = "1";
+        # Deliberately NOT carried over from the Qwen3.8 config, each because it names a
+        # mechanism this engine does not have: STRATA_HIP_ADAPT_KERNEL_COPY and
+        # STRATA_HIP_PROMPT_F16 are the flash_next engine's (its adaptive expert swaps
+        # and its rocBLAS prompt GEMMs; strata-q4-lite links no rocBLAS at all), and
+        # STRATA_WATCHDOG_S/STRATA_VERIFY_TRACE are that engine's verify-window stall
+        # record (#267/#884/#29), whose whole write-up is ./STRATA.md and does not
+        # transfer to Ling-lineage kernels. If a stall of this engine's own ever shows
+        # up, its own knobs go in with its own receipts - not by inheritance.
       };
-      # Not set, and deliberately so - both are levers with a measurement attached:
-      #   * STRATA_ROCBLAS_TUNING (new with 0.1.4x, gfx103x only, and for us):
-      #     upstream's own header says rocBLAS's pick for some prompt GEMM shapes on
-      #     gfx1030 is up to 6x slower than the best kernel the library holds for the
-      #     same shape, and ships tools/hip/gfx1030-rocblas-5.6.0.8d1ae90e.txt plus
-      #     tools/hip/tune_rocblas.cpp.  It is keyed to the exact rocBLAS build, and
-      #     nixpkgs' reports 5.2.70203, so the shipped table is REFUSED here and
-      #     rocBLAS's own kernels run.  Pointing it at $strataPkg/share/strata/tools/hip
-      #     is harmless (a mismatch is refused with one log line) and useless until a
-      #     table is measured for this rocBLAS with tune_rocblas.cpp - which is the
-      #     cheapest real prefill lever this box has, against a 45 tok/s ceiling.
-      #   * STRATA_KERNEL_AUDIT: instrumentation for #879.  The audit adds a node per
-      #     layer to the captured verify graph
-      #     (~10/layer, measured cost on the R9700 box), so it is only ever set while
-      #     capturing.  STRATA_DEFAULTS=... is likewise a debugging escape hatch.
     }
   );
 in {
   options = {
     services.strata = {
-      enable = lib.mkEnableOption "Strata (Qwen3.8-Flash-Next) on aibox's Radeon iGPU";
+      enable = lib.mkEnableOption "Strata (Qwen4-35B-A3B, strata-q4-lite) on aibox's Radeon iGPU";
 
       displaceLlamaServer = lib.mkOption {
         type = lib.types.bool;
@@ -437,7 +302,7 @@ in {
     # "killed engine keeps its GTT" crash-loop). RestartSec below paces each
     # attempt; the helper leaves it alone.
     systemd.services.strata = INFRA.mkNeverGiveUp {
-      description = "Strata (Qwen3.8-Flash-Next across the Radeon iGPU, RAM and NVMe)";
+      description = "Strata (Qwen4-35B-A3B across the Radeon iGPU, RAM and NVMe)";
       # Parked while a build runs, by a verb that always puts it back: ./offload.nix. This
       # is the unit whose 33-39 GiB arena is the reason the box stopped being the fleet's
       # builder (./STRATA.md), so the pause is the only window in which a big compile here
@@ -447,7 +312,7 @@ in {
       wantedBy = ["multi-user.target"];
 
       # Don't crash-loop before the hand-run model prep has produced a pack.
-      unitConfig.ConditionPathExists = "${packDir}/index.txt";
+      unitConfig.ConditionPathExists = ultraPack;
 
       serviceConfig = {
         ExecStart = "${strataPkg}/bin/strata-server --engine strata --config ${configFile} --host 10.3.1.32 --port 8080";

@@ -84,9 +84,9 @@ let
       baseUrl = "https://strata2.int.leighhack.org/v1";
       note = ''
         aibox's Radeon iGPU engine, `machines/aibox/strata.nix`, door row
-        `strata2.int.leighhack.org`. Bigger general model, 2× the context —
-        the fallback that changes the register of the answer, not just its
-        availability.'';
+        `strata2.int.leighhack.org`. Qwen4-35B-A3B (Strata's strata-q4-lite,
+        the Ultra pack) since 2026-12-05 — the biggest model on the network
+        again, and a different register of answer from the Coder packs.'';
     };
 
     "strata-services3" = {

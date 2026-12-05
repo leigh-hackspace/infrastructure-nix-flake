@@ -99,6 +99,21 @@ in
     # why `install -Dm755 strata` below still finds the binary in `build/`.
     cmakeDir = "../engine";
 
+    # Naming the targets is the fix flake.nix's strata-inkling-cuda override carried as a
+    # note ("this belongs in the package file itself the day the `strata` pin moves
+    # too") — and 2026-12-05 is that day: at the 0.1.74.2 tree `pinned_shared_test`
+    # (engine/cmake/strata_gpu_engine.cmake, Linux-only) is registered OUTSIDE every
+    # STRATA_BUILD_TESTS guard, so `-DSTRATA_BUILD_TESTS=OFF` still builds it and the
+    # default-target make dies linking it (the inkling override measured the same failure
+    # twice on 2026-11-30). The three names below are exactly what installPhase installs
+    # unconditionally; `libstrata_kq.so` no longer exists as a target in this tree, and
+    # the conditional install line beside it answers "does not exist" either way.
+    makeFlags = [
+      "strata"
+      "strata-device"
+      "hip_mapped_alias"
+    ];
+
     nativeBuildInputs = [
       cmake
       pkg-config

@@ -57,7 +57,7 @@ let
     "services2/inkling-2-mini"
     "services2/qwen3.8-flash-next-coder-iq1m"
     "services3/qwen3.8-flash-next-coder-iq1m"
-    "aibox/qwen3.8-flash-next-iq2xs"
+    "aibox/qwen4-35b-a3b-ultra"
   ];
 
   combos = {
@@ -108,11 +108,14 @@ let
       loadMs = 0;
     };
 
-    "aibox/qwen3.8-flash-next-iq2xs" = {
+    "aibox/qwen4-35b-a3b-ultra" = {
       box = "aibox";
-      pack = "qwen3.8-flash-next-iq2xs";
-      title = "Qwen3.8-Flash-Next (IQ2_XS, 125B) on the Radeon iGPU";
-      note = "HIP / gfx1035, the biggest model on the network; `machines/aibox/strata.nix`";
+      pack = "qwen4-35b-a3b-ultra";
+      title = "Qwen4-35B-A3B (Ultra) on the Radeon iGPU";
+      # The pack id is the menu's join key, not a claim about the model: since 2026-12-05
+      # the box serves Strata's Qwen4 engine (strata-q4-lite, the `.strata` Ultra pack +
+      # PLE Q8_0 + MTP), where it served Qwen3.8-Flash-Next IQ2_XS until then.
+      note = "Qwen4 via Strata's strata-q4-lite, HIP / gfx1030; `machines/aibox/strata.nix`";
       switchable = false;
       via = "strata2.int.leighhack.org";
       loadMs = 0;

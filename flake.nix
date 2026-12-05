@@ -573,6 +573,16 @@
       strata = pkgs.callPackage ./machines/aibox/strata-package.nix {
         src = flakeInputs.strata;
       };
+      # `nix build .#strata-q4lite` — Strata's standalone Qwen4-35B-A3B engine, from the
+      # SAME input and the same story as the two above: aibox's card is gfx1035 reported
+      # as gfx1030, so this is the HIP build for gfx1030 (upstream's own Linux AMD package
+      # split is per-arch the same way: hip-rx6000). Its own CMake project
+      # (engine/src/q4lite, "standalone like src/ling32"), so it is its own derivation —
+      # read machines/aibox/strata-q4lite-package.nix's header for why that is upstream's
+      # shape and not a second copy (rule 2 is about copies, and this is a second program).
+      strata-q4lite = pkgs.callPackage ./machines/aibox/strata-q4lite-package.nix {
+        src = flakeInputs.strata;
+      };
       strata-cuda = pkgsCuda.callPackage ./machines/services2/strata-package.nix {
         src = flakeInputs.strata;
         stdenv = pkgsCuda.cudaPackages_13_0.backendStdenv;
