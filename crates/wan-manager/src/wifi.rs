@@ -105,6 +105,49 @@ fn associated(iface: &str) -> Option<(String, Option<i32>)> {
     probe::wifi_link(iface)
 }
 
+/// Condense captured supplicant output into something a dashboard can show.
+///
+/// wpa_supplicant repeats the same kernel complaint once per scan — the USB
+/// backup radio's nl80211 driver answers a BSS filter that a previous (just
+/// pkilled, still draining) supplicant configured with "Match already
+/// configured" — and every line of that was rendered verbatim as one banner on
+/// network-info's Uplink tab. The success line is not an error at all and is
+/// dropped; consecutive duplicates collapse to `text (×N)`; at most three
+/// distinct lines survive. If nothing but noise is left there is no error.
+fn condense_supplicant_output(text: &str) -> Option<String> {
+    const KEEP: usize = 3;
+    let mut lines: Vec<(String, usize)> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("Successfully initialized wpa_supplicant") {
+            continue;
+        }
+        if lines.last().map(|(l, _)| l == t).unwrap_or(false) {
+            lines.last_mut().unwrap().1 += 1;
+        } else {
+            lines.push((t.to_string(), 1));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for (i, (t, n)) in lines.iter().enumerate() {
+        if i >= KEEP {
+            out.push_str(&format!("\n… {} further line(s)", lines.len() - KEEP));
+            break;
+        }
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(t);
+        if *n > 1 {
+            out.push_str(&format!(" (×{n})"));
+        }
+    }
+    Some(out)
+}
+
 /// Start (or restart) the supplicant for one interface, pinned to `bssid` when
 /// there is one. `-B` is safe here because this daemon is the supervisor: it
 /// checks the association every tick and restarts a dead process itself, which
@@ -152,11 +195,9 @@ fn start(cfg: &Config, iface: &str, pass: &str, _bssid: Option<&str>, rt: &mut W
         ],
         20,
     )?;
-    if !err.trim().is_empty() {
-        rt.last_error = Some(err.trim().to_string());
-    } else if !out.trim().is_empty() {
-        rt.last_error = Some(out.trim().to_string());
-    }
+    // stderr first (the kernel complaints land there), stdout only when it has
+    // something stderr did not; either way condensed — see `condense_supplicant_output`.
+    rt.last_error = condense_supplicant_output(&err).or_else(|| condense_supplicant_output(&out));
     rt.last_start = Some(Instant::now());
     Some(())
 }
@@ -284,6 +325,34 @@ pub fn read_pmk_hint(cfg: &Config, iface: &str) -> Option<String> {
     let meta = std::fs::metadata(&path).ok()?;
     let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
     Some(format!("{} (mode {:o})", path.display(), mode))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::condense_supplicant_output;
+
+    #[test]
+    fn success_line_alone_is_not_an_error() {
+        assert_eq!(condense_supplicant_output("Successfully initialized wpa_supplicant\n"), None);
+    }
+
+    #[test]
+    fn repeats_collapse_to_a_count() {
+        let text = "wlp0s29u1u2u2: nl80211: kernel reports: Match already configured\n".repeat(20);
+        assert_eq!(
+            condense_supplicant_output(&text).unwrap(),
+            "wlp0s29u1u2u2: nl80211: kernel reports: Match already configured (×20)"
+        );
+    }
+
+    #[test]
+    fn distinct_lines_are_capped() {
+        let text = (0..10).map(|i| format!("error line {i}")).collect::<Vec<_>>().join("\n");
+        assert_eq!(
+            condense_supplicant_output(&text).unwrap(),
+            "error line 0\nerror line 1\nerror line 2\n… 7 further line(s)"
+        );
+    }
 }
 
 pub fn current_ssid(iface: &str) -> Option<String> {
