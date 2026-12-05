@@ -76,6 +76,8 @@ A firmware rebuild moves, **in one commit**: the tree's checked-out commit, `FW_
 
 Since 2026-11-04 a pin has to be **picked**, not inherited: the branch tip moves on its own and the current pin is a tag on a replayed-aside line (§1), so a pin move is either `git fetch && git checkout ssc333-infinity6b0` and pin the tip, or a deliberate decision to keep pinning `c110-fleet-20261031` and accept that the fleet's payload may have been updated from the other line (which is where §3's warning comes from). Either is defensible; not writing it down is not.
 
+**Picked 2026-12-05: the pin moved to the branch tip, `032325b85`.** The fault that moved it: cam5/cam8 go off the air for days at a time and the reconnect watchdog is silent when it does (`docs/follow-ups.md`, the 2026-12-05 camera item) — the bounded-ladder commit `9f1971840` plus a container-build fix for non-uid-1000 hosts, `032325b85`, are the firmware half of that fix, and pinning the tip is what makes a fresh clone build *that* image instead of refusing. `BUILDROOT_PIN` moved with it (the branch's own pointer, `b68feded…` — the 2026-11-11 payload the units run was built against it). **What did NOT move, on purpose:** §3's table, `ARTIFACTS` and `FW_RELEASE` stay the `c110-fleet-20261031` bytes of record, because a pin is a *tree*, not a release — the new image earns its release (new tag, new artifact lines, §3's table rewritten) only after a unit has actually run it, which needs a rescue card and hands per §4b. Until that release exists, the pin and the artifact table disagree by design, and `cam-fw-verify` still verifies the bytes of record, not the new build.
+
 ## 6. Re-verify commands
 
 ```
@@ -83,7 +85,7 @@ just cam-fw-verify                              # artifacts + geometry vs manife
 just cam-fw-fetch                               # release bytes -> tree images dir -> verify
 bash -n cameras/thingino-*.sh                   # the scripts themselves
 md5sum cameras/thingino-migrate.sh              # vs MIGRATE_MD5 in the manifest
-git -C ~/Projects/thingino-firmware describe --tags --exact-match  # the pin is a tag, not a head (§1)
+git -C ~/Projects/thingino-firmware rev-parse HEAD                 # = FW_COMMIT in the manifest — the pin is the branch tip since 2026-12-05 (§5)
 git -C ~/Projects/thingino-firmware log --oneline c110-fleet-20261031..ssc333-infinity6b0  # what the fleet is behind
 git -C ~/Projects/thingino-firmware submodule status buildroot     # vs BUILDROOT_PIN
 gh release view c110-fleet-20261031 --repo cjdell/thingino-firmware  # the bytes of record
