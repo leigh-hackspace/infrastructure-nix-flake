@@ -252,6 +252,15 @@
         # mitigation applies.
         HSA_USERPTR_FOR_PAGED_MEM = "0";
 
+        # The GDN prefill scan runs FP32 on HIP (the WMMA chunk-scan variant is CUDA-only);
+        # this sends every prompt token through the window kernels instead — the path Pascal
+        # cards below sm_70 use by default, so it is a supported path, not an experiment.
+        # Measured 2026-12-05 on the 8,809-token prompt: 232.5 s -> 223.7 s (-3.8%), GDN
+        # stage -10%, generated tokens identical. The other levers measured the same day
+        # (--chunk 4096, STRATA_Q4_TC_MIN_N, DENSE_TN, ONE_STREAM, NOFUSE, CPU governor,
+        # the 0.1.75.0 bump) all moved nothing — see ./STRATA.md's 2026-12-05 section.
+        STRATA_Q4_HIP_NO_CHUNK = "1";
+
         # Deliberately NOT carried over from the Qwen3.8 config, each because it names a
         # mechanism this engine does not have: STRATA_HIP_ADAPT_KERNEL_COPY and
         # STRATA_HIP_PROMPT_F16 are the flash_next engine's (its adaptive expert swaps

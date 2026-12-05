@@ -724,7 +724,7 @@ Two engine packages built first with strata stopped (detached unit, ~5 min warm)
 
 ### Prefill is the regression, and the reason is structural (measured 2026-12-05, same day)
 
-The honest number, twice, same 8,831-token prompt through the deployed stack: **36.7 tok/s (240.8 s)**, and the engine's own per-chunk lines (`PP`, chunk = the 1024-token HIP default) say 36-39 tok/s throughout.  The flash_next engine this replaced read the same size prompt at **82.5 tok/s cold / 100+ warm** — that was `STRATA_HIP_PROMPT_F16=1` (this file's 2026-10-28 section: FP16 prompt GEMMs through rocBLAS, "the engine had been printing the offer on every start"), and **q4lite has no equivalent**: it links no rocBLAS/hipBLAS at all and its prefill is its own kernel family (`q4_prefill.hpp`: weights decoded to exact fp16 integers, activations split into fp16 terms, tensor cores accumulate fp32).  There is no env knob here that buys the 2.2× back; the gap is the engine's prefill design on this card, and it wants an upstream report, not a flake edit.  The `--chunk` knob exists (serve passes it; default 1024, hard clamp 4096 because the attention kernel fails above) and is the one untested local lever — an A/B harness was written but the run was overtaken by the reuse finding below; the `PP` cadence above is the 1024 baseline.
+The honest number, twice, same 8,831-token prompt through the deployed stack: **36.7 tok/s (240.8 s)**, and the engine's own per-chunk lines (`PP`, chunk = the 1024-token HIP default) say 36-39 tok/s throughout.  The flash_next engine this replaced read the same size prompt at **82.5 tok/s cold / 100+ warm** — that was `STRATA_HIP_PROMPT_F16=1` (this file's 2026-10-28 section: FP16 prompt GEMMs through rocBLAS, "the engine had been printing the offer on every start"), and **q4lite has no equivalent**: it links no rocBLAS/hipBLAS at all and its prefill is its own kernel family (`q4_prefill.hpp`: weights decoded to exact fp16 integers, activations split into fp16 terms, tensor cores accumulate fp32).  There is no env knob here that buys the 2.2× back; the gap is the engine's prefill design on this card, and it wants an upstream report, not a flake edit.  The `--chunk` knob exists (serve passes it; default 1024, hard clamp 4096 because the attention kernel fails above); it was A/B'd the same afternoon and moved nothing — the sweep below is the full ledger.
 
 ### Prefix reuse: the engine has the conversation cache, and thinking-on defeats it (measured 2026-12-05)
 
@@ -734,10 +734,32 @@ q4lite's line protocol keeps **prefix reuse always on** (`session_reuse=1`; `RES
 
 One more thing the logs turned up while measuring: a request earlier the same day died with **`non-finite logits (#879) … at position 136462 … the next request reads its prompt from token 0`** — someone ran a ~136K-token prompt through this endpoint before noon and the engine NaNed out deep in the context.  Not reproduced on demand; it belongs to the same upstream report as the prefill gap, with the position and request shape if it recurs.
 
+### The optimization sweep, exhausted (measured 2026-12-05, afternoon)
+
+Every lever this box has, on the 8,809-token prompt (baseline **232.5 s / 37.9 tok/s**, batch mode, same argv/env as the unit):
+
+| lever | result |
+| --- | --- |
+| `--chunk 4096` | 231.7 s — nothing |
+| `STRATA_Q4_TC_MIN_N=32` | 232.6 s — nothing (the TC gates are `gfx11`/`gfx12` arch strings; RDNA2 has no matrix cores — whisper's own Vulkan banner on this card printed `matrix cores: none`) |
+| both together | 231.5 s — nothing |
+| engine bump 0.1.74.2 → **0.1.75.0** (221 upstream commits, incl. the Q4-PREFILL branch) | 233.5 s — nothing; the stage profile is byte-identical (gdn 5761.28 vs 5761.06 ms/call).  All the prefill/TC work in that window is gated behind gfx11/12 or trellis packs.  The bump is still worth deploying for **#7884** ("keep the grown KV chunks mapped after a request, do not remap them under the experts") — the crash class of the 136K-token `non-finite logits` line above |
+| **`STRATA_Q4_HIP_NO_CHUNK=1`** | **223.7 s — −3.8%**, the only lever that moved.  On HIP the GDN prefill scan runs FP32 (the WMMA chunk-scan variant is CUDA-only, `q4_gdn.cu:190`); this sends every token through the window kernels — the path sub-sm_70 Pascal cards use by default, so it is supported, not experimental.  GDN stage −10% (5175 vs 5761 ms/call), tokens identical.  It is now in the unit's env, with this receipt |
+| `STRATA_Q4_DENSE_TN=1` | 232.3 s — nothing |
+| `STRATA_Q4_ONE_STREAM=1` | 232.4 s — nothing |
+| `STRATA_Q4_NOFUSE=1` | 232.3 s — nothing |
+| CPU governor `performance` | 232.6 s — nothing (reverted to `powersave`) |
+| GPU clocks | already at max under load (sclk 1900, mclk 2400) — nothing to win |
+
+And the stage profile that says where the rest lives (per 1024-token chunk, `--mtp --spec 2` + `STRATA_Q4_PROFILE=1`, batch mode — serve emits no profile): **gdn 37.1%, moe_routed 28.4%, attn 15.3%, hc_pre 13.9%, router 4.2%, ple 1.0%**.  PLE is conclusively not a wall (1%), chunk size is conclusively not a wall (flat per-token cost), and the GDN delta-rule scan is the single biggest stage — the window-kernel swap buys 10% of *that stage*, so the scan's cost is the state update itself, not its FP32 wrapper.  The remaining 96% is kernel work: a PolyStrata-#332-style sdot4 kernel for the 28% MoE stage caps out near 1.4× overall, and the GDN 37% wants a better scan kernel — both are upstream projects, and the numbers for the report are in `docs/follow-ups.md`.
+
+One incidental finding: **MTP does draft in batch mode** on 0.1.74.2 (`spec K=2: 6 rounds, 1.17 tok/round`, acceptance 1/6 then 0/1 — weak, but non-zero), while serve mode shows `draft_n: 0` on every completion.  That matches upstream **#7882** ("MTP inactive in --serve mode", a different card), so the serve-mode zero is a known upstream bug, not this card's lane; 0.1.75.0's "speculative rounds on one-stream graphs by default when a drafter is loaded" may be the fix — re-check `draft_n` after the bump deploys.
+
 ### Open, in the order I would try them
 
-* **MTP drafts at zero.** `--mtp` + `--spec 2` are in the argv, the engine loads the draft layer, and no completion shows a single draft.  Reproduce with a long-form prompt and `STRATA_VERIFY_TRACE=1`, and if drafts stay at zero, that is an upstream issue with the HIP build's spec lane (the Qwen4 support landed 2026-12-04; this card is the least likely lane in anyone's CI).
-* **The cold prefill bench, honestly.** Run `strata-bench.py`'s two cold ~8k prefills against this engine before claiming the 45 tok/s wall of the flash_next era moved; 50-token prompt numbers are launch overhead.  The prefill-chunk limit the engine prints at `--info` is **4096 tokens**.
+* ~~MTP drafts at zero~~ — partly answered above: batch mode drafts, serve mode is upstream #7882; re-check after the 0.1.75.0 deploy.
+* ~~The cold prefill bench, honestly~~ — done: the 8,809-token bench above *is* that bench, and the 37.9 tok/s number is the honest one.
+* **The upstream report** (`/tmp/strata-rdna2-prefill-issue.md` at the time of writing): the full ledger above, the stage profile, and the ask — an sdot4 prefill path for q4lite on RDNA2 (PolyStrata #332 is the template) and whatever the GDN 37% has.  aibox is one of very few real gfx1030 data points; Strata's own `docs/AMD_HIP.md` says the package is "not tested on a real card".
 * **Vision when upstream says the HIP lane is ready** (app 0.2.28 says not-ready on every backend): download `Vision.strata`, add the `--vision` flag through `qwen4_family.STRATA_SERVE_FLAGS`, and re-run the services2 picture test shape here.
 * **`llama-server` on :8081 (Vulkan) and this engine share the card.**  It is a separate service and was left alone; if GTT pressure ever shows up in `strata.log` with it warm, that is the pairing to look at first.
 
