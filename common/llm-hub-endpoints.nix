@@ -45,7 +45,7 @@ let
     "aibox" = {
       name = "aibox — Radeon iGPU";
       baseUrl = "https://strata2.int.leighhack.org/v1";
-      note = "HIP / gfx1030, strata-q4-lite (Qwen4) on 59 GiB of RAM; `machines/aibox/strata.nix`";
+      note = "HIP / gfx1030 on 59 GiB of RAM; one card, two packs moved on request (Qwen4 Ultra is the boot pack; the 125B flash-next is the controller-owned one); `machines/aibox/llm-node.nix`";
     };
 
     "services3" = {

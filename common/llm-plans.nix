@@ -58,16 +58,19 @@ let
     "services2/qwen3.8-flash-next-coder-iq1m"
     "services3/qwen3.8-flash-next-coder-iq1m"
     "aibox/qwen4-35b-a3b-ultra"
+    "aibox/qwen3.8-flash-next-iq2xs"
   ];
 
   combos = {
     # ── services2, the RTX 3060: one card, two packs, switched on request ──────────────
     #
-    # The only switchable box, and the only one that needs it: the Coder pack and Inkling's
-    # SQ-10 pack each want the whole 12 GiB, so they cannot be resident together. Measured
-    # 2026-11-30 with an ad-hoc CUDA build of `strata-inkling` at the `strata-inkling`
-    # input: SQ-10 loads all 3,072 experts into VRAM in ~1.8 s (trunk 1.87 GB, 1,814 MiB
-    # free afterwards) and decodes 56–79 tok/s against the Coder pack's 31–32.
+    # Two of the fleet's boxes are switchable now, and for the same reason: one card, two
+    # packs that each want all of it. services2's Coder pack and Inkling's SQ-10 pack each
+    # want the whole 12 GiB (measured 2026-11-30 with an ad-hoc CUDA build of
+    # `strata-inkling` at the `strata-inkling` input: SQ-10 loads all 3,072 experts into
+    # VRAM in ~1.8 s, trunk 1.87 GB, 1,814 MiB free afterwards, and decodes 56–79 tok/s
+    # against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
+    # want the whole iGPU and most of its 59 GiB of RAM (2026-12-05, `machines/aibox/STRATA.md`).
 
     "services2/inkling-2-mini" = {
       box = "services2";
@@ -114,11 +117,24 @@ let
       title = "Qwen4-35B-A3B (Ultra) on the Radeon iGPU";
       # The pack id is the menu's join key, not a claim about the model: since 2026-12-05
       # the box serves Strata's Qwen4 engine (strata-q4-lite, the `.strata` Ultra pack +
-      # PLE Q8_0 + MTP), where it served Qwen3.8-Flash-Next IQ2_XS until then.
-      note = "Qwen4 via Strata's strata-q4-lite, HIP / gfx1030; `machines/aibox/strata.nix`";
-      switchable = false;
+      # PLE Q8_0 + MTP) as its boot pack, beside the 125B flash-next pack it served until
+      # then — one card, two packs, moved on request (`machines/aibox/llm-node.nix`).
+      note = "Qwen4 via Strata's strata-q4-lite, HIP / gfx1030; the box's boot pack; `machines/aibox/strata.nix`";
+      switchable = true;
       via = "strata2.int.leighhack.org";
-      loadMs = 0;
+      loadMs = 15000;
+    };
+
+    "aibox/qwen3.8-flash-next-iq2xs" = {
+      box = "aibox";
+      pack = "qwen3.8-flash-next-iq2xs";
+      title = "Qwen3.8-Flash-Next (IQ2_XS, 125B) on the Radeon iGPU";
+      note = "HIP / gfx1030, the biggest model on the network and the only row with FP16 rocBLAS prompt GEMMs (~2.2x prefill of anything q4lite does on this card); the controller-owned pack, ~50 GiB of RAM; `machines/aibox/llm-node.nix`";
+      switchable = true;
+      via = "strata2.int.leighhack.org";
+      # 23 s measured to a healthy endpoint on 2026-12-05 (the compat receipt, STRATA.md);
+      # the bound carries the first-start-after-a-bump GEMM warm on top.
+      loadMs = 45000;
     };
   };
 in {

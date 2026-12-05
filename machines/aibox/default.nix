@@ -49,6 +49,10 @@
     ./offload.nix
     # ./whisper.nix is PARKED 2026-12-05 — the voice experiment is dead (the file's first
     # line is the notice); the AI-slice watchdog tolerates the missing units by design.
+    # The router's model controller: one card, two packs (Qwen4 Ultra and the 125B
+    # flash-next), moved on request — the module's header is the argument, and the menu
+    # half lives in common/llm-plans.nix.
+    ./llm-node.nix
 
     flakeInputs.sops-nix.nixosModules.sops
   ];
@@ -77,6 +81,7 @@
   # reopen rule 22.
   infra.buildCache.hubRoots = true;
   infra.offload.enable = true;
+  infra.llmNode.enable = true;
 
   programs.pi-agent.enable = true;
 

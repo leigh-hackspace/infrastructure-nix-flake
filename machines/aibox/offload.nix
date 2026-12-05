@@ -39,6 +39,14 @@
   cfg = config.infra.offload;
   flagFile = "/run/infra-offload/active";
   unitList = lib.concatStringsSep " " cfg.aiUnits;
+  # `llm-node`'s record of which pack owns the card (./llm-node.nix). The resume watchdog
+  # must not restart the unit-provided pack under a pack the controller owns — mid-switch
+  # the unit is down *on purpose*, and a watchdog that starts it puts two engines on one
+  # card, which is the co-residency this box's OOM history is about (./STRATA.md). The
+  # unit-provided pack is the one ./llm-node-packs.nix marks `default`.
+  PACKS = import ./llm-node-packs.nix;
+  defaultPackId = lib.head (lib.attrNames (lib.filterAttrs (_: p: p.default or false) PACKS.packs));
+  nodeStateFile = "/var/lib/llm-node/state.json";
   # Every tool these scripts use, stated. A systemd unit's PATH is not a login shell's: the
   # first `infra-offload-run` died with `dirname`, `mkdir`, `runuser`, `rm` and `tail` all
   # "command not found" — it parked the AI, restored the AI, reported `build rc=127`, and
@@ -163,18 +171,32 @@ in {
           export PATH="${toolpath}:''${PATH}"
           flag=${flagFile}
           probe=$(systemctl is-active --quiet ${lib.head cfg.aiUnits} && echo up || echo down)
+          # Whose card is it? The controller's state names the pack that owns the card;
+          # empty (no state file, never switched) means the unit-provided pack by default.
+          loaded=$(grep -oE '"loaded": *"[^"]*"' ${nodeStateFile} 2>/dev/null | cut -d'"' -f4)
+          owned_by_node() { [ -n "$loaded" ] && [ "$loaded" != "${defaultPackId}" ]; }
           resume() {
             printf 'infra-ai: restarting ${unitList} — %s\n' "$1"
             systemctl start ${unitList} 2>&1 | tail -2 || true
           }
           if [ ! -e "$flag" ]; then
-            [ "$probe" = up ] || resume "no offload flag and ${lib.head cfg.aiUnits} is down"
+            if [ "$probe" = down ]; then
+              if owned_by_node; then
+                printf 'infra-ai: ${lib.head cfg.aiUnits} is down but llm-node state says %s owns the card — the switch belongs to the router\n' "$loaded"
+              else
+                resume "no offload flag and ${lib.head cfg.aiUnits} is down"
+              fi
+            fi
             exit 0
           fi
           age=$(( $(date +%s) - $(stat -c %Y "$flag") ))
           if [ "$age" -gt ${toString (cfg.staleAfterHours * 3600)} ]; then
             rm -f "$flag"
-            resume "offload flag is $(( age / 3600 ))h old — treating it as abandoned"
+            if owned_by_node; then
+              printf 'infra-ai: offload flag abandoned; %s owns the card (llm-node state) — not restarting ${lib.head cfg.aiUnits} under it\n' "$loaded"
+            else
+              resume "offload flag is $(( age / 3600 ))h old — treating it as abandoned"
+            fi
           fi
         '';
       };
