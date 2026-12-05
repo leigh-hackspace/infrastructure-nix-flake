@@ -203,13 +203,6 @@
     macs = ["00:08:9b:ec:1b:d1"];
     clientIds = [];
   };
-  linksys = {
-    vlan = 225;
-    ipv4 = "10.3.1.8";
-    ipv6 = [];
-    macs = ["58:ef:68:a5:e6:96"];
-    clientIds = [];
-  };
   zigbee1 = {
     vlan = 225;
     ipv4 = "10.3.1.9";
@@ -479,6 +472,21 @@
     ipv4 = "10.3.14.13";
     ipv6 = [];
     macs = ["74:3f:c2:69:7d:5f"];
+    clientIds = [];
+  };
+  # This MAC arrived in the table as `linksys` at 10.3.1.8 on VLAN 225, a row the
+  # migration inherited from the old router's `<Hostwatch>`-era XML.  The box
+  # answers as `CS-VLAN` and appears on VLAN 227 (measured 2026-12-06: dynamic
+  # lease 10.3.14.178, the same MAC the old row named; nothing answers 10.3.1.8),
+  # so the row moved here rather than being joined by a second one — one MAC with
+  # two rows would leave the VLAN-225 half matching nothing forever.  The address
+  # is the next free in the block's statics (.11-.13), outside the dynamic range
+  # .150-.253, so it cannot collide with a lease the range hands out.
+  "CS-VLAN" = {
+    vlan = 227;
+    ipv4 = "10.3.14.14";
+    ipv6 = [];
+    macs = ["58:ef:68:a5:e6:96"];
     clientIds = [];
   };
   cad-1 = {
