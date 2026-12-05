@@ -47,7 +47,8 @@
     # The AI slice, the park/resume verb and the watchdog that makes forgetting impossible.
     # What this box is for builds is written down below, next to the withdrawal.
     ./offload.nix
-    ./whisper.nix
+    # ./whisper.nix is PARKED 2026-12-05 — the voice experiment is dead (the file's first
+    # line is the notice); the AI-slice watchdog tolerates the missing units by design.
 
     flakeInputs.sops-nix.nixosModules.sops
   ];
@@ -62,7 +63,7 @@
   # the withdrawal and common/ssh-hop.nix's footer for what re-enabling it would need), and
   # what this box compiles for itself is bounded in ./configuration.nix and protected in
   # ./strata.nix.  ./STRATA.md has the numbers, the two death receipts and the dials.
-  # The apps below (frigate-monitor, immich, whisper, alexandria) are leaf services that
+  # The apps below (frigate-monitor, immich, alexandria) are leaf services that
   # the front door proxies directly.
 
   services.strata.enable = true;

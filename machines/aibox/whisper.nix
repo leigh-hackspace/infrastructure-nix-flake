@@ -1,3 +1,4 @@
+# PARKED — 2026-12-05 (4fc65d3) — no doc; the reason is this: the voice experiment is dead (owner, 2026-12-05: "permanently disable it for now, it's a dead experiment"). The units are off the toplevel via the commented import in ./default.nix; the runtime masks (/etc/systemd/system/whisper-*.service -> /dev/null) kept infra-ai-resume-watch — which restarts every AI unit it finds down — from resurrecting them until this switch lands. The module is kept, not deleted, because its packaging (the Vulkan whisper-cpp override, the ffmpeg --convert pin) and its measured 2.7 s budget are the record of what the stack cost — re-verify with: `systemctl is-enabled whisper-server.service 2>&1` (after any re-enable, `curl -sm 5 http://10.3.1.32:8082/health` must answer before the door row means anything).
 {
   lib,
   pkgs,

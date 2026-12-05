@@ -18,7 +18,7 @@ Machines: `services1` (10.3.1.20, the services box and an **origin** — it hold
 | filestore | `crates/filestore/` | 127.0.0.1:8096 | `docs/filestore-gotchas-2026-10-05.md` |
 | switch-gui | `crates/switch-gui/` | 127.0.0.1:8097 | `crates/switch-gui/README.md` |
 | status-dashboard | `crates/status-dashboard/` | both boxes | `common/status-dashboard.nix` |
-| whisper-ws | `crates/whisper-ws/` | aibox:8083 | `crates/whisper-ws/README.md` |
+| whisper-ws | `crates/whisper-ws/` | **parked on aibox 2026-12-05** (the voice experiment is dead; `machines/aibox/whisper.nix`'s first line is the notice — the crate and the door row remain, nothing answers) | `crates/whisper-ws/README.md` |
 | moonraker-exporter | `crates/moonraker-exporter/` | metrics | `docs/printer-servers.md` |
 | hackspace-mcp + slack-agent (the Slack bot) | `crates/hackspace-mcp/`, `crates/slack-agent/`, `machines/services1/services/slack-agent.nix` | 127.0.0.1:8191 (MCP), 127.0.0.1:8192 (health); Slack over an **outbound** socket, no inbound port | `docs/slack-agent-2026-11-16.md` (design + the 2026-11-16 build receipt) |
 | voice tier: gateway + camera satellite + wake engine | `crates/voice-assistant/`, `crates/voice-wake/`, `machines/services1/services/voice-assistant.nix` | 127.0.0.1:8193 (gateway) and 127.0.0.1:8195 (wake, reachable **only** through the gateway's `/v1/wake/*` proxy) → `voice.int.leighhack.org`; `voice-satellite` listens on nothing and writes a status file the gateway serves; the answer path is `slack-agent listen` on 127.0.0.1:8194 | `docs/voice-assistant-2026-11-16.md` (the design and the receipts), `crates/voice-assistant/README.md` (the pipeline's traps), `docs/esp32-voice-satellites.md` (the wire contract for any new microphone) |
