@@ -205,9 +205,15 @@ in {
       type = lib.types.str;
       default = "UD-IQ1_S";
       description = ''
-        The unsloth quant directory. Only the 21.3 GB `UD-IQ1_S` leaves headroom on 30 GiB:
-        `UD-IQ2_XXS` is 23.4 GB and `UD-IQ3_XXS` 28.7 GB, which with the 2.0 GB drafter and the
-        OS exceed RAM. Changing it changes which shard paths `qwen4-fetch` asks for.
+        The unsloth quant directory, and the measured ceiling: `UD-IQ1_S` is not a compromise
+        taken for RAM — on this box it is the *fast* one. `llama-bench -t 12 -p 0 -n 128` on
+        2026-12-05, same box, same weights on disk: IQ1_S **3.79 ± 0.03 tok/s**, IQ2_XXS 3.04,
+        and IQ1_S at `-t 6` 3.57 (so 12 threads is right too). A bigger quant reads more bytes
+        per active expert and this box is dequant-bound on pre-AVX-512 Haswell, so the smallest
+        quant wins; `UD-IQ3_XXS` (28.7 GB) would not fit beside the OS regardless. Do not raise
+        this to "improve quality" without re-measuring — the quality/speed trade runs the way
+        you would expect here, and ~3.8 tok/s is the number to beat, not a starting estimate.
+        Changing the value changes which shard paths `qwen4-fetch` asks for.
       '';
     };
 
