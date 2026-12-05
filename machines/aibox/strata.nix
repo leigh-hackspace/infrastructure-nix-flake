@@ -107,8 +107,10 @@
   # The serve layer (`strata-server` = python -m serve.server, plus the pack tools),
   # built from the flake's `strata` input (upstream main) - the same source services2's
   # CUDA engine builds from, so the two cannot drift by nine releases again.  The
-  # flash_next engine binary it also builds is NOT what serves now; the package stays
-  # because the serve layer lives in it, and because it is the rollback path.
+  # flash_next engine binary it also builds is NOT what this unit serves — since
+  # 2026-12-05 it is what `./llm-node.nix`'s controller-owned flash-next pack runs (the
+  # same derivation, same input), and it remains the rollback path besides: the package
+  # stays because the serve layer lives in it.
   strataPkg = pkgs.callPackage ./strata-package.nix {
     src = strata;
   };
