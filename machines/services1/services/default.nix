@@ -22,6 +22,10 @@
     # docs/authentik-container-migration.md before changing either.
     ./authentik.nix
     ./backup.nix
+    # The VLAN 226 cameras' syslog sink: their RAM log ring dies with the
+    # reboot that ends an outage, so the thingino units ship their logs here.
+    # Read its header before touching the camera side.
+    ./cam-syslog.nix
     ./cockpit.nix
     ./door-entry-management-system.nix
     ./filestore.nix
