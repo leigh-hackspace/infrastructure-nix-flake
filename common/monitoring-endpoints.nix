@@ -589,6 +589,14 @@
       group = "Cameras";
       alert = flappingSlackAlert;
     })
+    # cam8 had no row until 2026-12-05: it shares cam5's multi-day off-air
+    # history (docs/follow-ups.md) and nothing was watching it.
+    (mkPing {
+      name = "Cam 8 - Main Space";
+      url = "cam8.int.leighhack.org";
+      group = "Cameras";
+      alert = flappingSlackAlert;
+    })
     (mkPing {
       name = "Workshop";
       url = "workshop.int.leighhack.org";
