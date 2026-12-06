@@ -147,7 +147,7 @@ pub fn status_json(args: &Args) -> String {
                 ("llmCalled".into(), json::boolean(state.pass.llm_called)),
             ])),
             ("progress".into(), progress),
-            ("findings".into(), json::array(state.findings.iter().map(|f| f.to_json()).collect())),
+            ("findings".into(), json::array(state.findings.iter().map(|f| f.to_json()))),
         ]),
         0,
     )

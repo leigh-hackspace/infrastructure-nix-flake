@@ -64,9 +64,13 @@ pub fn server(args: &Args) -> mcp::Server {
 
     s.add(
         mcp::Tool { name: "findings".into(), description: "What the last pass found, with the value, the baseline it was compared against, and where the fact came from.".into(), schema: object_schema(vec![("severity", param("string", "optional filter: info, note, warn, error, critical"))], vec![]) },
-        boxed(move |args| {
-            let doc = store::State::from_json(&store::read_json(&state_path));
-            let want = args.get("severity").and_then(|j| j.as_str()).unwrap_or("");
+        // `state_path` is `move`-captured by `status` above, and a `String` moves into exactly one
+        // closure — so `findings` gets its own clone rather than a second move of the same name.
+        boxed({
+            let state_path = state_path.clone();
+            move |args| {
+                let doc = store::State::from_json(&store::read_json(&state_path));
+                let want = args.get("severity").and_then(|j| j.as_str()).unwrap_or("");
             let rows: Vec<Json> = doc
                 .findings
                 .iter()
@@ -77,6 +81,7 @@ pub fn server(args: &Args) -> mcp::Server {
                 return Ok("the last pass reported nothing, which is not the same as a network that is fine — check `plan` for what was asked".to_string());
             }
             Ok(json::emit(&json::array(rows), 0))
+            }
         }),
     );
 
