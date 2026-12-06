@@ -36,7 +36,7 @@ use crate::store::{self, ActionRecord, Finding, Narrative, Progress, State};
 use common_json::{self as json, Json};
 
 pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
-    let token = read_token(args);
+    let token = args.token_now();
     let prev = State::load(args);
     let resolver = SystemResolver;
     let ctx = Ctx { args, rows, prev: &prev, now: common_ctime::now_unix(), llm_calls: 0, resolver: &resolver };
@@ -229,10 +229,6 @@ pub fn report(f: &Finding) -> bool {
 
 pub fn rule_of<'a>(rows: &'a Rows, f: &Finding) -> &'a crate::rules::Rule {
     rows.rules.iter().find(|r| r.id == f.rule).unwrap_or_else(|| rows.rules.first().unwrap_or_else(|| unreachable!("the table has at least one rule")))
-}
-
-fn read_token(args: &Args) -> String {
-    std::fs::read_to_string(&args.token_file).map(|t| t.trim().to_string()).unwrap_or_default()
 }
 
 fn journal_count(args: &Args) -> u64 {

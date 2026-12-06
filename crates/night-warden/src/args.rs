@@ -186,6 +186,14 @@ impl Args {
         }
     }
 
+    /// The read-only half of `read_token`: the file's current value, cached on no field. A
+    /// long-lived page holds `&Args` and cannot call `&mut self`, but must still see a rotated
+    /// token on the next request, so it re-reads the path each time — the same source, never a
+    /// second copy of the trim-or-empty rule.
+    pub fn token_now(&self) -> String {
+        std::fs::read_to_string(&self.token_file).map(|t| t.trim().to_string()).unwrap_or_default()
+    }
+
     /// The tiers this run may use: the table's list, narrowed by the flag. An empty flag
     /// means the table's list; a flag naming a tier the table did not declare narrows to
     /// the intersection, which is usually nothing — and that is the answer, not an error,

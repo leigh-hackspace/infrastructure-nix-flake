@@ -30,7 +30,7 @@ use std::io::Write;
 use std::net::TcpListener;
 
 pub fn serve(args: &Args) -> Result<(), String> {
-    let token = args.read_token();
+    let token = args.token_now();
     let addr = format!("{}:{}", args.bind, args.port);
     let listener = TcpListener::bind(&addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     println!("night-warden serving on http://{addr}");
@@ -139,7 +139,7 @@ pub fn status_json(args: &Args) -> String {
         &json::object(vec![
             ("served".into(), json::string("state file".to_string())),
             ("statePath".into(), json::string(args.state.clone())),
-            ("counts".into(), json::object(state.counts().into_iter().map(|(k, v)| (k, json::number_from_int(v))).collect())),
+            ("counts".into(), json::object(state.counts().into_iter().map(|(k, v)| (k, json::number_from_int(v))).collect::<std::collections::BTreeMap<String, Json>>()),
             ("pass".into(), json::object(vec![
                 ("askedUnix".into(), json::number_from_int(state.pass.asked_unix)),
                 ("model".into(), json::string(state.pass.model.clone())),
