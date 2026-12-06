@@ -16,8 +16,8 @@
 //!   * the median, not the mean, because a single night where somebody ran a build on a box
 //!     would move a mean and make every following night look normal by comparison.
 //!
-//! The tolerance is 25% of the baseline plus an absolute epsilon, so a rule whose values are
-//! `0` and `0.0001` is not a drift. That is a choice, not a measurement, and it is the choice
+//! The tolerance is 25% of the baseline plus an absolute floor (`DRIFT_FLOOR`), so a rule whose
+//! values are `0` and `0.0001` is not a drift. That is a choice, not a measurement, and it is the choice
 //! that decides how many rows a report has: too tight and every night is a wall of drift, too
 //! loose and a disk fills quietly for a month.
 
@@ -30,12 +30,18 @@ use crate::util;
 /// number a person arguing about this crate will argue about.
 pub const DRIFT_FRACTION: f64 = 0.25;
 
+/// The absolute floor a change must clear, so a baseline of `0` (a load of 0.0, a disk with
+/// 0 bytes written, an up-counter at 0) does not turn the `f64::EPSILON` tiebreaker (2.2e-16)
+/// into "any nonzero is drift". `0.0001` against `0` is the same answer; a 0.25 *relative*
+/// window is meaningless at a baseline of zero, so the floor is what the ratio cannot express.
+pub const DRIFT_FLOOR: f64 = 0.001;
+
 pub fn apply(args: &Args, findings: &mut [Finding]) {
     for f in findings.iter_mut() {
         let values = store::history_values(args, &f.rule, args.max_days);
         f.baseline = util::median(&values);
         f.drift = match (f.value, f.baseline) {
-            (Some(v), Some(b)) => (v - b).abs() > b.abs() * DRIFT_FRACTION + f64::EPSILON,
+            (Some(v), Some(b)) => (v - b).abs() > b.abs() * DRIFT_FRACTION + DRIFT_FLOOR,
             _ => false,
         };
     }
