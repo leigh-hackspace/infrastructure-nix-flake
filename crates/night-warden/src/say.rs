@@ -81,6 +81,10 @@ pub fn parse_reply(text: &str) -> Narrative {
         let parts: Vec<String> = line.split('|').map(|p| p.trim().to_string()).collect();
         match parts.first().map(String::as_str) {
             Some("observe") if parts.len() >= 3 => n.observations.push((parts[1].clone(), parts[2].clone(), "note".to_string())),
+            // `do | <action id from the table> | <why>` becomes the tuple `(rule, action, why)`
+            // — the same shape `approve` reads (`.1` is the action id) and `pass` reads (`.0` is
+            // the rule the proposal is about). `parts[0]` is the literal `do`, so the id is
+            // `parts[1]` and the why is `parts[2]`, not shifted by one further.
             Some("do") if parts.len() >= 3 => n.proposals.push((parts[1].clone(), parts[2].clone(), parts.get(3).cloned().unwrap_or_default())),
             Some(rule) if parts.len() >= 2 => n.findings.push((rule.to_string(), parts[1].clone())),
             _ => {}

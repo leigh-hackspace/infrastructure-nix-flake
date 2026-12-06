@@ -737,7 +737,9 @@ mod tests {
         let c = s.counts();
         assert_eq!(c.get("quiet"), Some(&1));
         assert_eq!(c.get("ok"), Some(&1));
-        assert_eq!(c.get("sev:warn"), Some(&1));
+        // Both findings carry the table's `warn` (only `state` differs), so the severity axis
+        // counts two — `sev:` is the rule table's severity, not the model's `critical`.
+        assert_eq!(c.get("sev:warn"), Some(&2));
     }
 
     #[test]

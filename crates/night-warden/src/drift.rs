@@ -52,7 +52,12 @@ mod tests {
     use super::*;
 
     fn dir() -> String {
-        let d = format!("/tmp/warden-drift-{}", std::process::id());
+        // `std::process::id()` alone is identical for every test in the binary, and cargo runs
+        // them in parallel, so one test's `remove_dir_all` deletes another's history dir mid-read
+        // (the same collision `rules::write_tmp` hit). An atomic counter gives each test its own.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let d = format!("/tmp/warden-drift-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

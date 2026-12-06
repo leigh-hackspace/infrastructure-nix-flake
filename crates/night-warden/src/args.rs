@@ -89,7 +89,11 @@ fn flag(args: &[String], name: &str) -> bool {
 }
 
 pub fn parse(argv: &[String]) -> Result<Args, String> {
-    if argv.is_empty() || flag(argv, "--help") || argv[0] == "-h" {
+    // `--help`/`-h` are the one input that answers without a mode (the mode a person uses to
+    // learn what the crate expects). An *empty* argv is not help — it is a missing mode, and
+    // must fall through to the `one mode` error below, so `run(&[])` names the modes rather
+    // than reaching `plan()` and reading an empty `rows` path (`cannot read :`).
+    if flag(argv, "--help") || argv.first().map(|a| a == "-h").unwrap_or(false) {
         return Ok(Args {
             mode: Mode::Plan,
             ask_rule: String::new(),

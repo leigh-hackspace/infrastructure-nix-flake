@@ -228,7 +228,11 @@ mod tests {
         let (status2, _, body2) = route(&a, &req("/api/nope", &[("x-warden-token", "t")]), "t");
         assert_eq!(status2, 200, "the house style answers an unknown path with the list of known ones, not a bare 404");
         assert!(body2.contains("Try /"));
-        assert!(body.contains("X-WEBAUTH-USER"));
+        // The 401 half of the comment: a request with *no* credential is refused with the line
+        // that names the two accepted headers, and never reaches the not-found body.
+        let (status3, _, body3) = route(&a, &req("/api/nope", &[]), "t");
+        assert_eq!(status3, 401, "{status3}");
+        assert!(body3.contains("X-WEBAUTH-USER"), "{body3}");
     }
 
     #[test]
@@ -248,21 +252,39 @@ mod tests {
 
     #[test]
     fn the_metrics_are_the_names_a_scrape_can_read() {
-        let a = args();
+        // `args()` points at `/var/lib/night-warden/state.json`, which no test writes, so
+        // `counts()` is empty and the state axis emits no `state="…"` line — the assertion would
+        // pass vacuously only if a finding existed. Point the args at a fixture with findings so
+        // the scrape names and the `sev:`-not-a-label guarantee are actually exercised.
+        let day = common_ctime::epoch_date(common_ctime::now_unix());
+        let d = std::env::temp_dir().join(format!("warden-metrics-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let state = d.join("state.json");
+        let journal_dir = d.join("journal");
+        std::fs::create_dir_all(&journal_dir).unwrap();
+        std::fs::write(&state, r#"{"version":1,"pass":{"askedUnix":1796472000,"durationMs":40,"rulesAsked":9,"sourcesFetched":12,"actionsTaken":1,"llmCalled":false,"model":"none","promptVersion":"no model"},"findings":[{"rule":"power/services1","family":"power","subject":"services1","state":"quiet","severity":"warn","value":null,"baseline":null,"drift":false,"changed":true,"detail":"no answer","source":"test","action":"observe","unix":1796472000}]}"#).unwrap();
+        std::fs::write(journal_dir.join(format!("journal-{day}.jsonl")), r#"{"kind":"action","id":"wake/services1"}"#).unwrap();
+        let mut a = args();
+        a.state = state.to_string_lossy().to_string();
+        a.journal = journal_dir.to_string_lossy().to_string();
         let m = metrics(&a);
         assert!(m.starts_with("# "), "a Prometheus exposition starts with its own comment");
-        assert!(m.contains("night_warden_findings_total{state="));
-        assert!(m.contains("night_warden_actions_total"));
+        assert!(m.contains("night_warden_findings_total{state="), "{m}");
+        assert!(m.contains("night_warden_actions_total"), "{m}");
         // `counts` folds two axes into one object with a `sev:` prefix, and a state file's summary is
         // the right place for that. On the wire the prefix would be a *label value* — `state="sev:warn"`
         // — which reads as a fact about a severity and is a wrong fact rather than a missing one.
         assert!(!m.contains("state=\"sev:"), "{m}");
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]
     fn nothing_in_this_file_dials_the_network() {
-        // The page must survive the incident it is read during, so the only thing it does is\n        // read files. If a request path here ever reaches `common_http`, this test is the thing\n        // that says so.
+        // The page must survive the incident it is read during, so the only thing it does is
+        // read files. If a request path here ever reaches `common_http`, this test is the thing
+        // that says so.
         let source = std::fs::read_to_string("src/serve.rs").unwrap_or_default();
+        assert!(!source.is_empty(), "the guard must actually read its own file");
         assert!(!source.contains("common_http"), "the read-only server does not dial");
     }
 }
