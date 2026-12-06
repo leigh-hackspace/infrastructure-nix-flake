@@ -323,7 +323,6 @@ impl Narrative {
     /// shows as "no pass has run yet" rather than a blank headline.
     pub fn read(args: &Args) -> Narrative {
         let doc = read_json(&narrative_path(args));
-        let pair = |j: &Json, a: &str, b: &str| -> (String, String) { (s(j, a), s(j, b)) };
         let triple = |j: &Json| -> (String, String, String) {
             let r = s(j, "rule");
             let t = if j.get("why").is_some() { s(j, "why") } else { s(j, "text") };
@@ -446,6 +445,13 @@ impl State {
 
 fn s(doc: &Json, key: &str) -> String {
     doc.get(key).and_then(|j| j.as_str()).unwrap_or_default().to_string()
+}
+
+/// Two named string fields of a JSON object, as one tuple. A *free* `fn`, not a closure, so
+/// `|j| pair(j, "rule", "why")` coerces to the `fn(&Json) -> (String, String)` a `list` mapper
+/// wants — a local closure capturing `pair` is a distinct type and is refused (E0277).
+fn pair(doc: &Json, a: &str, b: &str) -> (String, String) {
+    (s(doc, a), s(doc, b))
 }
 
 fn n(doc: &Json, key: &str) -> Option<u64> {

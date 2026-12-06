@@ -102,14 +102,20 @@ impl<'a> Reader<'a> {
             };
         }
         match http::request("GET", url, None, &[], Duration::from_secs(self.args.http_timeout_s)) {
-            Ok(r) => Source {
-                url: url.to_string(),
-                status: r.status,
-                body: r.body,
-                error: if r.ok() { String::new() } else { r.describe() },
-                unix: common_ctime::now_unix(),
-                current: true,
-            },
+            Ok(r) => {
+                // `status`/`error` are read from `r` *before* `body` moves out of it — `body: r.body`
+                // partially moves `r`, so a later `r.ok()`/`r.describe()` borrow is E0382.
+                let status = r.status;
+                let error = if r.ok() { String::new() } else { r.describe() };
+                Source {
+                    url: url.to_string(),
+                    status,
+                    body: r.body,
+                    error,
+                    unix: common_ctime::now_unix(),
+                    current: true,
+                }
+            }
             Err(e) => Source { url: url.to_string(), status: 0, body: String::new(), error: e, unix: common_ctime::now_unix(), current: true },
         }
     }

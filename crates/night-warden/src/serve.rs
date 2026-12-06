@@ -79,7 +79,7 @@ pub fn route(args: &Args, req: &Request, token: &str) -> (u16, String, String) {
                     ("days".into(), json::number_from_int(days)),
                     ("nights".into(), json::number_from_int(values.len() as u64)),
                     ("median".into(), match util::median(&values) { Some(m) => json::number_from_f64(m), None => json::null() }),
-                    ("values".into(), json::array(values.iter().map(|v| json::number_from_f64(*v)).collect())),
+                    ("values".into(), json::array(values.iter().map(|v| json::number_from_f64(*v)))),
                     ("baseline".into(), json::boolean(!values.is_empty())),
                 ]),
                 0,
@@ -139,15 +139,15 @@ pub fn status_json(args: &Args) -> String {
         &json::object(vec![
             ("served".into(), json::string("state file".to_string())),
             ("statePath".into(), json::string(args.state.clone())),
-            ("counts", json::object(state.counts().into_iter().map(|(k, v)| (k, json::number_from_int(v))).collect())),
-            ("pass", json::object(vec![
+            ("counts".into(), json::object(state.counts().into_iter().map(|(k, v)| (k, json::number_from_int(v))).collect())),
+            ("pass".into(), json::object(vec![
                 ("askedUnix".into(), json::number_from_int(state.pass.asked_unix)),
                 ("model".into(), json::string(state.pass.model.clone())),
                 ("promptVersion".into(), json::string(state.pass.prompt_version.clone())),
                 ("llmCalled".into(), json::boolean(state.pass.llm_called)),
             ])),
             ("progress".into(), progress),
-            ("findings", json::array(state.findings.iter().map(|f| f.to_json()).collect())),
+            ("findings".into(), json::array(state.findings.iter().map(|f| f.to_json()).collect())),
         ]),
         0,
     )

@@ -57,7 +57,7 @@ pub fn server(args: &Args) -> mcp::Server {
                     ("model".into(), json::string(doc.pass.model.clone())),
                     ("promptVersion".into(), json::string(doc.pass.prompt_version.clone())),
                 ])),
-                ("counts", json::object(doc.counts().into_iter().map(|(k, v)| (k, json::number_from_int(v))).collect())),
+                ("counts".into(), json::object(doc.counts().into_iter().map(|(k, v)| (k, json::number_from_int(v))).collect())),
             ]), 0))
         }),
     );

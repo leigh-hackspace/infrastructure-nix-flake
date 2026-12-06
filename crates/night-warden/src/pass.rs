@@ -139,13 +139,13 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
         say::deterministic(&findings, &actions, "no model was dialled: the change gate, nothing moved since last night")
     };
 
-    progress.phase = "write";
+    progress.phase = "write".to_string();
     progress.findings = reported.len() as u64;
     progress.actions = actions.len() as u64;
     progress.write(args);
 
     for f in &findings {
-        append(&args.history, &store::HISTORY_PREFIX, common_ctime::now_unix(), json::object(vec![
+        append(&args.history, &store::HISTORY_PREFIX, common_ctime::now_unix(), &json::object(vec![
             ("t".into(), json::number_from_int(f.unix)),
             ("kind".into(), json::string("finding")),
             ("rule".into(), json::string(f.rule.clone())),
@@ -163,7 +163,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
             ("reported".into(), json::boolean(report(f))),
         ]));
         if report(f) {
-            append(&args.journal, &store::JOURNAL_PREFIX, common_ctime::now_unix(), json::object(vec![
+            append(&args.journal, &store::JOURNAL_PREFIX, common_ctime::now_unix(), &json::object(vec![
                 ("t".into(), json::number_from_int(f.unix)),
                 ("kind".into(), json::string("finding")),
                 ("rule".into(), json::string(f.rule.clone())),
@@ -175,7 +175,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
             ]));
         }
     }
-    append(&args.journal, &store::JOURNAL_PREFIX, common_ctime::now_unix(), json::object(vec![
+    append(&args.journal, &store::JOURNAL_PREFIX, common_ctime::now_unix(), &json::object(vec![
         ("t".into(), json::number_from_int(common_ctime::now_unix())),
         ("kind".into(), json::string("narrative")),
         ("summary".into(), json::string(narrative.summary.clone())),
@@ -208,7 +208,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
     if let Err(e) = store::write_report(args, rows, &narrative, &findings, &actions) {
         return Err(e);
     }
-    progress.phase = "done";
+    progress.phase = "done".to_string();
     progress.write(args);
     println!("{}", state.to_json());
     if !pruned.is_empty() {

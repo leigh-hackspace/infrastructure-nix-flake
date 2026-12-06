@@ -25,6 +25,7 @@ mod store;
 mod util;
 
 use crate::args::{Args, Mode, USAGE};
+use common_json as json;
 
 use std::io::Read;
 
@@ -71,7 +72,7 @@ fn ask_one(args: &Args) -> Result<(), String> {
     let ctx = ask::Ctx { args, rows: &rows, prev: &prev, now: common_ctime::now_unix(), llm_calls: 0, resolver: &resolver };
     let mut reader = ask::Reader::new(args);
     let f = ask::ask(&ctx, &mut reader, rule);
-    println!("{}", f.to_json());
+    println!("{}", json::emit(&f.to_json(), 0));
     Ok(())
 }
 
