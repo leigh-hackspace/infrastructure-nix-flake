@@ -25,6 +25,10 @@ pub fn server(args: &Args) -> mcp::Server {
     let mut s = mcp::Server::new("night-warden", "1");
     let rows_path = args.rows.clone();
     let state_path = args.state.clone();
+    // The `status` closure `move`-captures `state_path`, which consumes it, so `findings` needs its
+    // own clone — taken *here*, before the first move, not at the `findings` site (which would
+    // borrow an already-moved `String`).
+    let state_path_findings = args.state.clone();
     let journal_dir = args.journal.clone();
     let history_dir = args.history.clone();
     let reports_dir = args.reports.clone();
@@ -67,7 +71,7 @@ pub fn server(args: &Args) -> mcp::Server {
         // `state_path` is `move`-captured by `status` above, and a `String` moves into exactly one
         // closure — so `findings` gets its own clone rather than a second move of the same name.
         boxed({
-            let state_path = state_path.clone();
+            let state_path = state_path_findings;
             move |args| {
                 let doc = store::State::from_json(&store::read_json(&state_path));
                 let want = args.get("severity").and_then(|j| j.as_str()).unwrap_or("");
