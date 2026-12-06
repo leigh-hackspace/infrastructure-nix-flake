@@ -101,6 +101,23 @@ in
     # is why `install -Dm755 strata` below still finds the binary in `build/`.
     cmakeDir = "../engine";
 
+    # Naming the targets is the aibox move (2026-12-05, `machines/aibox/strata-package.nix`)
+    # copied here, and it is the precondition for building *anything* on this box at the
+    # current lock: `pinned_shared_test` (`engine/cmake/strata_gpu_engine.cmake`, Linux-only)
+    # is registered OUTSIDE every `STRATA_BUILD_TESTS` guard, so `-DSTRATA_BUILD_TESTS=OFF`
+    # still builds it and the default-target make dies at ~46% with `undefined reference to
+    # 'strata::kernels::cpu::expert_layout()'` → `collect2: error: ld returned 1`, which takes
+    # `etc` → the toplevel with it (`docs/follow-ups.md`, "`strata` cannot be moved past
+    # `3142b66b96e`"). `strata` and `strata-device` are exactly the two cmake targets the
+    # installPhase below installs unconditionally — `strata-server` and `strata-prep` are
+    # `makeWrapper`s, and `libstrata_kq.so` is the `if [ -e ]` conditional, so none of the
+    # three is a make target to name. `hip_mapped_alias` is aibox's HIP-only third name and
+    # has no CUDA equivalent here.
+    makeFlags = [
+      "strata"
+      "strata-device"
+    ];
+
     nativeBuildInputs = [
       cmake
       pkg-config

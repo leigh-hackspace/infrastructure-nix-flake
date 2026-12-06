@@ -589,6 +589,23 @@
         cudaPackages = pkgsCuda.cudaPackages_13_0;
       };
 
+      # `nix build .#strata-q4lite-cuda` — the SAME `strata` input and the SAME
+      # `engine/src/q4lite` project as `.#strata-q4lite`, but on the **CUDA** backend for
+      # services2's RTX 3060, which is the build shape that makes `STRATA_Q4_OPT` real:
+      # `cmake/strata_geometry.cmake` compiles the Qwen4 decode/prefill speed-ups only when
+      # `STRATA_GEOMETRY=q4_lite AND STRATA_ENABLE_CUDA AND NOT STRATA_ENABLE_HIP`, and the
+      # project never sets `STRATA_ENABLE_CUDA` itself — so the CUDA package has to (see
+      # `machines/services2/strata-q4lite-package.nix`'s header for the verbatim gate at this
+      # pin). aibox's `.#strata-q4lite` above is the HIP/gfx1030 half of the same program and
+      # compiles "the text they had", which is what its measured 36.7-40.5 tok/s prefill is;
+      # this is the tensor-core half, and `q4_prefill.hpp`'s "tensor cores accumulate fp32"
+      # needs an Ampere-or-newer NVIDIA card to mean anything.
+      strata-q4lite-cuda = pkgsCuda.callPackage ./machines/services2/strata-q4lite-package.nix {
+        src = flakeInputs.strata;
+        stdenv = pkgsCuda.cudaPackages_13_0.backendStdenv;
+        cudaPackages = pkgsCuda.cudaPackages_13_0;
+      };
+
       # `nix build .#strata-inkling-cuda` — the **Inkling-2-Mini** engine for services2's
       # RTX 3060, from the pinned `strata-inkling` input and the *same* package file: one
       # build recipe, two source pins (AGENTS.md rule 2, and the reason `strata-package.nix`

@@ -28,6 +28,7 @@
   # Menu order is the order a person reads the page in; the join is by id, never by order.
   order = [
     "qwen3.8-flash-next-coder-iq1m"
+    "qwen4-35b-a3b-compact"
     "inkling-2-mini"
   ];
 
@@ -42,6 +43,53 @@
       default = true;
       loadMs = 55000;
       log = "/var/lib/llm-node/qwen-coder.log";
+    };
+
+    # Strata's Qwen4-35B-A3B **Compact** tier on the standalone `strata-q4-lite` CUDA engine —
+    # the pack upstream names for a 12 GB card (`strata-engine/Qwen4-35B-A3B-Strata`: Compact
+    # 12 GB / Balanced 24 GB / Ultra 32 GB), and the only Qwen4 this card can hold.
+    #
+    # **Its context ceiling is 65536, not 262144, and that is a VRAM wall.** Measured
+    # 2026-12-06 (`machines/services2/STRATA.md`, "Qwen4-35B-A3B on the CUDA `strata-q4-lite`"):
+    # at `--max-ctx 131072` a 28k prompt dies at `gdn_run(conv): out of memory` after the
+    # elastic KV takes 20 chunks from the experts, `--kv fp8` fails identically (and costs 19 %
+    # of prefill), and `--chunk 2048` dies at `MTP init: cudaMalloc (MTP scratch + KV)`. trunk
+    # 2.11 + experts 8.00 + the engine's 1.00 GiB floor is 11.11 of ~11.7 GiB, so there is no
+    # room for a 128K-scale KV state beside the model. Anyone needing >=128K wants the Coder
+    # row above (262144, measured at an 183,987-token read); more system RAM does not change
+    # this, because the binding term is the card.
+    #
+    # What it buys, measured the same day on this card: **98.4 % of experts in VRAM (7.89 GiB)
+    # with `drive reads of experts: 0`** — against the Coder pack's 16.26 GiB pinned-RAM tier,
+    # 54-75 % hit and thousands of file blob reads — **decode 59.5-71.5 tok/s** against
+    # 28.1-33.9, and **load 1.1 s** against ~55 s. Prefill is a wash (~900 against ~1150):
+    # GPU-resident experts do not move the dense S_K GEMV.
+    #
+    # `sha256` values are the published `SHA256SUMS.txt` digests of the files as downloaded
+    # 2026-12-06, so a silently-replaced 11 GB pack is a build failure, not a quiet quality
+    # change — the same rule `inkling-2-mini` above applies to its own file.
+    "qwen4-35b-a3b-compact" = {
+      title = "Qwen4-35B-A3B (Compact) — 35B MoE, ~3.8B active";
+      default = false;
+      # 1.1 s measured for `trunk 2.11 GiB, experts 8.00 GiB ... load 1.1 s`; the bound carries
+      # the first start after a bump (the usage profile is re-read) on top.
+      loadMs = 8000;
+      log = "/var/lib/llm-node/qwen4.log";
+      # Outside the store like every model here (`STRATA.md` owns that argument), so the
+      # module cannot prove it is there — see ./llm-node.nix's "two things to re-verify".
+      packDir = "/home/leigh-admin/Models/Qwen4-35B-A3B-Strata";
+      packFile = "Qwen4-35B-A3B-Compact.strata";
+      # The n-gram lookup table every pack needs. Q4, not aibox's Q8_0 (21.76 GB): this box's
+      # 30 GiB of RAM is the Coder engine's, and Q4 is the 11.52 GB trade upstream documents.
+      pleFile = "Qwen4-35B-A3B-PLE-Q4.gguf";
+      mtpFile = "Qwen4-35B-A3B-MTP.strata";
+      # The CONVERTED directory (vocab.json, merges.txt, token_type.json), not the raw
+      # `tokenizer-hf/`: serve regenerates into it, so it must stay writable, which is why it
+      # is not a store path (machines/aibox/STRATA.md's "tokenizer trap").
+      tokenizerDir = "tokenizer";
+      sha256 = "sha256-V70Ou6GBPLvAZ3gD/mPqNaCbthMSc9p2Woot3peaSCk=";
+      sha256Ple = "sha256-LZj+HDB/qASX38XhCsR6/d7gFUohD0IEMf5RgxzaLGA=";
+      sha256Mtp = "sha256-qIwV0nsnG7N5/wN1XEm+p2HVwX7FXdsLPvNuGj7ry8I=";
     };
 
     # Thinking Machines' Inkling 2 Mini, Strata's own SQ-10 pack: 26.4B looped MoE, all

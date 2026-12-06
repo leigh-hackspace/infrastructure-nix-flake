@@ -22,7 +22,7 @@
 # ## How `gw` reaches this box, and how far it can go
 #
 # One accepted key, with `restrict` and a **forced command**: the only program it can ever run
-# is `/etc/llm-node/ctl`, which accepts three verbs and two pack ids and executes nothing else.
+# is `/etc/llm-node/ctl`, which accepts three verbs and three pack ids and executes nothing else.
 # `restrict` kills forwarding, pty, agent, X11 and user rc; the forced command kills choice.
 # It is a deliberate deviation from "re-use the agent hop key", and rule 33 is the reason — the
 # hop key is root on every machine on the LAN, and the router should hold something narrower.
@@ -88,6 +88,19 @@
 
   P = PACKS.packs;
   ink = P."inkling-2-mini";
+  q4 = P."qwen4-35b-a3b-compact";
+
+  # The standalone Qwen4 host, on the CUDA backend — the build shape that makes
+  # `STRATA_Q4_OPT` real (see ./strata-q4lite-package.nix's header for the gate and the 1-vs-0
+  # measurement). Passing the CUDA 13.0 `backendStdenv` is the same line `./strata.nix:81-82`
+  # passes for the Coder engine, for the same reason: it is what lets nvcc use a gcc it
+  # supports. `flakeInputs.strata` is the same bleeding-edge input `./strata.nix` builds from,
+  # so one bump moves both engines on this box.
+  q4Pkg = pkgs.callPackage ./strata-q4lite-package.nix {
+    src = flakeInputs.strata;
+    stdenv = pkgs.cudaPackages_13_0.backendStdenv;
+    cudaPackages = pkgs.cudaPackages_13_0;
+  };
 
   # The API key the engine demands. Read the *build-time* form, which is what
   # `./strata.nix` does for the same engine on the same port for the same reason (its header
@@ -174,9 +187,63 @@
     }
   );
 
-  # The two packs, in the one form `crates/llm-node` reads. The Coder pack names a **unit**;
-  # the Inkling pack names a command the node owns. `loadMs` is the measured cold cost, shown
-  # to whoever is choosing a row and never used to choose one for them.
+  # The Qwen4 run config. `arch = "qwen4exp_q4_lite"` is what routes the start through the
+  # serve layer's `qwen4_kind` (`qwen4_family.ARCH`, the same word as the shape's feed family),
+  # and that translation owns the argv: `qwen4_mtp` becomes `--mtp <file> --spec 2`, and a flag
+  # the engine does not know is dropped with a log line rather than an exit 2 — which is why
+  # `--max-ctx` lives in `args` (a `STRATA_BUILD_FLAGS` name) and the drafter does not.
+  #
+  # `--max-ctx 65536` is the measured ceiling on this card, and the reason is in
+  # ./llm-node-packs.nix: at 131072 the elastic KV takes expert chunks and then `gdn_run(conv):
+  # out of memory`. Anyone who needs >=128K wants the Coder pack, which serves 262144 from the
+  # same address and port.
+  qwen4Config = pkgs.writeText "llm-node-qwen4.json" (
+    builtins.toJSON {
+      arch = "qwen4exp_q4_lite";
+      exe = "${q4Pkg}/bin/strata-q4-lite";
+      args = [
+        "--model"
+        "${q4.packDir}/${q4.packFile}"
+        "--ple-gguf"
+        "${q4.packDir}/${q4.pleFile}"
+        "--max-ctx"
+        "65536"
+        "--kv"
+        "int8"
+      ];
+      cwd = "${q4.packDir}";
+      # The CONVERTED directory, which serve regenerates into — writable, and outside the
+      # store (machines/aibox/STRATA.md's tokenizer trap).
+      tokenizer = "${q4.packDir}/${q4.tokenizerDir}";
+      # The pack id from ./llm-node-packs.nix: the menu's join key, not a display name.
+      model_name = "qwen4-35b-a3b-compact";
+      log = q4.log;
+      # The same names as the other two packs: all three answer one front-door name on one
+      # port, so the door's `strata.int` row serves whichever holds the card.
+      allowed_hosts = [
+        "10.3.1.21"
+        "services2"
+        "services2.int.leighhack.org"
+        "strata.int.leighhack.org"
+      ];
+      api_key = apiKey;
+      lib_dirs = ["/run/opengl-driver/lib"];
+      # The MTP drafter, via the serve layer rather than a flag (`qwen4_mtp_mode = "auto"` lets
+      # it step off if the engine reports mtp=0). Measured on this card: `MTP: weights 203 MiB,
+      # experts 254 MiB, scratch + KV 309 MiB, load 0.5 s`, and `draft 113/153` accepted on the
+      # short-decode arm — the source of most of the 59-71 tok/s against the Coder pack's 28-34.
+      qwen4_mtp = "${q4.packDir}/${q4.mtpFile}";
+      qwen4_mtp_mode = "auto";
+      env.CUDA_VISIBLE_DEVICES = "0";
+      # `--parallel` is NOT passed: `STRATA_BUILD_FLAG_READY["parallel"]` is False at this pin,
+      # so the engine would reject it with exit 2, and upstream's own rule puts this card at
+      # "Compact 12 GB: 1-3" slots anyway.
+    }
+  );
+
+  # The three packs, in the one form `crates/llm-node` reads. The Coder pack names a **unit**;
+  # the other two name a command the node owns. `loadMs` is the measured cold cost, shown to
+  # whoever is choosing a row and never used to choose one for them.
   packsJson = pkgs.writeText "llm-node-packs.json" (
     builtins.toJSON {
       packs = [
@@ -207,12 +274,36 @@
           log = ink.log;
           loadMs = ink.loadMs;
         }
+        {
+          id = "qwen4-35b-a3b-compact";
+          argv = [
+            "${q4Pkg}/bin/strata-server"
+            # NOT optional, and the single most dangerous line in this file if it moves.
+            # Without `--engine strata` the serve layer runs its **mock** engine, which answers
+            # a well-formed OpenAI completion (`"Hello from"`, `"Thinking about it"`) while
+            # `/health` reports `loaded: true`, `nvidia-smi` reads 1 MiB, and no engine process
+            # exists — so a bench or a health poll would score a model that never loaded.
+            # Measured 2026-12-06; `machines/services2/STRATA.md` has the receipt.
+            "--engine"
+            "strata"
+            "--config"
+            "${qwen4Config}"
+            "--host"
+            "${HOSTS.services2}"
+            "--port"
+            "8080"
+          ];
+          # Same card, same rule as the Inkling row: stop the unit, never the process.
+          stopUnits = ["strata.service"];
+          log = q4.log;
+          loadMs = q4.loadMs;
+        }
       ];
     }
   );
 
   # The forced command. Written by hand rather than generated from the option tree, because
-  # what it guarantees is a *list*: three verbs, two pack ids, and anything else is a refusal
+  # what it guarantees is a *list*: three verbs, three pack ids, and anything else is a refusal
   # that quotes what it was given. Every path is absolute because sshd's environment is not a
   # shell profile, and `llm-node`'s own paths are passed explicitly rather than relying on a
   # default a future module edit could move.
@@ -236,7 +327,7 @@
       "packs")
         exec "$SUDO" -n "$NODE" packs --packs "$PACKS" --state "$STATE"
         ;;
-      "ensure qwen3.8-flash-next-coder-iq1m" | "ensure inkling-2-mini")
+      "ensure qwen3.8-flash-next-coder-iq1m" | "ensure qwen4-35b-a3b-compact" | "ensure inkling-2-mini")
         # shellcheck disable=SC2086
         exec "$SUDO" -n "$NODE" ensure "''${SSH_ORIGINAL_COMMAND#ensure }" --packs "$PACKS" --state "$STATE"
         ;;

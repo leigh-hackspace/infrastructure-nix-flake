@@ -581,3 +581,56 @@ Open items (`docs/follow-ups.md`): the **Q8_0 projector**, which upstream recomm
 - **The `AIBOX` box has no equivalent — re-read aibox's `STRATA.md` before touching engine flags.** Every knob there (cache size, `--pcie-frac`, `--spec`, `--pool-workers`) was measured on the iGPU and does not transfer unchanged to CUDA.
 - `system.autoRollback.enable` is on: after any `nixos-rebuild switch` here, run `sudo nixos-confirm` (the justfile chains it).
 - New files must be `git add`ed — the flake reads its own directory through git.
+
+## Qwen4-35B-A3B on the CUDA `strata-q4-lite`: the build exists, the fast path is proven, and 128 K is not reachable on this card (measured 2026-12-06)
+
+Asked "given the Qwen release pace, what is the best use of this box", the answer needed a build and a measurement rather than an argument, because `Qwen4-35B-A3B` shipped 2026-12-04, aibox moved to it on 2026-12-05 (`machines/aibox/STRATA.md`), services4 took it on CPU, and this box was still the only Strata seat serving the previous generation. Three findings, one of which rules the idea out on this hardware.
+
+**1. `STRATA_Q4_OPT` — the Qwen4 decode/prefill speed-ups — compiles only on CUDA, and only if the packager says so. Measured, both arms, same lock (`f60fcb31`, engine 0.1.75.0):**
+
+```
+grep -aoc 'STRATA_Q4_OPT' <.#strata-q4lite-cuda's binary>   -> 1
+grep -aoc 'STRATA_Q4_OPT' <upstream one-liner's binary>     -> 0
+both binaries print: strata-q4-lite 0.1.75.0
+```
+
+`engine/src/q4lite/CMakeLists.txt` sets `STRATA_GEOMETRY "q4_lite"` itself and defaults `Q4LITE_CUDA_ARCH` to `86` (this card) but **never sets `STRATA_ENABLE_CUDA`**, and `cmake/strata_geometry.cmake` gates the macro on all three (`STRATA_GEOMETRY=q4_lite AND STRATA_ENABLE_CUDA AND NOT STRATA_ENABLE_HIP`; its own comment: "The CUDA build only (`-DSTRATA_ENABLE_CUDA=ON`): a HIP q4_lite build … compiles the text they had"). So the documented `cmake -S engine/src/q4lite -DQ4LITE_CUDA_ARCH="86"` yields a CUDA engine with the speed-ups silently absent, and **`--version` cannot tell the two binaries apart** — unlike every other engine fact in this file, this one is not answerable from the banner, so `machines/services2/strata-q4lite-package.nix` names the flag and greps the string. This is also why aibox's Qwen4 prefill is 36.7-40.5 tok/s (`STRATA_HIP_PROMPT_F16`'s 2.2× is a flash_next/rocBLAS thing that q4lite cannot take): the fast path needs an Ampere-or-newer NVIDIA card, and this is the fleet's only Strata-supported one. `.#strata-q4lite-cuda` is now in `flake.nix`; aibox keeps `Ultra` for capacity, this is the speed seat.
+
+**2. The `--engine` default is `mock`, and a mock passes the health check.** Starting `strata-server` **without** `--engine strata` serves a well-formed OpenAI response — `"content": "Hello from"`, `"reasoning_content": "Thinking about it."`, plausible `prompt_tokens`/`completion_tokens` — while `/health` answers `"loaded": true`, `nvidia-smi` reads **1 MiB**, and **no `strata-q4-lite` child process exists**. A bench driven against it would record numbers for a model that was never loaded. `--engine` accepts only `mock` and `strata` (a fourth `strata-q4-lite` is refused: `invalid choice`), and the engine binary still comes from the config's `exe`, so the two are easy to confuse. **Always assert the child and the VRAM, not `loaded`:** `pgrep -f bin/strata-q4-lite` and `nvidia-smi --query-gpu=memory.used`.
+
+**3. ≥128 K context is out of reach for `q4_lite` on a 12 GB card, and it is a VRAM wall, not a RAM wall.** Upstream's own card names `Compact` (11.49 GB) as **the 12 GB pack** (`huggingface.co/strata-engine/Qwen4-35B-A3B-Strata`: Compact 12 GB / Balanced 24 GB / Ultra 32 GB, `PARALLEL_EXPERT_GIB = {"Compact": 8.0, …}`, `PARALLEL_FREE_BY_CARD = ((12.0, 9.0), …)` → "Compact 12 GB: 1-3" slots), and on the card this box gets exactly that, beautifully:
+
+```
+q4lite: trunk 2.11 GiB, experts 8.00 GiB, 40 layers, load 1.1 s
+q4lite tier: 8080 of 8189 MiB of experts on the card (98.4 %), the rest in pinned RAM
+experts: 10080 in VRAM (7.89 GiB), 160 in pinned host memory (0.11 GiB)
+usage tracking: 100.0 % of the routed experts were on the card; drive reads of experts: 0
+```
+
+**`drive reads of experts: 0` and 98.4 % resident is the structural contrast with the Coder pack** — which runs a 23.4 GiB arena on this 30 GiB box in `--resident-experts` low-RAM mode, at a 54-75 % decode cache hit and thousands of `blob reads from the file` (`strata.nix`, "The conversation cache is on"). But at `--max-ctx 131072` it does not start usefully, on every lever tried:
+
+| `--max-ctx` / `--kv` / `--chunk` | result |
+| --- | --- |
+| `131072 --kv int8` | 8k **907** tok/s, decode **71.5**; a 28k prompt → `q4lite elastic: KV grows to 24832 cells (0 chunks from free card memory, 20 taken from the experts)` → `native ERR forward: gdn_run(conv): out of memory` → HTTP 400 |
+| `131072 --kv fp8` | the **same** `gdn_run(conv): out of memory`, and prefill **737** (−19 %); `STRATA_KV_FP8` is compiled in and `--kv` accepts `fp16, int8, fp8, k8v4, q4_0`, so the KV format is **not** the wall |
+| `131072 --kv int8 --chunk 2048` | dies at start: `MTP init: cudaMalloc (MTP scratch + KV): out of memory` → `EngineDied: exit code 1`; `--chunk 2048` made the mixers arena **larger** (765.7 MiB against 367.4), pushing experts to 81.7 % before the drafter was refused |
+| **`65536 --kv int8`** | **works**: 8k **907**, 28k **908**, decode **59.5-71.5** |
+
+The arithmetic the engine prints: trunk 2.11 + experts 8.00 + reserve floor 1.00 = **11.11 GiB of the ~11.7 usable** on this card, leaving ~0.6 GiB for the mixers/GDN state arena (0.37 GiB at the 4096-token chunk limit), the elastic KV pool (~1.29 GiB planned at 131072) and the MTP drafter's scratch+KV (~0.3 GiB). **128 K needs ~1.5 GiB of KV state beside a fixed 10.1 GiB of model, and a 12 GB card does not have it** — which is why upstream's table only reaches "Balanced 24 GB: 9 at 8K, 4 at 32K" and caps its measured cards at 48 GB. Because the binding term is VRAM, **the standing "the fix is hardware and it is small: 2×32 GiB" recommendation would not buy this**: more RAM cannot make room on the card. So on this box **the Coder pack remains the only engine that meets ≥128 K, and it does it with margin — `max_context: 262144` with a 183,987-token read measured above** — while `q4_lite` here is a 65 K-context engine.
+
+### What the two arms measured on the same day, same box, same harness
+
+Both arms run through `machines/services2/strata-tune/strata-bench.py` on 2026-12-06, so the Coder numbers are **re-measured at today's pin (0.1.75.0)** rather than inherited from the 2026-11-18 table (decode there was 39.7-46.7; it is 28.1-33.9 now, which is itself a reason to re-read before quoting):
+
+| arm | prefill-8k | prefill-28k | short decode | context | expert residency | load |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| **Qwen3.8-Flash-Next Coder IQ1_M** (`strata.service`, deployed) | 998 / 1142 | **1149 / 1142** | 28.1 / 30.0 / 33.9 | **262144** | 16.26 GiB pinned RAM tier, 54.3 % → 75.5 % cache hit, 2659 file blob reads | ~55 s |
+| **Qwen4-35B-A3B Compact** (`strata-q4-lite` CUDA, experiment) | **907** | 908 | **59.5-71.5** | 65536 | **98.4 % in VRAM, 0.11 GiB pinned, `drive reads: 0`** | **1.1 s** |
+
+Read it as a split decision with one clear winner each way: **prefill is a wash (~900-1150 tok/s) even though q4lite keeps every expert on the card**, which is the same lesson aibox's `2026-12-06` section reached from the other side — prefill is the dense S_K GEMV, and GPU-resident experts do not move it; **decode is 2x (59-71 against 28-34), and load is 50x faster (1.1 s against ~55 s)**, both of which are exactly what expert residency and a 2.11 GiB trunk buy. A 2x decode and a one-second load against a 128 K ceiling and 89.3 % next-token agreement (upstream's Compact figure, against Ultra's 97.6 %) is a real trade, and this box's job — the network's coding endpoint — is the side that pays for context. **So the Coder pack stays deployed; the CUDA `q4_lite` build is now in the flake as the thing to re-try the day a bigger card or a lighter `q4_lite` state plan lands.**
+
+Two caveats on the q4lite column. **Every decode figure above is a floor**: run from an interactive shell, the engine logged `the PLE table (10.7 GiB) was not locked in RAM: this program may lock only 0.0 GiB (RLIMIT_MEMLOCK) … the lock was measured up to 6 % faster in decode (#4671)`, and `ulimit -l unlimited` is `Operation not permitted` for a non-root account — `LimitMEMLOCK = infinity` in the unit (as `strata.nix` already sets) is the fix, so the real number is ~6 % higher. And `--chunk 2048` at 131072 grew the arena rather than shrinking it (765.7 against 367.4 MiB), so the assumption that the conv state scales down with the chunk window is wrong at this context.
+
+### The one-time prep, for the next person
+
+`/home/leigh-admin/Models/Qwen4-35B-A3B-Strata/` holds `Qwen4-35B-A3B-Compact.strata` (11,489,329,152 B), `Qwen4-35B-A3B-PLE-Q4.gguf` (11,520,226,288 B) and `Qwen4-35B-A3B-MTP.strata` (375,226,368 B), all `sha256sum -c`-verified against the repo's published `SHA256SUMS.txt`, plus `tokenizer-hf/` (the five raw HF files, `tokenizer/SHA256SUMS.txt`) and the **converted** `tokenizer/`. The conversion matters and its CLI does not show it: `tools/strata_tokenizer.py`'s own `argparse` exposes only `--gguf`, so `extract_hf()` must be called as a function — `PYTHONPATH=$pkg/share/strata/tools <prepPython> -c 'import strata_tokenizer; strata_tokenizer.extract_hf("tokenizer-hf", ".", pre="qwen35")'`, where `pre` is `qwen4_family.TOKENIZER_PRE`. It needs `regex`, which the *interpreter inside `$out/bin/strata-prep`* has and the system `python3` does not. **`vocab 248077, EOS 248046`** is the receipt, matching aibox's independent run on the other tier; `tiktoken.model` is "reference only" and there is **no `vocab.json`/`merges.txt` upstream** — those two plus `token_type.json` are the *output*, so the raw files go in `tokenizer-hf/` and the generated ones in `tokenizer/` (which must stay writable: serve regenerates into it).
