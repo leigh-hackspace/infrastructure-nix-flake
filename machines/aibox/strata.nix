@@ -263,6 +263,14 @@
         # the 0.1.75.0 bump) all moved nothing — see ./STRATA.md's 2026-12-05 section.
         STRATA_Q4_HIP_NO_CHUNK = "1";
 
+        # The MoE prefill probe (./patches/strata-q4lite-prefill-q8.patch, applied by
+        # ./strata-q4lite-package.nix): the routed experts' grouped kernels on dp4a with Q8_1 activations
+        # instead of float ones. Measured 2026-12-05 on the 8,809-token prompt: 223.96 s -> 208.65 s
+        # (-6.8%), moe_routed -21.5%, all other stages flat within 0.6%, quality 5/5 against the float path
+        # (two answers byte-identical, three divergent-but-correct). Deterministic to 0.03 s across runs.
+        # STRATA_Q4_PF_Q8=0 in this one place is the kill switch; the patch itself is a no-op without it.
+        STRATA_Q4_PF_Q8 = "1";
+
         # Deliberately NOT carried over from the Qwen3.8 config, each because it names a
         # mechanism this engine does not have: STRATA_HIP_ADAPT_KERNEL_COPY and
         # STRATA_HIP_PROMPT_F16 are the flash_next engine's (its adaptive expert swaps

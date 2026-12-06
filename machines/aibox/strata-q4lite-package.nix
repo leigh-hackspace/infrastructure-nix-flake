@@ -48,6 +48,18 @@ stdenv.mkDerivation (finalAttrs: {
 
   inherit src;
 
+  # The one patch this flake applies to the engine.  `patches/strata-q4lite-prefill-q8.patch` is the
+  # MoE prefill probe from ./STRATA.md's "2026-12-05 (evening): the kernel deep dive, part 2" — the int8
+  # (dp4a) grouped-expert path with Q8_1 activations, which is the one prefill win measured on this card:
+  # **-6.8% prefill (208.65 vs 223.96 s), moe_routed -21.5%, quality 5/5** on five greedy prompts against
+  # the float path, arithmetic-neutral in class (it moves a borderline token, it does not corrupt an answer).
+  # It is applied here rather than carried as an override input because it is *deployed*, not measured, and an
+  # override is invisible to everyone but the person who typed it.  Off by default in the patch itself: the
+  # engine only takes the path when the unit sets `STRATA_Q4_PF_Q8=1` (./strata.nix) — that line and this one
+  # are the switch, and either alone is a no-op.  Upstream carries the same diff as the PR candidate on
+  # Niko1221/Strata#8206.
+  patches = [./patches/strata-q4lite-prefill-q8.patch];
+
   # The standalone project inside the tree; the cmake setup hook runs
   # `mkdir -p build; cd build; cmake $cmakeDir`, so this is relative to `build/`, i.e.
   # from the source root's subdirectory (same shape as ./strata-package.nix's ../engine).
