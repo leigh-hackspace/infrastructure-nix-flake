@@ -106,15 +106,18 @@ let
       pack = "qwen4-35b-a3b-compact";
       title = "Qwen4-35B-A3B (Compact) on the RTX 3060 — 35B MoE, ~3.8B active";
       # The honest trade, measured 2026-12-06 on this card (`machines/services2/STRATA.md`,
-      # "Qwen4-35B-A3B on the CUDA `strata-q4-lite`"): 98.4 % of the experts sit in VRAM with
-      # `drive reads of experts: 0`, decode 59.5-71.5 tok/s against the Coder pack's 28.1-33.9,
-      # and the pack loads in ~1 s against ~55 s — because this is the CUDA build, the only one
-      # that compiles `STRATA_Q4_OPT`. **But its ceiling is 65536, not 262144, and that is a
-      # VRAM wall**: trunk 2.11 + experts 8.00 + the 1.00 GiB floor is 11.11 of ~11.7 GiB, so a
-      # 128K-scale KV state does not fit beside the model (`--kv fp8` and `--chunk` do not
-      # change it). Anyone who needs >=128K wants the Coder row, which serves 262144 from the
-      # same name and port; more system RAM does not buy this.
-      note = "CUDA 13 / sm_86, Strata's strata-q4-lite (the only CUDA build with STRATA_Q4_OPT); 2.1x decode and ~50x faster load than the Coder row, but **65536 max context** — 128K needs the Coder row; `machines/services2/llm-node.nix`";
+      # "Qwen4-35B-A3B on the CUDA `strata-q4-lite`"): 98.4-100 % of the experts sit in VRAM with
+      # `drive reads of experts: 0`, decode ~63-68 tok/s against the Coder pack's 28.1-33.9,
+      # and the pack loads in ~1-2 s against ~55 s — because this is the CUDA build, the only one
+      # that compiles `STRATA_Q4_OPT`. **Its ceiling is 262144, and the 65536 it first shipped
+      # with was the MTP drafter's wall, not the card's**: the drafter claims ~0.75 GiB and holds
+      # the reserve floor at 1000 MiB (11.11 of ~11.7 GiB, so 131072 died at `MTP init: cudaMalloc
+      # (MTP scratch + KV)`), while with it off the floor is 640 MiB, `--kv q4_0` halves the KV
+      # mapping, and 235748 prompt tokens were accepted with zero OOM — for a drafter that
+      # reported `draft_n_accepted 0`. The cost is `q4_0` KV (lossier than int8, and **not
+      # measured for answer quality at 200k+**) plus ~7 % of prefill; the Coder row remains the
+      # long-document-accuracy answer at 183,987 tokens read.
+      note = "CUDA 13 / sm_86, Strata's strata-q4-lite (the only CUDA build with STRATA_Q4_OPT); 2.1x decode and ~50x faster load than the Coder row, **262144 max context** with `--kv q4_0` and the MTP drafter off (q4_0 is not quality-tested past 200k — the Coder row is the long-document answer); `machines/services2/llm-node.nix`";
       switchable = true;
       via = "strata.int.leighhack.org";
       # 1.1 s measured (`trunk 2.11 GiB, experts 8.00 GiB, 40 layers, load 1.1 s`); the bound

@@ -49,21 +49,28 @@
     # the pack upstream names for a 12 GB card (`strata-engine/Qwen4-35B-A3B-Strata`: Compact
     # 12 GB / Balanced 24 GB / Ultra 32 GB), and the only Qwen4 this card can hold.
     #
-    # **Its context ceiling is 65536, not 262144, and that is a VRAM wall.** Measured
-    # 2026-12-06 (`machines/services2/STRATA.md`, "Qwen4-35B-A3B on the CUDA `strata-q4-lite`"):
-    # at `--max-ctx 131072` a 28k prompt dies at `gdn_run(conv): out of memory` after the
-    # elastic KV takes 20 chunks from the experts, `--kv fp8` fails identically (and costs 19 %
-    # of prefill), and `--chunk 2048` dies at `MTP init: cudaMalloc (MTP scratch + KV)`. trunk
-    # 2.11 + experts 8.00 + the engine's 1.00 GiB floor is 11.11 of ~11.7 GiB, so there is no
-    # room for a 128K-scale KV state beside the model. Anyone needing >=128K wants the Coder
-    # row above (262144, measured at an 183,987-token read); more system RAM does not change
-    # this, because the binding term is the card.
+    # **Its context ceiling is 262144, and the 65536 this row first shipped with was the MTP
+    # drafter's wall, not the card's.** Measured 2026-12-06 (`machines/services2/STRATA.md`,
+    # "Qwen4-35B-A3B on the CUDA `strata-q4-lite`"): with the drafter on, `--max-ctx 131072` died
+    # at `MTP init: cudaMalloc (MTP scratch + KV): out of memory` and a 28k prompt at
+    # `gdn_run(conv): out of memory` — the drafter claims ~0.75 GiB and the reserve floor is 1000
+    # MiB with it, so `trunk 2.11 + experts 8.00 + 1.00 = 11.11` of ~11.7 GiB left no room. With
+    # it off the floor drops to **640 MiB**, `--kv q4_0` halves the KV mapping (1.29 -> 0.70 GiB),
+    # and the same engine then takes **107213 / 160746 / 235748 prompt tokens at 262144** (`KV
+    # grows to 233216 cells`) with zero OOM and **99.3 % of the experts still on the card**. The
+    # drafter earned none of that memory: its own `timings` report `draft_n 0, draft_n_accepted
+    # 0`, at 68.2 / 67.6 t/s against 67.6 / 66.5 / 63.1 without it.
     #
-    # What it buys, measured the same day on this card: **98.4 % of experts in VRAM (7.89 GiB)
+    # What it buys, measured the same day on this card: **98.4-100 % of experts in VRAM (8.00 GiB)
     # with `drive reads of experts: 0`** — against the Coder pack's 16.26 GiB pinned-RAM tier,
-    # 54-75 % hit and thousands of file blob reads — **decode 59.5-71.5 tok/s** against
-    # 28.1-33.9, and **load 1.1 s** against ~55 s. Prefill is a wash (~900 against ~1150):
-    # GPU-resident experts do not move the dense S_K GEMV.
+    # 54-75 % hit and thousands of file blob reads — **decode ~63-68 tok/s** against
+    # 28.1-33.9, and **load 1.1-2.3 s** against ~55 s. Prefill is a wash (~990-1120 against
+    # ~1150): GPU-resident experts do not move the dense S_K GEMV.
+    #
+    # The honest cost is `--kv q4_0`, a lossier KV format than the `int8` first shipped, plus ~7 %
+    # of prefill. Measured for tokens accepted and throughput, **not** for answer quality at 200k+:
+    # there is no needle-in-haystack run here, so this row is not a tested substitute for the
+    # Coder pack's 183,987-token read on long-document accuracy.
     #
     # `sha256` values are the published `SHA256SUMS.txt` digests of the files as downloaded
     # 2026-12-06, so a silently-replaced 11 GB pack is a build failure, not a quiet quality
@@ -81,6 +88,8 @@
       packFile = "Qwen4-35B-A3B-Compact.strata";
       # The n-gram lookup table every pack needs. Q4, not aibox's Q8_0 (21.76 GB): this box's
       # 30 GiB of RAM is the Coder engine's, and Q4 is the 11.52 GB trade upstream documents.
+      # `mtpFile` stays pinned and sha256-verified because it is part of the published pack on
+      # disk, even though ./llm-node.nix now starts the row with `qwen4_mtp_mode = "off"`.
       pleFile = "Qwen4-35B-A3B-PLE-Q4.gguf";
       mtpFile = "Qwen4-35B-A3B-MTP.strata";
       # The CONVERTED directory (vocab.json, merges.txt, token_type.json), not the raw

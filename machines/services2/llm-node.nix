@@ -210,10 +210,12 @@
   # the engine does not know is dropped with a log line rather than an exit 2 — which is why
   # `--max-ctx` lives in `args` (a `STRATA_BUILD_FLAGS` name) and the drafter does not.
   #
-  # `--max-ctx 65536` is the measured ceiling on this card, and the reason is in
-  # ./llm-node-packs.nix: at 131072 the elastic KV takes expert chunks and then `gdn_run(conv):
-  # out of memory`. Anyone who needs >=128K wants the Coder pack, which serves 262144 from the
-  # same address and port.
+  # `--max-ctx 262144` is the measured ceiling on this card, and the earlier 65536 here was
+  # **the drafter's wall, not the card's** — see the `qwen4_mtp_mode = "off"` note below. With
+  # MTP on, 131072 died at `MTP init: cudaMalloc (MTP scratch + KV): out of memory` and a 28k
+  # prompt at `gdn_run(conv): out of memory`; with it off and `--kv q4_0`, the same engine takes
+  # 107213 / 160746 / 235748 prompt tokens at 262144 (`KV grows to 233216 cells`) with zero OOM
+  # and 99.3 % of the experts still on the card.
   qwen4Config = pkgs.writeText "llm-node-qwen4.json" (
     builtins.toJSON {
       arch = "qwen4exp_q4_lite";
@@ -224,9 +226,13 @@
         "--ple-gguf"
         "${q4.packDir}/${q4.pleFile}"
         "--max-ctx"
-        "65536"
+        "262144"
+        # `q4_0`, not `int8`: it halves the KV's virtual mapping (1.29 -> 0.70 GiB), which is
+        # the second half of what bought 262144. It is also the row's real cost -- a lossier KV
+        # format than int8, measured for tokens accepted and throughput, NOT for answer quality
+        # at 200k+ (no needle-in-haystack run), so do not read this as "reasons well over 235k".
         "--kv"
-        "int8"
+        "q4_0"
       ];
       cwd = "${q4.packDir}";
       # The CONVERTED directory, which serve regenerates into — writable, and outside the
@@ -245,12 +251,21 @@
       ];
       api_key = apiKey;
       lib_dirs = ["/run/opengl-driver/lib"];
-      # The MTP drafter, via the serve layer rather than a flag (`qwen4_mtp_mode = "auto"` lets
-      # it step off if the engine reports mtp=0). Measured on this card: `MTP: weights 203 MiB,
-      # experts 254 MiB, scratch + KV 309 MiB, load 0.5 s`, and `draft 113/153` accepted on the
-      # short-decode arm — the source of most of the 59-71 tok/s against the Coder pack's 28-34.
-      qwen4_mtp = "${q4.packDir}/${q4.mtpFile}";
-      qwen4_mtp_mode = "auto";
+      # **The drafter is off, deliberately, and it is the whole reason the row reaches 262144.**
+      # `MTP: weights 203 MiB, experts 254 MiB, scratch + KV 309 MiB` is ~0.75 GiB the drafter
+      # claims, and the reserve floor is `1000 MiB` with it versus `640 MiB` without -- ~1.4 GiB,
+      # which is the difference between a 65536 cap and a 262144 one. What it bought, measured
+      # through the serve layer's own `timings` on the two arms of the same day:
+      #   MTP on  (65536, int8): draft_n 0, draft_n_accepted 0, decode 68.2 / 67.6 t/s
+      #   MTP off (262144, q4_0):                                     decode 67.6 / 66.5 / 63.1
+      # The drafter accepted **zero drafts**, so it was paying 0.75 GiB of a 11.7 GiB card for no
+      # measurable decode gain -- and `"off"` is written out rather than leaving `qwen4_mtp`
+      # unset, so a serve-layer default change cannot silently re-arm it.
+      #
+      # The cost is ~7 % of prefill (1039/1036/986 against 1113/1121 t/s) and the q4_0 KV above.
+      # `q4.mtpFile` stays pinned and sha256-verified in ./llm-node-packs.nix because it is part
+      # of the published pack on disk; nothing starts it.
+      qwen4_mtp_mode = "off";
       env.CUDA_VISIBLE_DEVICES = "0";
       # `--parallel` is NOT passed: `STRATA_BUILD_FLAG_READY["parallel"]` is False at this pin,
       # so the engine would reject it with exit 2, and upstream's own rule puts this card at
