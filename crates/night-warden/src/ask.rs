@@ -214,14 +214,17 @@ pub fn ask(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> Finding {
         other => ("unknown".to_string(), None, format!("no arm for family `{other}`")),
     };
     let ok = decide_ok(&rule.cmp, &rule.threshold, value, &detail);
-    // A `None` here is a mis-declared `cmp`, not "nobody answered", so it outranks the
-    // `unknown`/`quiet` short-circuit and reports `fail` (README §states: fail is "the
-    // comparison could not be evaluated").
+    // A family arm may itself decide a state (`ask_wake` returns `fail` for a MAC the table
+    // declares but the box says is not armed; `ask_power` returns `quiet` for a `quiet`
+    // verdict). `decide` only judges an *`ok`* measurement against the table's expectation, so
+    // a family's `fail`/`quiet`/`unknown` is authoritative and cannot be upgraded back to `ok`
+    // by `cmp: present` seeing a `Some(value)`. A `None` (mis-declared `cmp`) is still `fail`.
     let state = match ok {
         None => "fail".to_string(),
+        _ if state != "ok" => state,
         Some(true) => "ok".to_string(),
-        Some(false) if state == "unknown" || state == "quiet" => state,
         Some(false) => "fail".to_string(),
+    };
     };
     let prev = ctx.prev.findings.iter().find(|f| f.rule == rule.id);
     let changed = prev.map(|p| p.state != state).unwrap_or(true);
@@ -427,7 +430,15 @@ fn ask_power(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64
         "verdict" => Some(if detail == rule.threshold { 0.0 } else { 1.0 }),
         _ => None,
     });
-    ("ok".to_string(), value, format!("{detail} — {source}", source = rule.source))
+    // For the `verdict` metric the word *is* the state: `answered`/`seen`/`quiet`/`unknown`
+    // are network-status's stable verdict strings, so a `quiet` row is the `quiet` state, not
+    // an `ok` that `decide` later flips to `fail`. Other power metrics (chargePct, a running
+    // timer) keep the measured-number path, where the comparison alone decides the state.
+    let state = match rule.metric.as_str() {
+        "verdict" => detail.clone(),
+        _ => "ok".to_string(),
+    };
+    (state, value, format!("{detail} — {source}", source = rule.source))
 }
 
 fn ask_prom(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {

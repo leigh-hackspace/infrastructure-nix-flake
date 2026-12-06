@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn a_tool_that_cannot_answer_says_which_file_it_read() {
         let s = server(&args());
-        let reply = s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}]}"#).unwrap();
+        let reply = s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}}}"#).unwrap();
         assert!(reply.contains("isError"), "{reply}");
         assert!(reply.contains("no state file"), "{reply}");
     }

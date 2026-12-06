@@ -66,7 +66,7 @@ pub fn prompt(rows: &Rows, args: &Args, findings: &[Finding], actions: &[ActionR
     out.push_str("line 1: one sentence a person should read first.\n");
     out.push_str("then, for each rule that deserves a human's attention: `<rule id> | <one sentence>`\n");
     out.push_str("then, anything odd that is not a failure: `observe | <rule id> | <one sentence>`\n");
-    out.push_str("then, only if something should be done: `do | <action id from the table> | <why>`\n");
+    out.push_str("then, only if something should be done: `do | <rule id> | <action id from the table> | <why>`\n");
     out.push_str(&format!("You have {} calls and {} tokens tonight. Say less if that is not enough.\n", args.max_llm_calls, args.max_tokens));
     out.push_str(if called && findings.iter().any(|f| f.changed) { "\nYou were called because something changed.\n" } else { "\nYou were called although nothing changed: say that plainly rather than inventing a finding.\n" });
     out
@@ -81,11 +81,12 @@ pub fn parse_reply(text: &str) -> Narrative {
         let parts: Vec<String> = line.split('|').map(|p| p.trim().to_string()).collect();
         match parts.first().map(String::as_str) {
             Some("observe") if parts.len() >= 3 => n.observations.push((parts[1].clone(), parts[2].clone(), "note".to_string())),
-            // `do | <action id from the table> | <why>` becomes the tuple `(rule, action, why)`
-            // — the same shape `approve` reads (`.1` is the action id) and `pass` reads (`.0` is
-            // the rule the proposal is about). `parts[0]` is the literal `do`, so the id is
-            // `parts[1]` and the why is `parts[2]`, not shifted by one further.
-            Some("do") if parts.len() >= 3 => n.proposals.push((parts[1].clone(), parts[2].clone(), parts.get(3).cloned().unwrap_or_default())),
+            // `do | <rule id> | <action id from the table> | <why>` becomes the tuple
+            // `(rule, action, why)` — the shape `approve` reads (`.1` is the action id, checked
+            // against the action table) and `pass` reads (`.0` is the rule whose finding the
+            // action re-checks). A `do` line with fewer than four columns is not a complete
+            // proposal and is dropped, not guessed at: an id with no rule cannot be run.
+            Some("do") if parts.len() >= 4 => n.proposals.push((parts[1].clone(), parts[2].clone(), parts[3].clone())),
             Some(rule) if parts.len() >= 2 => n.findings.push((rule.to_string(), parts[1].clone())),
             _ => {}
         }
@@ -240,7 +241,7 @@ mod tests {
 
     #[test]
     fn a_reply_is_read_as_the_contract_says() {
-        let text = "The hub is slow for the first time since it was pinned.\nclock/llm-hub | 612 ms is not what this box does; something upstream is loading a model.\nobserve | clock/llm-hub | the answer came from a fallback route, which is itself the interesting part.\ndo | wake/services1 | the row is quiet and has a wake MAC";
+        let text = "The hub is slow for the first time since it was pinned.\nclock/llm-hub | 612 ms is not what this box does; something upstream is loading a model.\nobserve | clock/llm-hub | the answer came from a fallback route, which is itself the interesting part.\ndo | power/services1 | wake/services1 | the row is quiet and has a wake MAC";
         let n = parse_reply(text);
         assert_eq!(n.summary, "The hub is slow for the first time since it was pinned.");
         assert_eq!(n.findings.len(), 1);

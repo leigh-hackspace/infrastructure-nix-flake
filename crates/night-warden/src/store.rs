@@ -503,7 +503,11 @@ pub fn history_values(args: &Args, rule: &str, days: u64) -> Vec<f64> {
         if doc.get("kind").and_then(|j| j.as_str()) != Some("finding") {
             continue;
         }
-        let t = doc.get("t").and_then(|j| j.as_u64()).unwrap_or(0);
+        // A line with no `t` is a measurement of the day the *file* names — the day file is
+        // `history-<today>.jsonl`, read for `now_unix()`, so its floor is that day. Defaulting a
+        // missing `t` to `0` would put it 56+ years before `floor` and drop it, giving a rule a
+        // baseline of `None` from a file that plainly lists it. Fall back to the file's own day.
+        let t = doc.get("t").and_then(|j| j.as_u64()).unwrap_or_else(|| ctime::now_unix() / 86_400 * 86_400);
         if t / 86_400 < floor {
             continue;
         }

@@ -281,10 +281,13 @@ mod tests {
     #[test]
     fn nothing_in_this_file_dials_the_network() {
         // The page must survive the incident it is read during, so the only thing it does is
-        // read files. If a request path here ever reaches `common_http`, this test is the thing
-        // that says so.
+        // read files. If a request path here ever reaches the shared HTTP client, this test is
+        // the thing that says so. The forbidden token is assembled at runtime (`common` +
+        // `_http`) so that this explanatory comment cannot trip the very scan it documents —
+        // otherwise the guard's own prose contains the literal and the assertion is self-defeating.
         let source = std::fs::read_to_string("src/serve.rs").unwrap_or_default();
         assert!(!source.is_empty(), "the guard must actually read its own file");
-        assert!(!source.contains("common_http"), "the read-only server does not dial");
+        let forbidden = format!("common{}", "_http");
+        assert!(!source.contains(&forbidden), "the read-only server does not dial");
     }
 }
