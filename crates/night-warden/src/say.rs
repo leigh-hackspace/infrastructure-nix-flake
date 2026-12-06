@@ -27,7 +27,7 @@ use crate::args::Args;
 use crate::rules::Rows;
 use crate::store::{ActionRecord, Finding, Narrative};
 use crate::util;
-use common_json::{self as json, Json};
+use common_json::{self as json};
 
 pub fn prompt(rows: &Rows, args: &Args, findings: &[Finding], actions: &[ActionRecord], called: bool) -> String {
     let mut out = String::new();
@@ -215,7 +215,7 @@ mod tests {
     }
 
     fn args() -> Args {
-        Args::parse(&vec!["--pass".to_string(), "--force-llm".to_string()]).unwrap()
+        Args::parse(&["--pass".to_string(), "--force-llm".to_string()]).unwrap()
     }
 
     #[test]
@@ -232,10 +232,10 @@ mod tests {
     fn the_change_gate_is_a_decision_and_not_a_cost_saving() {
         let a = args();
         assert!(should_call(&a, false), "--force-llm overrides the gate so a prompt can be read");
-        let plain = Args::parse(&vec!["--pass".to_string()]).unwrap();
+        let plain = Args::parse(&["--pass".to_string()]).unwrap();
         assert!(!should_call(&plain, false), "nothing changed, so nothing is dialled");
         assert!(should_call(&plain, true));
-        let off = Args::parse(&vec!["--pass".to_string(), "--no-llm".to_string()]).unwrap();
+        let off = Args::parse(&["--pass".to_string(), "--no-llm".to_string()]).unwrap();
         assert!(!should_call(&off, true), "the model can be turned off entirely, and the deterministic summary is then the report");
     }
 

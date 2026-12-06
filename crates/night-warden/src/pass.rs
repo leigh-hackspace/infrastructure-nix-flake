@@ -32,7 +32,7 @@ use crate::ask::{ask, Ctx, Reader, SystemResolver};
 use crate::drift;
 use crate::rules::Rows;
 use crate::say;
-use crate::store::{self, ActionRecord, Finding, Narrative, Progress, State};
+use crate::store::{self, ActionRecord, Finding, Progress, State};
 use common_json::{self as json, Json};
 
 pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
@@ -85,7 +85,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
         let rec = act::run(&ctx, &mut reader, rule_of(rows, f), f, &gate, &poster);
         progress.actions += 1;
         progress.write(args);
-        append(&args.journal, &store::JOURNAL_PREFIX, common_ctime::now_unix(), &rec.to_json());
+        append(&args.journal, store::JOURNAL_PREFIX, common_ctime::now_unix(), &rec.to_json());
         actions.push(rec);
     }
 
@@ -93,7 +93,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
     // whether or not it was allowed.
     progress.touch("narrate", "");
     progress.write(args);
-    let mut narrative = if say::should_call(args, changed) {
+    let narrative = if say::should_call(args, changed) {
         let prompt = say::prompt(rows, args, &findings, &actions, true);
         let called_unix = common_ctime::now_unix();
         let call_started = std::time::Instant::now();
@@ -108,14 +108,14 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
                 n.called_unix = called_unix;
                 n.elapsed_ms = call_started.elapsed().as_millis();
                 for p in n.proposals.clone() {
-                    if let Some(id) = say::approve(rows, &tiers, &p) {
+                    if let Some(_id) = say::approve(rows, &tiers, &p) {
                         let f = findings.iter().find(|f| f.rule == p.0);
                         if let Some(f) = f {
                             let gate = Gate { pass_actions: actions.len() as u64, ..gate.clone() };
                             let mut rec = act::run(&ctx, &mut reader, rule_of(rows, f), f, &gate, &poster);
                             rec.asked_by = "model".to_string();
                             rec.reason = format!("{reason} (proposed by the model)", reason = rec.reason);
-                            append(&args.journal, &store::JOURNAL_PREFIX, common_ctime::now_unix(), &rec.to_json());
+                            append(&args.journal, store::JOURNAL_PREFIX, common_ctime::now_unix(), &rec.to_json());
                             actions.push(rec);
                         }
                     }
@@ -145,7 +145,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
     progress.write(args);
 
     for f in &findings {
-        append(&args.history, &store::HISTORY_PREFIX, common_ctime::now_unix(), &json::object(vec![
+        append(&args.history, store::HISTORY_PREFIX, common_ctime::now_unix(), &json::object(vec![
             ("t".into(), json::number_from_int(f.unix)),
             ("kind".into(), json::string("finding")),
             ("rule".into(), json::string(f.rule.clone())),
@@ -163,7 +163,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
             ("reported".into(), json::boolean(report(f))),
         ]));
         if report(f) {
-            append(&args.journal, &store::JOURNAL_PREFIX, common_ctime::now_unix(), &json::object(vec![
+            append(&args.journal, store::JOURNAL_PREFIX, common_ctime::now_unix(), &json::object(vec![
                 ("t".into(), json::number_from_int(f.unix)),
                 ("kind".into(), json::string("finding")),
                 ("rule".into(), json::string(f.rule.clone())),
@@ -175,7 +175,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
             ]));
         }
     }
-    append(&args.journal, &store::JOURNAL_PREFIX, common_ctime::now_unix(), &json::object(vec![
+    append(&args.journal, store::JOURNAL_PREFIX, common_ctime::now_unix(), &json::object(vec![
         ("t".into(), json::number_from_int(common_ctime::now_unix())),
         ("kind".into(), json::string("narrative")),
         ("summary".into(), json::string(narrative.summary.clone())),
@@ -184,7 +184,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
         ("changed".into(), json::boolean(changed)),
     ]));
 
-    let pruned = store::prune(&args.history, &store::HISTORY_PREFIX, args.max_days, common_ctime::now_unix());
+    let pruned = store::prune(&args.history, store::HISTORY_PREFIX, args.max_days, common_ctime::now_unix());
     let state = State {
         version: store::STATE_VERSION,
         generated_unix: common_ctime::now_unix(),
@@ -205,9 +205,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
     if let Err(e) = std::fs::write(&args.state, state.to_json()) {
         return Err(format!("cannot write {}: {e}", args.state));
     }
-    if let Err(e) = store::write_report(args, rows, &narrative, &findings, &actions) {
-        return Err(e);
-    }
+    store::write_report(args, rows, &narrative, &findings, &actions)?;
     progress.phase = "done".to_string();
     progress.write(args);
     println!("{}", state.to_json());
@@ -272,12 +270,12 @@ mod tests {
 
     #[test]
     fn the_two_writes_go_to_two_different_places() {
-        let args = Args::parse(&vec!["--pass".to_string()]).unwrap();
+        let args = Args::parse(&["--pass".to_string()]).unwrap();
         assert_eq!(args.history, "/var/lib/night-warden/history");
         assert_eq!(args.journal, "/var/lib/night-warden/journal");
         // And the day the file is named for is the day the measurement is about, so tonight's
         // line can never be read as part of tonight's baseline.
-        assert_eq!(store::day_file(&args.history, &store::HISTORY_PREFIX, 1_796_472_000), "/var/lib/night-warden/history/history-2026-12-05.jsonl");
+        assert_eq!(store::day_file(&args.history, store::HISTORY_PREFIX, 1_796_472_000), "/var/lib/night-warden/history/history-2026-12-05.jsonl");
     }
 
     #[test]

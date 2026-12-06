@@ -299,7 +299,7 @@ fn ask_self(ctx: &Ctx, rule: &Rule) -> (String, Option<f64>, String) {
     }
 }
 
-fn ask_clock(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
+fn ask_clock(_ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
     let (first, src1) = reader.probe(&rule.url);
     if !src1.error.is_empty() {
         return ("quiet".to_string(), None, format!("first measurement: {}", src1.error));
@@ -315,7 +315,7 @@ fn ask_clock(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64
     )
 }
 
-fn ask_dns(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
+fn ask_dns(ctx: &Ctx, _reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
     // The resolver is asked, not the table. `common/hosts.nix` is the declaration; the answer
     // is what the network says tonight, and the two disagreeing is the finding.
     let name = if rule.subject.contains('.') { rule.subject.clone() } else { format!("{}.{}", rule.subject, ctx.rows.zone) };
@@ -378,7 +378,7 @@ fn ask_ssh(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>,
     (if missing.is_empty() { "ok" } else { "fail" }.to_string(), Some(missing.len() as f64), format!("{} of {} declared hosts are not in {}; missing: {}", ctx.rows.hosts.len() - missing.len(), ctx.rows.hosts.len(), rule.source, if missing.is_empty() { "none".to_string() } else { missing.join(", ") }))
 }
 
-fn ask_units(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
+fn ask_units(_ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
     let src = reader.fetch(&rule.url);
     if !src.error.is_empty() {
         return ("quiet".to_string(), None, src.error.clone());
@@ -398,7 +398,7 @@ fn ask_units(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64
     ("ok".to_string(), Some(value), if failed.is_empty() { format!("{} unit(s), none failed, none waits longer than {}s", units.len(), rule.threshold) } else { format!("failed: {}", failed.join(", ")) })
 }
 
-fn ask_power(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
+fn ask_power(_ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
     let src = reader.fetch(&rule.url);
     if !src.error.is_empty() {
         return ("quiet".to_string(), None, src.error.clone());
@@ -438,7 +438,7 @@ fn ask_power(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64
     (state, value, format!("{detail} — {source}", source = rule.source))
 }
 
-fn ask_prom(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
+fn ask_prom(_ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>, String) {
     let src = reader.fetch(&rule.url);
     if !src.error.is_empty() {
         return ("quiet".to_string(), None, src.error.clone());
@@ -561,7 +561,7 @@ mod tests {
     }
 
     fn fixture(resolver: FakeResolver) -> Fixture {
-        Fixture { args: Args::parse(&vec!["--plan".to_string()]).unwrap(), rows: rows(), prev: State::default(), resolver }
+        Fixture { args: Args::parse(&["--plan".to_string()]).unwrap(), rows: rows(), prev: State::default(), resolver }
     }
 
     fn ctx(f: &Fixture) -> Ctx<'_> {
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn one_read_per_fact_per_pass() {
         let resolver = FakeResolver(Vec::new());
-        let f = fixture(resolver); let c = ctx(&f);
+        let f = fixture(resolver); let _c = ctx(&f);
         let mut reader = Reader::new(&f.args);
         reader.put("http://x/api/leases", "{\"leases\":[],\"nets\":[]}");
         let before = reader.fetched;

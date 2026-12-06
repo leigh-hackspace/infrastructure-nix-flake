@@ -6,7 +6,6 @@
 //! needs for itself — HTML escaping for a page that prints text a device chose, and the
 //! median, which is the baseline.
 
-use std::collections::BTreeMap;
 
 /// Escape for a page. The evidence this crate renders is text a device chose — a lease's
 /// name, a unit's `detail`, a model's sentence — so it goes through `esc` before it reaches

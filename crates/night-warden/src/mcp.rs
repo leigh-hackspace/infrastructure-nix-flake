@@ -30,7 +30,7 @@ pub fn server(args: &Args) -> mcp::Server {
     // borrow an already-moved `String`).
     let state_path_findings = args.state.clone();
     let journal_dir = args.journal.clone();
-    let history_dir = args.history.clone();
+    let _history_dir = args.history.clone();
     let reports_dir = args.reports.clone();
 
     s.add(
@@ -94,7 +94,7 @@ pub fn server(args: &Args) -> mcp::Server {
         boxed(move |args| {
             let day = args.get("day").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_else(|| common_ctime::epoch_date(common_ctime::now_unix()));
             let limit = args.get("limit").and_then(|j| j.as_f64()).unwrap_or(200.0) as usize;
-            let lines = store::read_lines(&journal_dir, &store::JOURNAL_PREFIX, &day, limit);
+            let lines = store::read_lines(&journal_dir, store::JOURNAL_PREFIX, &day, limit);
             if lines.is_empty() {
                 return Ok(format!("nothing in the journal for {day}"));
             }
@@ -114,7 +114,7 @@ pub fn server(args: &Args) -> mcp::Server {
             // closure cannot hold a second `Args`, so it rebuilds the defaults from the same
             // parser the module's ExecStart uses — which is why the default paths are the ones
             // the module renders.
-            let probe = Args::parse(&vec!["--plan".to_string()])?;
+            let probe = Args::parse(&["--plan".to_string()])?;
             let values = store::history_values(&probe, &rule, days);
             if values.is_empty() {
                 return Ok(format!("{rule}: no baseline — the first night this rule has been asked"));
@@ -163,7 +163,7 @@ mod tests {
     fn args() -> Args {
         // The tests read the default paths, which do not exist on a build box: that is the
         // answer these tools give, and it is the honest one.
-        Args::parse(&vec!["--mcp".to_string()]).unwrap()
+        Args::parse(&["--mcp".to_string()]).unwrap()
     }
 
     #[test]

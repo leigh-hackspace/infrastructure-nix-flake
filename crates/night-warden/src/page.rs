@@ -33,7 +33,7 @@ pub fn page(args: &Args) -> String {
     let narrative = Narrative::read(args);
     let progress = Progress::read(args).unwrap_or_default();
     let day = common_ctime::epoch_date(common_ctime::now_unix());
-    let journal = store::read_lines(&args.journal, &store::JOURNAL_PREFIX, &day, 300);
+    let journal = store::read_lines(&args.journal, store::JOURNAL_PREFIX, &day, 300);
     let now = common_ctime::now_unix();
 
     let mut out = String::new();
@@ -147,7 +147,7 @@ fn action_table(out: &mut String, title: &str, journal: &[Json], kind: &str) {
             "<tr><td><code>{}</code></td><td>{}</td><td class=\"{}\">{}</td><td>{}</td><td class=\"muted\">{}</td><td class=\"muted\">{}</td><td class=\"muted\">{}</td></tr>",
             util::esc(a.get("id").and_then(|j| j.as_str()).unwrap_or("")),
             util::esc(a.get("tier").and_then(|j| j.as_str()).unwrap_or("")),
-            if a.get("asked_by").and_then(|j| j.as_str()) == Some("model") { "warn" } else { "muted" }.to_string(),
+            if a.get("asked_by").and_then(|j| j.as_str()) == Some("model") { "warn" } else { "muted" },
             util::esc(a.get("asked_by").and_then(|j| j.as_str()).unwrap_or("")),
             util::esc(a.get("outcome").and_then(|j| j.as_str()).unwrap_or("")),
             util::esc(a.get("before").and_then(|j| j.as_str()).unwrap_or("")),
@@ -184,8 +184,8 @@ fn proposal_table(out: &mut String, n: &Narrative, args: &Args, rows: crate::rul
             let allowed = crate::say::approve(&rows, &args.tiers, &(rule.clone(), id.clone(), why.clone()));
             out.push_str(&format!(
                 "<tr><td><code>{id}</code></td><td>{why}</td><td class=\"{}\">{}</td></tr>",
-                if allowed.is_some() { "ok" } else { "quiet" }.to_string(),
-                if allowed.is_some() { "yes — the tier is allowed for this run" } else { "no: not in the table, or the tier is not allowed" }.to_string(),
+                if allowed.is_some() { "ok" } else { "quiet" },
+                if allowed.is_some() { "yes — the tier is allowed for this run" } else { "no: not in the table, or the tier is not allowed" },
             ));
         }
         out.push_str("</table>");

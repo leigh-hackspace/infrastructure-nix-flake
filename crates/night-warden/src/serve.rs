@@ -26,7 +26,6 @@ use crate::store;
 use crate::util;
 use common_json::{self as json, Json};
 use common_web::{self as web, Request};
-use std::io::Write;
 use std::net::TcpListener;
 
 pub fn serve(args: &Args) -> Result<(), String> {
@@ -67,7 +66,7 @@ pub fn route(args: &Args, req: &Request, token: &str) -> (u16, String, String) {
         "/api/status" => status_json(args),
         "/api/journal" => {
             let limit = query_or(req, "limit", "200").parse::<usize>().unwrap_or(200);
-            json::emit(&json::array(store::read_lines(&args.journal, &store::JOURNAL_PREFIX, &day, limit)), 0)
+            json::emit(&json::array(store::read_lines(&args.journal, store::JOURNAL_PREFIX, &day, limit)), 0)
         }
         "/api/history" => {
             let rule = query_or(req, "rule", "");
@@ -156,7 +155,7 @@ pub fn status_json(args: &Args) -> String {
 pub fn metrics(args: &Args) -> String {
     let state = store::State::from_json(&store::read_json(&args.state));
     let day = common_ctime::epoch_date(common_ctime::now_unix());
-    let journal = store::read_lines(&args.journal, &store::JOURNAL_PREFIX, &day, 500);
+    let journal = store::read_lines(&args.journal, store::JOURNAL_PREFIX, &day, 500);
     let mut out = String::new();
     out.push_str("# night_warden_last_pass_seconds the second the last pass ran\n");
     out.push_str("# night_warden_findings_total findings by state, as the pass recorded them\n");
@@ -181,7 +180,7 @@ pub fn metrics(args: &Args) -> String {
     }
     out.push_str(&format!("night_warden_actions_total {acted}\n"));
     out.push_str(&format!("night_warden_journal_lines_total {}\n", journal.len()));
-    out.push_str(&format!("night_warden_progress_phase_info 1\n"));
+    out.push_str("night_warden_progress_phase_info 1\n");
     out
 }
 
@@ -198,7 +197,7 @@ mod tests {
     }
 
     fn args() -> Args {
-        Args::parse(&vec!["--serve".to_string()]).unwrap()
+        Args::parse(&["--serve".to_string()]).unwrap()
     }
 
     #[test]
@@ -211,7 +210,7 @@ mod tests {
 
     #[test]
     fn the_front_door_is_the_identity_and_the_token_is_the_fallback() {
-        let a = args();
+        let _a = args();
         assert_eq!(identity(&req("/", &[("x-webauth-user", "leigh")]), "t"), Some("leigh".to_string()));
         assert_eq!(identity(&req("/", &[("x-warden-token", "t")]), "t"), Some("night-warden".to_string()));
         assert_eq!(identity(&req("/", &[("x-warden-token", "wrong")]), "t"), None);
@@ -221,7 +220,7 @@ mod tests {
     #[test]
     fn a_route_that_does_not_exist_says_what_does() {
         let a = args();
-        let (status, _, body) = route(&a, &req("/api/nope", &[("x-webauth-user", "leigh")]), "t");
+        let (status, _, _body) = route(&a, &req("/api/nope", &[("x-webauth-user", "leigh")]), "t");
         // `x-webauth-user` *is* a credential, so the route is reached and answers 200; a request
         // with no credential is the 401 case, asserted separately below.
         assert_eq!(status, 200);
@@ -237,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_query_string_does_not_turn_an_existing_page_into_a_404() {
-        let a = args();
+        let _a = args();
         let r = req("/api/journal?day=2026-12-05&limit=3", &[("x-warden-token", "t")]);
         assert_eq!(r.path(), "/api/journal");
     }

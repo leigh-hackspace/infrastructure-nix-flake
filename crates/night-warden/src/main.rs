@@ -107,13 +107,13 @@ mod tests {
     fn help_does_not_need_a_table() {
         // `--help` is the one mode that must work on a box with no rendered rows, because it is
         // the mode a person uses to find out what the crate expects.
-        let r = run(&vec!["--help".to_string()]);
+        let r = run(&["--help".to_string()]);
         assert!(r.is_ok(), "{r:?}");
     }
 
     #[test]
     fn a_mode_is_required_and_the_error_names_the_modes() {
-        let e = run(&vec![]).err().unwrap_or_default();
+        let e = run(&[]).err().unwrap_or_default();
         assert!(e.contains("--plan"), "{e}");
     }
 
@@ -121,7 +121,7 @@ mod tests {
     fn an_ask_for_a_rule_that_is_not_in_the_table_says_so() {
         // The table is not rendered on a build box, so this is the path that answers without
         // dialling: the rule name is checked against what was loaded.
-        let e = run(&vec!["--ask".to_string(), "no/such-rule".to_string()]).err().unwrap_or_default();
+        let e = run(&["--ask".to_string(), "no/such-rule".to_string()]).err().unwrap_or_default();
         assert!(!e.is_empty(), "{e}");
     }
 
@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn status_reads_the_state_and_dials_nothing() {
-        let args = Args::parse(&vec!["--status".to_string()]).unwrap();
+        let args = Args::parse(&["--status".to_string()]).unwrap();
         let e = status(&args).err().unwrap_or_default();
         assert!(e.contains("no state file"), "{e}");
     }

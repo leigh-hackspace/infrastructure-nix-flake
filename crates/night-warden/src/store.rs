@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn a_missing_state_file_is_an_empty_previous_pass_not_a_failure() {
-        let args = Args::parse(&vec!["--plan".to_string()]).unwrap();
+        let args = Args::parse(&["--plan".to_string()]).unwrap();
         let s = State::load(&args);
         assert_eq!(s.version, 0, "nothing remembered");
         assert!(s.findings.is_empty());

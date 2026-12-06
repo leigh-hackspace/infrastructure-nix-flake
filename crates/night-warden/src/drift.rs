@@ -77,7 +77,7 @@ mod tests {
             r#"{"kind":"finding","rule":"disk/root","value":1000000000}"#,
             r#"{"kind":"finding","rule":"disk/root","value":951000000000}"#,
         ]);
-        let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
+        let mut args = Args::parse(&["--plan".to_string()]).unwrap();
         args.history = d.clone();
         let mut f = Finding {
             rule: "disk/root".into(),
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn a_rule_with_no_history_has_no_baseline_and_no_drift() {
         let d = dir();
-        let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
+        let mut args = Args::parse(&["--plan".to_string()]).unwrap();
         args.history = d.clone();
         let mut f = Finding { rule: "clock/llm-hub".into(), value: Some(12.0), ..empty() };
         apply(&args, std::slice::from_mut(&mut f));
@@ -121,7 +121,7 @@ mod tests {
     fn a_number_that_moved_by_nothing_is_not_a_drift() {
         let d = dir();
         write_history(&d, &[r#"{"kind":"finding","rule":"clock/x","value":0}"#]);
-        let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
+        let mut args = Args::parse(&["--plan".to_string()]).unwrap();
         args.history = d.clone();
         let mut f = Finding { rule: "clock/x".into(), value: Some(0.0001), baseline: None, drift: false, ..empty() };
         apply(&args, std::slice::from_mut(&mut f));
@@ -138,7 +138,7 @@ mod tests {
             r#"not json at all"#,
             r#"{"kind":"finding","rule":"disk/root","value":7}"#,
         ]);
-        let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
+        let mut args = Args::parse(&["--plan".to_string()]).unwrap();
         args.history = d.clone();
         assert_eq!(store::history_values(&args, "disk/root", args.max_days).len(), 1, "an action line is not a measurement of a rule");
         std::fs::remove_dir_all(&d).ok();

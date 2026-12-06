@@ -63,10 +63,7 @@ impl Poster for HttpPoster<'_> {
         // hoping is how a write verb silently becomes a 401 in a journal nobody reads. The
         // token is passed, never printed.
         let headers = [("X-Status-Token", token), ("X-WEBAUTH-USER", "night-warden")];
-        let r = match common_http::post_json(url, "", &headers) {
-            Ok(r) => r,
-            Err(e) => return Err(e),
-        };
+        let r = common_http::post_json(url, "", &headers)?;
         if r.ok() {
             Ok(r.body)
         } else {
@@ -150,7 +147,7 @@ pub fn run(ctx: &Ctx, reader: &mut Reader, rule: &Rule, finding: &Finding, gate:
     }
     let sent = poster.post(&action.url, gate.token);
     let outcome = match &sent {
-        Ok(body) => {
+        Ok(_body) => {
             // A read that is not the cached one: the answer in the cache is the answer from
             // before the action, and verifying against it would always say "nothing changed".
             reader.refresh(&rule.url);
@@ -233,7 +230,7 @@ mod tests {
     }
 
     fn run_one(action: &str, gate: &Gate, poster: &dyn Poster) -> ActionRecord {
-        let args = crate::args::Args::parse(&vec!["--plan".to_string()]).unwrap();
+        let args = crate::args::Args::parse(&["--plan".to_string()]).unwrap();
         let r = rows();
         let prev = crate::store::State::default();
         let resolver = FakeResolver;
@@ -299,8 +296,8 @@ mod tests {
     #[test]
     fn a_nudge_that_finds_the_fact_is_right_is_not_a_reported_failure() {
         let poster = FakePoster { reply: "ok".into() };
-        let g = gate(&["nudge".to_string()], "tok", false, 0, 0);
-        let args = crate::args::Args::parse(&vec!["--plan".to_string()]).unwrap();
+        let _g = gate(&["nudge".to_string()], "tok", false, 0, 0);
+        let args = crate::args::Args::parse(&["--plan".to_string()]).unwrap();
         let r = rows();
         let prev = crate::store::State::default();
         let resolver = FakeResolver;
@@ -319,7 +316,7 @@ mod tests {
     fn an_action_that_only_posts_is_not_yet_a_fix() {
         let poster = FakePoster { reply: "ok".into() };
         let g = gate(&["wake".to_string()], "tok", false, 0, 0);
-        let args = crate::args::Args::parse(&vec!["--plan".to_string()]).unwrap();
+        let args = crate::args::Args::parse(&["--plan".to_string()]).unwrap();
         let r = rows();
         let prev = crate::store::State::default();
         let resolver = FakeResolver;
