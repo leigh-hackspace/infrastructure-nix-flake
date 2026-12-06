@@ -187,6 +187,23 @@
     }
   );
 
+  # The serve layer for the Qwen4 pack. **`strata-server` does not exist in
+  # ./strata-q4lite-package.nix** — that derivation installs only `bin/strata-q4-lite`, exactly
+  # as `machines/aibox/strata-q4lite-package.nix` states ("The serve layer is NOT here:
+  # `strata-server` (python -m serve.server) still comes from ./strata-package.nix"). Pointing
+  # the argv at `${q4Pkg}/bin/strata-server` therefore fails at the *start*, after the router
+  # has already stopped `strata.service`: `llm-node: cannot start qwen4-35b-a3b-compact:
+  # /nix/store/...-strata-q4-lite-cuda-unstable/bin/strata-server: No such file or directory`
+  # (measured 2026-12-06 by asking `llm-node ensure` for it, which is also the only way to see
+  # it — the menu, the guard and `/health` all stay green). So the serve layer is the same CUDA
+  # `./strata-package.nix` `./strata.nix` builds from the same input, and `q4Pkg` appears only
+  # as the config's `exe`.
+  strataPkg = pkgs.callPackage ./strata-package.nix {
+    src = flakeInputs.strata;
+    stdenv = pkgs.cudaPackages_13_0.backendStdenv;
+    cudaPackages = pkgs.cudaPackages_13_0;
+  };
+
   # The Qwen4 run config. `arch = "qwen4exp_q4_lite"` is what routes the start through the
   # serve layer's `qwen4_kind` (`qwen4_family.ARCH`, the same word as the shape's feed family),
   # and that translation owns the argv: `qwen4_mtp` becomes `--mtp <file> --spec 2`, and a flag
@@ -277,7 +294,9 @@
         {
           id = "qwen4-35b-a3b-compact";
           argv = [
-            "${q4Pkg}/bin/strata-server"
+            # The serve layer from the engine package, NOT from ${q4Pkg} — see `strataPkg`
+            # above for the failure this line prevents.
+            "${strataPkg}/bin/strata-server"
             # NOT optional, and the single most dangerous line in this file if it moves.
             # Without `--engine strata` the serve layer runs its **mock** engine, which answers
             # a well-formed OpenAI completion (`"Hello from"`, `"Thinking about it"`) while
