@@ -55,22 +55,26 @@
     # at `MTP init: cudaMalloc (MTP scratch + KV): out of memory` and a 28k prompt at
     # `gdn_run(conv): out of memory` — the drafter claims ~0.75 GiB and the reserve floor is 1000
     # MiB with it, so `trunk 2.11 + experts 8.00 + 1.00 = 11.11` of ~11.7 GiB left no room. With
-    # it off the floor drops to **640 MiB**, `--kv q4_0` halves the KV mapping (1.29 -> 0.70 GiB),
-    # and the same engine then takes **107213 / 160746 / 235748 prompt tokens at 262144** (`KV
-    # grows to 233216 cells`) with zero OOM and **99.3 % of the experts still on the card**. The
-    # drafter earned none of that memory: its own `timings` report `draft_n 0, draft_n_accepted
-    # 0`, at 68.2 / 67.6 t/s against 67.6 / 66.5 / 63.1 without it.
+    # it off the floor drops to **640 MiB**, which is alone enough: at `--max-ctx 262144 --kv
+    # int8` the engine takes **216,826 prompt tokens with a 4,000-token completion (289 s) at
+    # 100.0 % of the experts on the card**, zero faults, zero OOM.
     #
-    # What it buys, measured the same day on this card: **98.4-100 % of experts in VRAM (8.00 GiB)
+    # **Do not put `--kv q4_0` back on this argv.** It was added on the theory that halving the
+    # KV mapping (1.29 -> 0.70 GiB) was the second half of what bought 262144; it was not, and it
+    # is broken. With `q4_0` at 131072 or 262144, a ~108k-token prompt *prefills* and then dies
+    # mid-generation at `forward: logits D2H: an illegal memory access was encountered` -> HTTP
+    # 400 (reproduced 3/3, 123 s in both arms), while `int8` at the same `--max-ctx` answers the
+    # same request. `q4_0` clears the engine's admission check for 235,748 tokens because that
+    # probe asked for 48-token answers — the bug is in the *decode* path, so a prefill-only test
+    # cannot see it. That is also why this row's earlier `235,748` figure is withdrawn: it was
+    # real about prefill and untested about generation.
+    #
+    # What it buys, measured the same day on this card: **99.3-100 % of experts in VRAM (8.00 GiB)
     # with `drive reads of experts: 0`** — against the Coder pack's 16.26 GiB pinned-RAM tier,
     # 54-75 % hit and thousands of file blob reads — **decode ~63-68 tok/s** against
     # 28.1-33.9, and **load 1.1-2.3 s** against ~55 s. Prefill is a wash (~990-1120 against
-    # ~1150): GPU-resident experts do not move the dense S_K GEMV.
-    #
-    # The honest cost is `--kv q4_0`, a lossier KV format than the `int8` first shipped, plus ~7 %
-    # of prefill. Measured for tokens accepted and throughput, **not** for answer quality at 200k+:
-    # there is no needle-in-haystack run here, so this row is not a tested substitute for the
-    # Coder pack's 183,987-token read on long-document accuracy.
+    # ~1150): GPU-resident experts do not move the dense S_K GEMV. The drafter earned none of the
+    # memory it was taking: its own `timings` report `draft_n 0, draft_n_accepted 0`.
     #
     # `sha256` values are the published `SHA256SUMS.txt` digests of the files as downloaded
     # 2026-12-06, so a silently-replaced 11 GB pack is a build failure, not a quiet quality

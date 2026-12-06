@@ -210,12 +210,12 @@
   # the engine does not know is dropped with a log line rather than an exit 2 — which is why
   # `--max-ctx` lives in `args` (a `STRATA_BUILD_FLAGS` name) and the drafter does not.
   #
-  # `--max-ctx 262144` is the measured ceiling on this card, and the earlier 65536 here was
-  # **the drafter's wall, not the card's** — see the `qwen4_mtp_mode = "off"` note below. With
-  # MTP on, 131072 died at `MTP init: cudaMalloc (MTP scratch + KV): out of memory` and a 28k
-  # prompt at `gdn_run(conv): out of memory`; with it off and `--kv q4_0`, the same engine takes
-  # 107213 / 160746 / 235748 prompt tokens at 262144 (`KV grows to 233216 cells`) with zero OOM
-  # and 99.3 % of the experts still on the card.
+  # `--max-ctx 262144` is the measured ceiling on this card, and the reason is `qwen4_mtp_mode =
+  # "off"` below — the earlier 65536 here was **the drafter's wall, not the card's**. With MTP on,
+  # 131072 died at `MTP init: cudaMalloc (MTP scratch + KV): out of memory` and a 28k prompt at
+  # `gdn_run(conv): out of memory`; with it off the 640 MiB floor leaves room for the int8 KV, and
+  # 216,826 prompt tokens answer with a 4,000-token completion (./llm-node-packs.nix, and
+  # `machines/services2/STRATA.md` for the bisect).
   qwen4Config = pkgs.writeText "llm-node-qwen4.json" (
     builtins.toJSON {
       arch = "qwen4exp_q4_lite";
@@ -227,12 +227,15 @@
         "${q4.packDir}/${q4.pleFile}"
         "--max-ctx"
         "262144"
-        # `q4_0`, not `int8`: it halves the KV's virtual mapping (1.29 -> 0.70 GiB), which is
-        # the second half of what bought 262144. It is also the row's real cost -- a lossier KV
-        # format than int8, measured for tokens accepted and throughput, NOT for answer quality
-        # at 200k+ (no needle-in-haystack run), so do not read this as "reasons well over 235k".
+        # **`int8`, not `q4_0` — `q4_0` corrupts memory on this engine build.** It was put here on
+        # the theory that halving the KV mapping (1.29 -> 0.70 GiB) was the second half of what
+        # bought 262144; it was not, and it faults. With `q4_0` at 131072 or 262144 a ~108k-token
+        # prompt prefills and then dies mid-generation at `forward: logits D2H: an illegal memory
+        # access was encountered` -> HTTP 400 (3/3 reproducible, 123 s in), while `int8` answers the
+        # same request. A prefill-only probe cannot see it: `q4_0` clears admission for 235,748
+        # tokens when the answer asked for is 48 long, because the fault is in the decode path.
         "--kv"
-        "q4_0"
+        "int8"
       ];
       cwd = "${q4.packDir}";
       # The CONVERTED directory, which serve regenerates into — writable, and outside the
@@ -257,12 +260,11 @@
       # which is the difference between a 65536 cap and a 262144 one. What it bought, measured
       # through the serve layer's own `timings` on the two arms of the same day:
       #   MTP on  (65536, int8): draft_n 0, draft_n_accepted 0, decode 68.2 / 67.6 t/s
-      #   MTP off (262144, q4_0):                                     decode 67.6 / 66.5 / 63.1
+      #   MTP off (262144, int8):                                     decode ~63-68 t/s
       # The drafter accepted **zero drafts**, so it was paying 0.75 GiB of a 11.7 GiB card for no
       # measurable decode gain -- and `"off"` is written out rather than leaving `qwen4_mtp`
       # unset, so a serve-layer default change cannot silently re-arm it.
       #
-      # The cost is ~7 % of prefill (1039/1036/986 against 1113/1121 t/s) and the q4_0 KV above.
       # `q4.mtpFile` stays pinned and sha256-verified in ./llm-node-packs.nix because it is part
       # of the published pack on disk; nothing starts it.
       qwen4_mtp_mode = "off";

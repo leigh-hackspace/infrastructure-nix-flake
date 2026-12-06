@@ -631,6 +631,18 @@ The engine's own elastic line at the top arm — `KV grows to 233216 cells (0 ch
 
 Two corrections to the conclusions above, then. "`q4_lite` here is a 65 K-context engine" and "the Coder pack remains the only engine that meets ≥128 K" are **wrong as claims about the card**: they were true of the MTP-on config they were measured in, and `llm-node-packs.nix` / `common/llm-plans.nix` shipped that wrong claim once. What survives is the narrower one — **on a 12 GB card, the MTP drafter and ≥128 K are mutually exclusive**, so the row trades one for the other, and `q4_0` is the cheaper half of the price. **What is still not measured is answer quality at that length**: every number above is tokens accepted and throughput, and there is no needle-in-haystack run for `q4_0` at 200k+, so the Coder pack's 183,987-token read remains the long-document-accuracy answer.
 
+**Amended again the same night, from a production fault: `q4_0` was wrong too, and the `235,748` figure above is withdrawn.** The row went out as `--max-ctx 262144 --kv q4_0` and a real request — 107,809 tokens read, then 1,417 tokens of a 24,576-token *thinking* budget — died mid-generation at `native ERR forward: logits D2H: an illegal memory access was encountered` → HTTP 400. Bisecting the two levers with the same probe (100k words, `max_tokens=4000`):
+
+| `--max-ctx` / `--kv` | result |
+| --- | --- |
+| `262144 --kv q4_0` | **faults**: `logits D2H: an illegal memory access` after 123 s (3/3) |
+| `131072 --kv q4_0` | **the same fault**, after 123 s — so it is not `--max-ctx` |
+| **`262144 --kv int8`** | **OK**: 108,404 in / 4,000 out; 162,618 / 3,992; 195,123 / 4,000; **216,826 in / 4,000 out in 289 s**, at `100.0 % of the experts`, 0 faults, 0 OOM |
+
+So the drafter's 640 MiB floor alone was ever the missing room: **`int8` reaches 262144 by itself, and `q4_0` was never needed** — it is simply broken on this build, in the decode path. The methodological lesson is sharper than the number. Every earlier arm was probed with **48-to-105-token completions**, which is a *prefill* test: `q4_0` clears the engine's admission check for 235,748 tokens precisely because the answer asked for was tiny, so the row's headline figure measured a dimension the fault does not live in. **A context ceiling on this engine must be verified by generating, not only by reading** — a config can admit 235k tokens and corrupt memory at token 1,400. `llm-node.nix` and `llm-node-packs.nix` now say so where the flag sits, and the deployed row is `262144 --kv int8`, MTP off.
+
+One operational note from the same incident, because it cost a second fix: **the fault does not kill the process.** The engine logged the error, returned `done: 1417 tokens … (error)`, and kept answering `/health` with `max_context: 262144` — while `strata.service`, unable to bind the port the surviving serve parent still held, climbed to `NRestarts=54` in `activating` (`status=2/INVALIDARGUMENT`, `port 8080 is already in use`). Recovery is `llm-node ensure <coder-pack>` — which stops the qwen4 engine first and frees the port — then `systemctl reset-failed`; a bare `systemctl start strata` is what loops.
+
 ### What the two arms measured on the same day, same box, same harness
 
 Both arms run through `machines/services2/strata-tune/strata-bench.py` on 2026-12-06, so the Coder numbers are **re-measured at today's pin (0.1.75.0)** rather than inherited from the 2026-11-18 table (decode there was 39.7-46.7; it is 28.1-33.9 now, which is itself a reason to re-read before quoting):
