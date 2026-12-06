@@ -108,6 +108,7 @@
     "mcp"
     "monster"
     "network-info"
+    "night-warden"
     "prometheus"
     "qwen4"
     "retro"

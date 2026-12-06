@@ -296,6 +296,20 @@ in {
         are off-store in /var/lib/qwen4 (a 21.3 GB download never inside a switch).'';
     };
 
+    # The nightly network agent's page (`machines/services4/night-warden.nix`, port 8094).
+    # `sso = true` is the whole point: nginx-sso puts `X-WEBAUTH-User` on the request
+    # after the Authentik forward-auth, which is exactly the identity
+    # `crates/night-warden/src/serve.rs::identity` reads, so a person opens this name in a
+    # browser and logs in once rather than holding `X-Warden-Token`. The raw
+    # `${hosts.services4}:8094` origin stays token-gated on purpose — it is the un-facaded
+    # backend and the `X-Warden-Token` fallback for a box or a script, not the human door.
+    # `acl` is the default `lan` for a `*.int` name: a page that states facts about other
+    # boxes, which nobody wants on the public internet.
+    "night-warden.int.leighhack.org" = {
+      upstream = "http://${hosts.services4}:8094";
+      sso = true;
+    };
+
     # The 10.3.1.30 VM (5).
     "access-api.int.leighhack.org" = {
       upstream = "http://10.3.1.30:8083";
