@@ -214,13 +214,13 @@ pub fn post(curl: &str, url: &str, body: &str, timeout_s: u64) -> Fetched {
             code: "000".into(),
             error: Some(format!("{curl} could not start: {e}")),
         },
-        Ok(o) => parsed(curl, &o),
+        Ok(o) => parsed(&o),
     }
 }
 
 /// The part `fetch` and `post` share: curl's exit status is not the HTTP status, so the code
 /// comes from stdout and the exit status only decides whether stderr is worth showing.
-fn parsed(curl: &str, out: &std::process::Output) -> Fetched {
+fn parsed(out: &std::process::Output) -> Fetched {
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let (body, code) = match stdout.rsplit_once('\n') {
         Some((b, c)) => (b.to_string(), c.trim().to_string()),
@@ -230,19 +230,18 @@ fn parsed(curl: &str, out: &std::process::Output) -> Fetched {
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     let numeric: u16 = code.parse().unwrap_or(0);
     let ok = status == 0 && (200..300).contains(&numeric);
-    Fetched {
-        body,
-        code,
-        error: if ok {
-            None
-        } else if !stderr.is_empty() {
-            Some(stderr)
-        } else if status != 0 {
-            Some(format!("curl exited {status}"))
-        } else {
-            Some(format!("HTTP {code}"))
-        },
-    }
+    // `error` must be built before the `Fetched` literal: `code` is a `String` moved into the
+    // `code` field, and an `else` arm that later formats `{code}` is a borrow-after-move (E0382).
+    let error = if ok {
+        None
+    } else if !stderr.is_empty() {
+        Some(stderr)
+    } else if status != 0 {
+        Some(format!("curl exited {status}"))
+    } else {
+        Some(format!("HTTP {code}"))
+    };
+    Fetched { body, code, error }
 }
 
 /// Probe one endpoint: the list, then `/props`, then the fill.
