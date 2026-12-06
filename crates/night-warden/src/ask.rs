@@ -225,7 +225,6 @@ pub fn ask(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> Finding {
         Some(true) => "ok".to_string(),
         Some(false) => "fail".to_string(),
     };
-    };
     let prev = ctx.prev.findings.iter().find(|f| f.rule == rule.id);
     let changed = prev.map(|p| p.state != state).unwrap_or(true);
     Finding {
