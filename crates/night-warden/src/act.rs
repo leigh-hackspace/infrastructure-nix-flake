@@ -45,17 +45,15 @@ pub trait Poster {
     fn post(&self, url: &str, token: &str) -> Result<String, String>;
 }
 
-pub struct HttpPoster<'a> {
-    args: &'a crate::args::Args,
-}
+pub struct HttpPoster;
 
-impl<'a> HttpPoster<'a> {
-    pub fn new(args: &'a crate::args::Args) -> HttpPoster<'a> {
-        HttpPoster { args }
+impl HttpPoster {
+    pub fn new() -> HttpPoster {
+        HttpPoster
     }
 }
 
-impl Poster for HttpPoster<'_> {
+impl Poster for HttpPoster {
     fn post(&self, url: &str, token: &str) -> Result<String, String> {
         // Both names, because the two endpoints that take a write ask for them differently:
         // the status dashboard compares `X-Status-Token`, and the network-status page accepts

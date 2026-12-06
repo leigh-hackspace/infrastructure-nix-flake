@@ -74,7 +74,12 @@ pub struct Action {
 pub struct Wake {
     pub name: String,
     pub mac: String,
+    // A wake action reaches the box by POSTing the action table's URL (the router resolves the
+    // MAC), so the destination subnet and the `dns-records.nix` line that declared the MAC are
+    // parsed for provenance on the rendered table but read by no Rust arm yet.
+    #[allow(dead_code)]
     pub dest: String,
+    #[allow(dead_code)]
     pub declared_by: String,
 }
 
@@ -94,6 +99,9 @@ pub struct Llm {
     /// The order to try, as `common/llm-plans.nix` declares it.
     pub order: Vec<String>,
     pub bases: BTreeMap<String, String>,
+    // The base URL a route answers on (`bases`) is dialled; the certificate authority root
+    // (`roots`) rides along on the rendered table for provenance but is read by no TLS arm yet.
+    #[allow(dead_code)]
     pub roots: BTreeMap<String, String>,
 }
 
@@ -102,6 +110,10 @@ pub struct Rows {
     pub version: u64,
     pub hostname: String,
     pub zone: String,
+    // `IPAddressAllow` on the rendered unit reads `networks` straight from the JSON the helper
+    // emits; the binary parses the list for the plan's provenance but enforces no rule against
+    // it in-process.
+    #[allow(dead_code)]
     pub networks: Vec<String>,
     pub hosts: BTreeMap<String, String>,
     /// Every MAC the network declares (`common/dns-records.nix`), as mac → name. The live

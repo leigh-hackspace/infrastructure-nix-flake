@@ -26,14 +26,24 @@ use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct Source {
+    // The full provenance of one read (the URL, HTTP status, fetch second, and whether it is
+    // tonight's measurement or a remembered value) is parsed and carried, but the current
+    // `ask_*` arms read only `body`/`error` and derive the state from the verdict word. The
+    // remaining fields are the model the README's provenance contract describes; wiring
+    // `current`/`unix` through onto `Finding` is an open item, so keep the schema rather than
+    // delete the fields the parse populates.
+    #[allow(dead_code)]
     pub url: String,
+    #[allow(dead_code)]
     pub status: u16,
     pub body: String,
     pub error: String,
+    #[allow(dead_code)]
     pub unix: u64,
     /// Whether this answer is tonight's measurement or something remembered. A page that
     /// prints the second as if it were the first is the page that said `ok` about a box that
     /// was not asked.
+    #[allow(dead_code)]
     pub current: bool,
 }
 
@@ -177,6 +187,9 @@ impl Resolver for SystemResolver {
 use std::net::ToSocketAddrs;
 
 pub struct Ctx<'a> {
+    // Every arm reaches the paths it needs through `Reader` (which owns `args`), so `Ctx.args`
+    // is carried for symmetry with the other per-ask context but read nowhere yet.
+    #[allow(dead_code)]
     pub args: &'a Args,
     pub rows: &'a Rows,
     pub prev: &'a State,

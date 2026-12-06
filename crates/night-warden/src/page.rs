@@ -3,18 +3,18 @@
 //! Seven panels, and the order is the argument:
 //!
 //!   1. **now** — the phase the pass is in, and how old that answer is. A page that shows a
-//!     pass in progress is the difference between "it is working" and "it is hung", and the
-//!     pass is the only thing that can say which;
+//!      pass in progress is the difference between "it is working" and "it is hung", and the
+//!      pass is the only thing that can say which;
 //!   2. **the headline** — the model's first line, or the deterministic summary when the change
-//!     gate kept the model out. The page says which of the two it is, because they are different
-//!     claims;
+//!      gate kept the model out. The page says which of the two it is, because they are different
+//!      claims;
 //!   3. **what it found**, with the value, the baseline it was compared against, and where the
-//!     fact came from;
+//!      fact came from;
 //!   4. **what it cannot fix** — findings whose severity is above what this run is allowed to
-//!     act on. These are the ones that need a person, and they are separated from the rest
-//!     because a page that mixes them reads as noise;
+//!      act on. These are the ones that need a person, and they are separated from the rest
+//!      because a page that mixes them reads as noise;
 //!   5. **what it did** — the action, whether it was asked by the rule table or proposed by the
-//!     model, and the state *after* the action. A row that only says "posted" is not a fix;
+//!      model, and the state *after* the action. A row that only says "posted" is not a fix;
 //!   6. **what it suggested** — proposals, allowed or not, with the tier that made the decision;
 //!   7. **provenance** — model, route, prompt version, call time, tokens, and the elapsed time.
 //!

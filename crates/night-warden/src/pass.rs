@@ -69,7 +69,7 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
         journal_today: journal_count(args),
         pass_actions: 0,
     };
-    let poster = act::HttpPoster::new(args);
+    let poster = act::HttpPoster::new();
 
     let mut actions: Vec<ActionRecord> = Vec::new();
     progress.touch("act", "");

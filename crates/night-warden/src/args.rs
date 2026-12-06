@@ -68,7 +68,6 @@ pub struct Args {
     pub reports: String,
     pub progress: String,
     pub token_file: String,
-    pub token: String,
     pub bind: String,
     pub port: u16,
     pub tiers: Vec<String>,
@@ -81,7 +80,6 @@ pub struct Args {
     pub llm_timeout_s: u64,
     pub http_timeout_s: u64,
     pub curl: String,
-    pub help: bool,
 }
 
 fn flag(args: &[String], name: &str) -> bool {
@@ -104,7 +102,6 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             reports: String::new(),
             progress: String::new(),
             token_file: String::new(),
-            token: String::new(),
             bind: String::new(),
             port: 0,
             tiers: Vec::new(),
@@ -117,7 +114,6 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             llm_timeout_s: 0,
             http_timeout_s: 0,
             curl: String::new(),
-            help: true,
         });
     }
     let mode = if flag(argv, "--plan") {
@@ -146,7 +142,6 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         reports: arg(argv, "--reports", Some("/var/lib/night-warden/reports")),
         progress: arg(argv, "--progress", Some("/var/lib/night-warden/progress.json")),
         token_file: arg(argv, "--token-file", Some("/run/secrets/status_dashboard_lan_token")),
-        token: String::new(),
         bind: arg(argv, "--bind", Some("0.0.0.0")),
         port: arg(argv, "--port", Some("8094")).parse().unwrap_or(8094),
         tiers: csv(&arg(argv, "--allow-tiers", Some(""))),
@@ -159,7 +154,6 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         llm_timeout_s: arg(argv, "--llm-timeout", Some("15")).parse().unwrap_or(15),
         http_timeout_s: arg(argv, "--http-timeout", Some("3")).parse().unwrap_or(3),
         curl: arg(argv, "--curl", Some("curl")),
-        help: false,
     };
     if mode == Mode::Ask && a.ask_rule.is_empty() {
         return Err("--ask needs a rule id (see --plan)".to_string());
