@@ -111,6 +111,10 @@ pub fn find<'a>(samples: &'a [Sample<'a>], name: &str, want: &BTreeMap<String, S
     samples.iter().filter(|s| s.name == name).find(|s| want.iter().all(|(k, v)| s.labels.get(k) == Some(v)))
 }
 
+/// How many series carry `name`, the count an `absent`/`present` rule could ask as its fact.
+/// Kept as the documented parser surface (the test pins it) even though no rule family calls
+/// it yet; `ask_prom` reaches a value through `find`/`value_for`, so this stays the count half.
+#[allow(dead_code)]
 pub fn count(samples: &[Sample<'_>], name: &str) -> usize {
     samples.iter().filter(|s| s.name == name).count()
 }

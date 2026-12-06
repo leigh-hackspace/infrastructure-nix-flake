@@ -254,10 +254,6 @@ pub fn find_action<'a>(rows: &'a Rows, id: &str) -> Option<&'a Action> {
     rows.actions.iter().find(|a| a.id == id)
 }
 
-pub fn wake_for<'a>(rows: &'a Rows, name: &str) -> Option<&'a Wake> {
-    rows.wake.iter().find(|w| w.name == name)
-}
-
 /// The plan, as JSON: what would be asked, of whom, against which declaration, and which
 /// verbs the pass is allowed to use. Nothing is dialled, which is what makes this safe to
 /// run on the router (`just warden-plan`).

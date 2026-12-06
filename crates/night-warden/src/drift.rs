@@ -47,12 +47,6 @@ pub fn apply(args: &Args, findings: &mut [Finding]) {
     }
 }
 
-/// How many nights a rule has been asked, which is what the page prints next to a baseline:
-/// a median of one night and a median of fourteen are different claims.
-pub fn nights(args: &Args, rule: &str) -> usize {
-    store::history_values(args, rule, args.max_days).len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,7 +113,7 @@ mod tests {
         apply(&args, std::slice::from_mut(&mut f));
         assert_eq!(f.baseline, None, "first night is not a baseline of zero");
         assert!(!f.drift);
-        assert_eq!(nights(&args, "clock/llm-hub"), 0);
+        assert_eq!(store::history_values(&args, "clock/llm-hub", args.max_days).len(), 0, "a rule with no history line has been asked zero nights");
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -146,7 +140,7 @@ mod tests {
         ]);
         let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
         args.history = d.clone();
-        assert_eq!(nights(&args, "disk/root"), 1, "an action line is not a measurement of a rule");
+        assert_eq!(store::history_values(&args, "disk/root", args.max_days).len(), 1, "an action line is not a measurement of a rule");
         std::fs::remove_dir_all(&d).ok();
     }
 

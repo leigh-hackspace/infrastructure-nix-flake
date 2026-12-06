@@ -83,16 +83,6 @@ pub fn num(v: f64) -> String {
     }
 }
 
-/// The sorted set a `common_json::object` would build, for a comparison the table cannot
-/// make at evaluation time (lease MACs against the declared set).
-pub fn set_of(values: &[String]) -> BTreeMap<String, ()> {
-    let mut set = BTreeMap::new();
-    for v in values {
-        set.insert(v.clone(), ());
-    }
-    set
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

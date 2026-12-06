@@ -542,24 +542,6 @@ pub fn read_lines(dir: &str, prefix: &str, day: &str, limit: usize) -> Vec<Json>
     out
 }
 
-pub fn day_names(dir: &str, prefix: &str, limit: usize) -> Vec<String> {
-    let mut days = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            let body = match name.strip_prefix(&format!("{prefix}-")).and_then(|b| b.strip_suffix(".jsonl")) {
-                Some(b) => b.to_string(),
-                None => continue,
-            };
-            days.push(body);
-        }
-    }
-    days.sort();
-    days.reverse();
-    days.truncate(limit);
-    days
-}
-
 /// Prune the history to `days`, so a nightly pass cannot grow the disk forever. Returns the
 /// names it removed, because a pass that deletes the record of what it deleted should say so.
 pub fn prune(dir: &str, prefix: &str, days: u64, now: u64) -> Vec<String> {

@@ -175,25 +175,10 @@ impl Args {
     }
 
     /// Read the token once, at start-up. Nothing in this crate prints it: the value is
-    /// needed to *send* it, and a crate that prints what it sends is a crate that puts a
-    /// credential in a journal.
-    pub fn read_token(&mut self) -> String {
-        match std::fs::read_to_string(&self.token_file) {
-            Ok(t) => {
-                self.token = t.trim().to_string();
-                self.token.clone()
-            }
-            Err(e) => {
-                eprintln!("cannot read the token from {}: {e}", self.token_file);
-                String::new()
-            }
-        }
-    }
-
-    /// The read-only half of `read_token`: the file's current value, cached on no field. A
-    /// long-lived page holds `&Args` and cannot call `&mut self`, but must still see a rotated
-    /// token on the next request, so it re-reads the path each time — the same source, never a
-    /// second copy of the trim-or-empty rule.
+    /// The runtime credential, read fresh from `token_file` each call and never stored on a
+    /// field a page could print. A long-lived page holds `&Args` and must still see a rotated
+    /// token on the next request, so it re-reads the path every time; the pass reads it once at
+    /// start-up. Neither prints it — the value only ever goes into a request header.
     pub fn token_now(&self) -> String {
         std::fs::read_to_string(&self.token_file).map(|t| t.trim().to_string()).unwrap_or_default()
     }

@@ -131,10 +131,6 @@ impl<'a> Reader<'a> {
         );
     }
 
-    fn cached(&self, url: &str) -> Option<Source> {
-        self.cache.get(url).cloned()
-    }
-
     /// Read again, ignoring the cache. This is the verification half: the answer already in
     /// the cache is the answer from before the action, and verifying against it would always
     /// say "nothing changed", which is the most common way an agent reports a fix that did
@@ -245,10 +241,6 @@ pub fn ask(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> Finding {
         action: rule.action.clone(),
         unix: ctx.now,
     }
-}
-
-fn decide(cmp: &str, threshold: &str, value: Option<f64>, text: &str) -> bool {
-    decide_ok(cmp, threshold, value, text).unwrap_or(false)
 }
 
 /// `Some(ok)` for a comparison this crate can evaluate; `None` when the `cmp` word is one the

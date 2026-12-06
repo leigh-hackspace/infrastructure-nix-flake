@@ -93,7 +93,9 @@ pub fn why_not(rows: &Rows, action: &Action, gate: &Gate) -> String {
         return String::new();
     }
     if !gate.tiers.contains(&action.tier) {
-        return format!("tier `{}` is not in the allowlist for this run", action.tier);
+        // Name the vocabulary the table knows, so a refusal that says `wake` is not allowed
+        // also says what *is* a tier here — `TIERS` is the one list, not a second copy in prose.
+        return format!("tier `{}` is not in the allowlist for this run (the tiers are: {})", action.tier, TIERS.join(", "));
     }
     if action.tier == "restart" && rows.deny_units.contains(&action.unit) {
         return format!("unit {} is on the deny list", action.unit);
