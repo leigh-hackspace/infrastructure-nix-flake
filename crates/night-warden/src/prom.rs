@@ -61,11 +61,11 @@ fn parse_labels(body: &str) -> BTreeMap<String, String> {
         if chars.next() != Some('"') {
             break;
         }
-        // `for c in &mut chars` (not `for c in chars`) so the `Chars` iterator is not moved:
-        // the escape arm calls `chars.next()` and the tail below reads `chars.as_str()`, both of
-        // which are a use-after-move if the `for` consumed `chars`. `Chars` is `Copy`, so `&mut`
-        // borrows it and keeps `as_str()` valid after the loop breaks.
-        for c in &mut chars {
+        // `while let Some(c) = chars.next()` (not `for c in chars`, which moves `chars`, nor
+        // `for c in &mut chars`, whose loop-body borrow is still live when the escape arm calls
+        // `chars.next()` — E0499). `next()` yields `c` and releases the borrow before the body
+        // runs, so the escape arm can call `chars.next()` again and the tail can read `as_str()`.
+        while let Some(c) = chars.next() {
             if c == '\\' {
                 // An escaped quote inside a label value is two characters here and one in
                 // the fact; a parser that stopped at the first `"` would name a label after

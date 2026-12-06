@@ -115,7 +115,7 @@ pub fn server(args: &Args) -> mcp::Server {
                     ("rule".into(), json::string(rule.clone())),
                     ("nights".into(), json::number_from_int(values.len() as u64)),
                     ("median".into(), match util::median(&values) { Some(m) => json::number_from_f64(m), None => json::null() }),
-                    ("values".into(), json::array(values.iter().map(|v| json::number_from_f64(*v)).collect())),
+                    ("values".into(), json::array(values.iter().map(|v| json::number_from_f64(*v)))),
                 ]),
                 0,
             ))

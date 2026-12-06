@@ -73,7 +73,7 @@ mod tests {
             r#"{"kind":"finding","rule":"disk/root","value":951000000000}"#,
         ]);
         let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
-        args.history = d;
+        args.history = d.clone();
         let mut f = Finding {
             rule: "disk/root".into(),
             family: "disk".into(),
@@ -91,7 +91,7 @@ mod tests {
             action: "observe".into(),
             unix: common_ctime::now_unix(),
         };
-        apply(&args, &mut [f]);
+        apply(&args, &mut [f.clone()]);
         // The median is the good nights, so tonight reads as a change of three orders of
         // magnitude rather than as "close to the mean".
         assert_eq!(f.baseline, Some(950_000_000_000.0));
@@ -103,9 +103,9 @@ mod tests {
     fn a_rule_with_no_history_has_no_baseline_and_no_drift() {
         let d = dir();
         let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
-        args.history = d;
+        args.history = d.clone();
         let mut f = Finding { rule: "clock/llm-hub".into(), value: Some(12.0), ..empty() };
-        apply(&args, &mut [f]);
+        apply(&args, &mut [f.clone()]);
         assert_eq!(f.baseline, None, "first night is not a baseline of zero");
         assert!(!f.drift);
         assert_eq!(nights(&args, "clock/llm-hub"), 0);
@@ -117,9 +117,9 @@ mod tests {
         let d = dir();
         write_history(&d, &[r#"{"kind":"finding","rule":"clock/x","value":0}"#]);
         let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
-        args.history = d;
+        args.history = d.clone();
         let mut f = Finding { rule: "clock/x".into(), value: Some(0.0001), baseline: None, drift: false, ..empty() };
-        apply(&args, &mut [f]);
+        apply(&args, &mut [f.clone()]);
         assert!(!f.drift, "0.0001 against a baseline of 0 is the same answer");
         std::fs::remove_dir_all(&d).ok();
     }
@@ -134,7 +134,7 @@ mod tests {
             r#"{"kind":"finding","rule":"disk/root","value":7}"#,
         ]);
         let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
-        args.history = d;
+        args.history = d.clone();
         assert_eq!(nights(&args, "disk/root"), 1, "an action line is not a measurement of a rule");
         std::fs::remove_dir_all(&d).ok();
     }
