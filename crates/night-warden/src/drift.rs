@@ -96,7 +96,7 @@ mod tests {
             action: "observe".into(),
             unix: common_ctime::now_unix(),
         };
-        apply(&args, &mut [f]);
+        apply(&args, std::slice::from_mut(&mut f));
         // The median is the good nights, so tonight reads as a change of three orders of
         // magnitude rather than as "close to the mean".
         assert_eq!(f.baseline, Some(950_000_000_000.0));
@@ -110,7 +110,7 @@ mod tests {
         let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
         args.history = d.clone();
         let mut f = Finding { rule: "clock/llm-hub".into(), value: Some(12.0), ..empty() };
-        apply(&args, &mut [f]);
+        apply(&args, std::slice::from_mut(&mut f));
         assert_eq!(f.baseline, None, "first night is not a baseline of zero");
         assert!(!f.drift);
         assert_eq!(nights(&args, "clock/llm-hub"), 0);
@@ -124,7 +124,7 @@ mod tests {
         let mut args = Args::parse(&vec!["--plan".to_string()]).unwrap();
         args.history = d.clone();
         let mut f = Finding { rule: "clock/x".into(), value: Some(0.0001), baseline: None, drift: false, ..empty() };
-        apply(&args, &mut [f]);
+        apply(&args, std::slice::from_mut(&mut f));
         assert!(!f.drift, "0.0001 against a baseline of 0 is the same answer");
         std::fs::remove_dir_all(&d).ok();
     }
