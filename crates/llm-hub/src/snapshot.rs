@@ -155,8 +155,19 @@ pub fn probe_all(
         // Last, and after the carry decision: what is in `card.models` now *is* what the
         // engine said, so it is what gets remembered — with the instant of the pass that
         // actually measured it (`now`, or `old.asked_unix` for a carried list).
+        //
+        // Seeded from the previous card's *models* as well as its memory, because a deploy
+        // restarts this service and the memory is in the file, not in the process: without
+        // the seed every redeploy would empty it, and a row that went cold afterwards would
+        // be blank until its pack happened to load again — which is the same 128,000 default
+        // this memory exists to remove, one restart later. The previous list's numbers are the
+        // engine's answers too, and they are dated by the pass that asked for them.
+        let seeded = match old {
+            Some(o) => remember(o.context_memory.clone(), &o.models, o.asked_unix),
+            None => Vec::new(),
+        };
         card.context_memory = remember(
-            old.map(|c| c.context_memory.clone()).unwrap_or_default(),
+            seeded,
             &card.models,
             if usable { now } else { old.map(|c| c.asked_unix).unwrap_or(now) },
         );
@@ -515,6 +526,32 @@ mod tests {
         let fresh = probe_all(&eps, &[], "curl", 1, 1000000600);
         assert!(fresh.cards[0].models.is_empty(), "{:?}", fresh.cards[0]);
         assert_eq!(fresh.cards[0].kept_since_unix, None);
+    }
+
+    #[test]
+    fn a_redeploy_does_not_forget_what_the_previous_file_measured() {
+        // The memory lives in the file, so a restart of this service starts it empty. Seeding
+        // it from the previous card's models is what makes the fix survive a deploy: without
+        // it, the first pass after every switch forgets every pack that is not resident at
+        // that instant, and the next cold ask is back to a client's 128,000 default.
+        let mut old = card();
+        old.asked_unix = 1000000000;
+        old.kept_since_unix = None;
+        old.context_memory = Vec::new(); // a file written before this field existed
+        let eps = vec![crate::endpoints::Endpoint {
+            id: "strata".to_string(),
+            name: "services2 — RTX 3060".to_string(),
+            note: String::new(),
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            probe_root: "http://127.0.0.1:1".to_string(),
+        }];
+        // The engine now answers with nothing usable (a dead socket), so the previous models
+        // are carried — and the seed is the only thing that can date them.
+        let h = probe_all(&eps, &[old], "curl", 1, 1000000600);
+        let m = &h.cards[0].context_memory;
+        assert_eq!(m.len(), 1, "the previous file's measurement survives the restart");
+        assert_eq!(m[0].n_ctx, 262144);
+        assert_eq!(m[0].asked_unix, 1000000000);
     }
 
     #[test]
