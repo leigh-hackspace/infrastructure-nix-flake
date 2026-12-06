@@ -538,6 +538,9 @@ mod tests {
         }
     }
 
+    // `Default::default()` then assigning the few fields this fixture cares about reads
+    // clearer than a literal repeating every `Rows` field.
+    #[allow(clippy::field_reassign_with_default)]
     fn rows() -> Rows {
         let mut r = Rows::default();
         r.hostname = "services4".into();

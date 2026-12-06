@@ -737,6 +737,10 @@ mod tests {
     }
 
     #[test]
+    // `Default::default()` then assigning the fields the narrative summary actually reads is
+    // the fixture; a literal would repeat every `Narrative` field to prove the missing ones
+    // are empty.
+    #[allow(clippy::field_reassign_with_default)]
     fn a_report_names_the_model_and_the_prompt_it_used() {
         let rows = Rows::default();
         let mut n = Narrative::default();

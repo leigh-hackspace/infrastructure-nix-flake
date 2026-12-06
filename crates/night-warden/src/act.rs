@@ -186,6 +186,9 @@ mod tests {
         }
     }
 
+    // `Default::default()` then assigning the few fields this fixture cares about (including
+    // nested `budget.*`) reads clearer than a literal repeating every `Rows` field.
+    #[allow(clippy::field_reassign_with_default)]
     fn rows() -> Rows {
         let mut r = Rows::default();
         r.tiers = TIERS.iter().map(|t| t.to_string()).collect();
