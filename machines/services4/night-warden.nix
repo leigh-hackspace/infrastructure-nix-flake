@@ -156,7 +156,12 @@
   sharedServiceConfig = {
     User = "night-warden";
     Group = "night-warden";
-    StateDirectory = "night-warden";
+    # `state.json` and `progress.json` land in the root, but the pass appends into `history/`,
+    # `journal/` and `reports/` (`store::append_line`/`write_report` open with
+    # `OpenOptions::create`, which creates the file but *not* its parent). `ProtectSystem=strict`
+    # makes `/var/lib/night-warden` the only writable path, so systemd has to provision the three
+    # subdirectories — with the unit's owner — or the first nightly pass fails on `ENOENT`.
+    StateDirectory = "night-warden night-warden/history night-warden/journal night-warden/reports";
     ProtectSystem = "strict";
     ProtectHome = true;
     ProtectKernelTunables = true;
