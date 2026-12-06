@@ -29,7 +29,10 @@ pub fn esc(s: &str) -> String {
 /// A detail on one line, capped. A finding is a table row and a journal line, and both are
 /// unreadable when one of them holds a 4 KB unit log; the full text stays in the journal.
 pub fn one_line(s: &str, max: usize) -> String {
-    let flat = s.replace(['\n', '\r'], " ").trim().to_string();
+    // A newline becomes a space, so `"a\nb"` is `"a b"` — but `"  a\nb  "` would then hold the
+    // leading/trailing spaces *and* the one that replaced `\n`, giving `"a b  c"`. Join the
+    // whitespace-separated words so an embedded break cannot leave a double space.
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max {
         return flat;
     }
@@ -69,7 +72,14 @@ pub fn num(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 {
         format!("{}", v as i64)
     } else {
-        format!("{v:.2}")
+        // Two decimals as a cap, not a fixed width: 87.914 is "87.91", but -2.5 must not
+        // become "-2.50" — a table reads a trailing zero as false precision. Trim one
+        // trailing zero from the fixed `.2` rendering (`.00` is already caught as an integer).
+        let s = format!("{v:.2}");
+        match s.strip_suffix('0') {
+            Some(t) => t.to_string(),
+            None => s,
+        }
     }
 }
 
@@ -90,7 +100,10 @@ mod tests {
     #[test]
     fn escapes_what_a_device_chose() {
         assert_eq!(esc("a <b> & \"c\""), "a &lt;b&gt; &amp; &quot;c&quot;");
-        assert_eq!(esc("lease&#39;name"), "lease&#39;name&#39;", "a quote is not markup");
+        // The point of the case is the apostrophe: a `'` is a quote, not markup, so it becomes
+        // `&#39;`. A `&` already in the device's own text is *still* escaped to `&amp;` — the
+        // first assertion pins that, so the `&` here cannot stay raw (`lease&amp;#39;name`).
+        assert_eq!(esc("lease&#39;name"), "lease&amp;#39;name", "a quote is not markup");
     }
 
     #[test]
@@ -110,9 +123,12 @@ mod tests {
 
     #[test]
     fn a_median_is_not_a_mean() {
-        // The one bad night is the point: the mean would say 20.8, the median says 3.
+        // The one bad night is the point: the mean is dragged to 42.8 by the 200, while the
+        // median of the sorted [2,3,4,5,200] is the middle value, 4, which the outlier does not
+        // move. (An earlier comment claimed "mean 20.8, median 3", which is neither number for
+        // this data — the assertion now states the arithmetic the function actually performs.)
         let v = [3.0, 4.0, 200.0, 5.0, 2.0];
-        assert_eq!(median(&v), Some(3.0));
+        assert_eq!(median(&v), Some(4.0), "the outlier moves the mean, not the middle value");
         assert_eq!(median(&[1.0, 2.0, 3.0, 4.0]), Some(2.5), "an even set averages the middle pair");
         assert_eq!(median(&[]), None, "no nights is not a baseline of zero");
     }
