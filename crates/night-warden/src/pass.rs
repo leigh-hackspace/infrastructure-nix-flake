@@ -223,7 +223,7 @@ pub fn report(f: &Finding) -> bool {
     f.changed || f.state != "ok" || f.drift
 }
 
-pub fn rule_of(rows: &Rows, f: &Finding) -> &crate::rules::Rule {
+pub fn rule_of<'a>(rows: &'a Rows, f: &Finding) -> &'a crate::rules::Rule {
     rows.rules.iter().find(|r| r.id == f.rule).unwrap_or_else(|| rows.rules.first().unwrap_or_else(|| unreachable!("the table has at least one rule")))
 }
 

@@ -48,7 +48,7 @@ pub fn server(args: &Args) -> mcp::Server {
             }
             Ok(json::emit(&json::object(vec![
                 ("served".into(), json::string("the last pass, from the state file".to_string())),
-                ("pass", json::object(vec![
+                ("pass".into(), json::object(vec![
                     ("askedUnix".into(), json::number_from_int(doc.pass.asked_unix)),
                     ("durationMs".into(), json::number_from_int(doc.pass.duration_ms)),
                     ("rulesAsked".into(), json::number_from_int(doc.pass.rules_asked)),
@@ -142,7 +142,7 @@ where
 }
 
 /// One body on stdin, one on stdout. A tool failure is `isError: true`, not a JSON-RPC error:
-//! a model that gets an error object cannot see what the tool said about why it failed.
+/// a model that gets an error object cannot see what the tool said about why it failed.
 pub fn answer(args: &Args, body: &str) -> Option<String> {
     server(args).handle(body)
 }

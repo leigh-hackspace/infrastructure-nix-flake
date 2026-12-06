@@ -22,6 +22,7 @@ use crate::util;
 use common_http as http;
 use common_json::{self as json, Json};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -230,7 +231,7 @@ pub fn ask(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> Finding {
 }
 
 fn decide(cmp: &str, threshold: &str, value: Option<f64>, text: &str) -> bool {
-    let want = threshold.parse::<f64>();
+    let want = threshold.parse::<f64>().ok();
     match cmp {
         "lt" => value.map(|v| v < want.unwrap_or(f64::INFINITY)).unwrap_or(false),
         "gt" => value.map(|v| v > want.unwrap_or(f64::NEG_INFINITY)).unwrap_or(false),
@@ -317,7 +318,7 @@ fn ask_leases(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f6
         Ok(d) => d,
         Err(e) => return ("quiet".to_string(), None, format!("{rule}: {e}", rule = rule.id)),
     };
-    let leases = doc.get("leases").and_then(|j| j.as_array()).cloned().unwrap_or_default();
+    let leases = doc.get("leases").and_then(|j| j.as_array()).map(<[Json]>::to_vec).unwrap_or_default();
     match rule.metric.as_str() {
         "unpinnedMac" => {
             let odd: Vec<String> = leases.iter().filter_map(|l| {
@@ -327,7 +328,7 @@ fn ask_leases(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f6
             (if odd.is_empty() { "ok" } else { "fail" }.to_string(), Some(odd.len() as f64), if odd.is_empty() { format!("{} lease(s), every MAC in {}", leases.len(), rule.source) } else { format!("lease MAC not in {}: {}", rule.source, odd.join("; ")) })
         }
         "poolPct" => {
-            let nets = doc.get("nets").and_then(|j| j.as_array()).cloned().unwrap_or_default();
+            let nets = doc.get("nets").and_then(|j| j.as_array()).map(<[Json]>::to_vec).unwrap_or_default();
             let top = nets.iter().filter_map(|n| n.get("pct").and_then(|j| j.as_f64())).fold(0.0f64, f64::max);
             ("ok".to_string(), Some(top), format!("the fullest pool is at {top:.1}% ({} lease(s) across {} net(s))", leases.len(), nets.len()))
         }
@@ -365,7 +366,7 @@ fn ask_units(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64
         Ok(d) => d,
         Err(e) => return ("quiet".to_string(), None, format!("{rule}: {e}", rule = rule.id)),
     };
-    let units = doc.get("units").and_then(|j| j.as_array()).cloned().unwrap_or_default();
+    let units = doc.get("units").and_then(|j| j.as_array()).map(<[Json]>::to_vec).unwrap_or_default();
     let failed: Vec<String> = units.iter().filter(|u| u.get("active").and_then(|j| j.as_str()) == Some("failed")).map(|u| u.get("name").and_then(|j| j.as_str()).unwrap_or("?").to_string()).collect();
     let timeout = units.iter().filter(|u| u.get("timeoutS").and_then(|j| j.as_f64()).unwrap_or(90.0) > rule.threshold.parse::<f64>().unwrap_or(90.0)).count();
     let value = match rule.metric.as_str() {
@@ -387,7 +388,7 @@ fn ask_power(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64
     };
     let row = match doc.get("servers").and_then(|j| j.as_object()).and_then(|o| o.get(&rule.subject)) {
         Some(r) => r,
-        None => return ("quiet".to_string(), None, format!("{} does not answer for {rule} — no row, not an empty row", rule.url)),
+        None => return ("quiet".to_string(), None, format!("{} does not answer for {} — no row, not an empty row", rule.url, rule.id)),
     };
     let detail = match rule.metric.as_str() {
         "verdict" => row.get("verdict").and_then(|j| j.as_str()).unwrap_or("").to_string(),
@@ -417,7 +418,7 @@ fn ask_prom(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64>
     let sample = prom::value_for(&samples, &rule.metric, &rule.subject);
     match sample {
         Some(s) => ("ok".to_string(), Some(s.value), format!("{} = {} ({})", rule.metric, util::num(s.value), s.labels.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))),
-        None => ("quiet".to_string(), None, format!("{rule}: the exporter never published {}; absent is not zero", rule.metric)),
+        None => ("quiet".to_string(), None, format!("{}: the exporter never published {}; absent is not zero", rule.id, rule.metric)),
     }
 }
 

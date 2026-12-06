@@ -92,7 +92,10 @@ pub fn route(args: &Args, req: &Request, token: &str) -> (String, String, String
                 Err(_) => format!("no report for {day} at {p}\n"),
             }
         }
-        "/api/plan" => json::emit(&crate::rules::plan_json_json(args), 0),
+        "/api/plan" => match crate::rules::load(&args.rows) {
+            Ok(rows) => json::emit(&crate::rules::plan_json(&rows, &args.allowed_tiers(&rows.tiers)), 0),
+            Err(e) => json::emit(&json::object(vec![("error".into(), json::string(e))]), 0),
+        },
         _ => "Not found. Try /, /api/status, /api/journal, /api/history, /api/report, /api/plan, /metrics, /health.\n".to_string(),
     };
     let content_type = if path.starts_with("/api/") || path == "/metrics" { "application/json; charset=utf-8" } else { "text/html; charset=utf-8" };

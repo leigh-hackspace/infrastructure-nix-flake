@@ -164,6 +164,12 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
 }
 
 impl Args {
+    /// The mode switch's entry point, spelled as an associated function so a caller writes
+    /// `Args::parse(argv)`; the body is the free `parse`, the single definition.
+    pub fn parse(argv: &[String]) -> Result<Args, String> {
+        parse(argv)
+    }
+
     /// Read the token once, at start-up. Nothing in this crate prints it: the value is
     /// needed to *send* it, and a crate that prints what it sends is a crate that puts a
     /// credential in a journal.

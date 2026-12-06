@@ -246,15 +246,15 @@ pub fn load(path: &str) -> Result<Rows, String> {
     Ok(rows)
 }
 
-pub fn find_rule(rows: &Rows, id: &str) -> Option<&Rule> {
+pub fn find_rule<'a>(rows: &'a Rows, id: &str) -> Option<&'a Rule> {
     rows.rules.iter().find(|r| r.id == id)
 }
 
-pub fn find_action(rows: &Rows, id: &str) -> Option<&Action> {
+pub fn find_action<'a>(rows: &'a Rows, id: &str) -> Option<&'a Action> {
     rows.actions.iter().find(|a| a.id == id)
 }
 
-pub fn wake_for(rows: &Rows, name: &str) -> Option<&Wake> {
+pub fn wake_for<'a>(rows: &'a Rows, name: &str) -> Option<&'a Wake> {
     rows.wake.iter().find(|w| w.name == name)
 }
 

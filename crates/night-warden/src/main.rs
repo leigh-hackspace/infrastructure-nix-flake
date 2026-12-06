@@ -25,10 +25,6 @@ mod store;
 mod util;
 
 use crate::args::{Args, Mode, USAGE};
-use crate::ask;
-use crate::rules;
-use crate::serve;
-use crate::store;
 
 use std::io::Read;
 

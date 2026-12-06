@@ -31,7 +31,7 @@ use common_json::Json;
 pub fn page(args: &Args) -> String {
     let state = store::read_json(&args.state);
     let narrative = Narrative::read(args);
-    let progress = Progress::read(args);
+    let progress = Progress::read(args).unwrap_or_default();
     let day = common_ctime::epoch_date(common_ctime::now_unix());
     let journal = store::read_lines(&args.journal, &store::JOURNAL_PREFIX, &day, 300);
     let now = common_ctime::now_unix();

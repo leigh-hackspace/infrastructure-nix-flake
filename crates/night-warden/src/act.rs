@@ -226,7 +226,7 @@ mod tests {
         Rule { id: "power/services1".into(), family: "power".into(), subject: "services1".into(), source: "test".into(), url: "http://x/api/servers".into(), metric: "verdict".into(), severity: "warn".into(), action: "wake/services1".into(), gate: true, cmp: "eq".into(), threshold: "answered".into(), note: String::new() }
     }
 
-    fn gate(tiers: &[String], token: &str, dry: bool, today: u64, pass: u64) -> Gate<'_> {
+    fn gate<'a>(tiers: &[String], token: &'a str, dry: bool, today: u64, pass: u64) -> Gate<'a> {
         Gate { tiers: tiers.to_vec(), dry_run: dry, token, journal_today: today, pass_actions: pass }
     }
 
