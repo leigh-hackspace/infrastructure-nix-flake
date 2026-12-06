@@ -10,6 +10,10 @@ initrd*/
 tmp/
 result-fd
 /result
+# `nix build` numbers its output link when `result` is taken (result-1, result-2, …),
+# and one of them was committed by accident in cb60278 — a store-path symlink in the
+# tree is never wanted, at any name.
+/result-*
 
 # The cargo workspace's build output: crates/ is one cargo workspace (see
 # crates/Cargo.toml), so cargo writes a single target/ there rather than one per
