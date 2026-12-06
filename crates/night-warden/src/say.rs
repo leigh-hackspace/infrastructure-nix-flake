@@ -122,7 +122,7 @@ pub fn should_call(args: &Args, changed: bool) -> bool {
 pub fn build_body(rows: &Rows, args: &Args, prompt: &str) -> String {
     json::emit(
         &json::object(vec![
-            ("model".into(), json::string(rows.llm.model.clone())),
+            ("model".into(), json::string(rows.declared_models.first().cloned().unwrap_or_else(|| "default".to_string()))),
             ("messages".into(), json::array(vec![json::object(vec![
                 ("role".into(), json::string("system".to_string())),
                 ("content".into(), json::string(prompt.to_string())),
@@ -140,7 +140,7 @@ pub fn build_body(rows: &Rows, args: &Args, prompt: &str) -> String {
 /// of a 502 is the only thing that says which upstream died. `common_http` cannot be used — it
 /// refuses `https` by design, and every engine base on this network is a front-door `*.int`
 /// name that injects the key.
-pub fn chat(args: &Args, rows: &Rows, prompt: &str) -> Result<String, String> {
+pub fn chat(args: &Args, rows: &Rows, prompt: &str) -> Result<(String, String), String> {
     if args.no_llm {
         return Err("the model is off (--no-llm)".to_string());
     }
@@ -172,7 +172,11 @@ pub fn chat(args: &Args, rows: &Rows, prompt: &str) -> Result<String, String> {
     if content.is_empty() {
         return Err(format!("{route}: answered {} with no content", f.code));
     }
-    Ok(content)
+    // The model id is the hub's answer, not a declaration: `common/night-warden-rules.nix`'s header
+    // says no model id appears in the table, so the pass records what it was *told*. An empty
+    // `model` here means the engine replied without naming one — recorded as empty, never guessed.
+    let model = doc.get("model").and_then(|j| j.as_str()).unwrap_or_default().to_string();
+    Ok((content, model))
 }
 
 /// A model's proposal, checked against the table. This is the boundary: the model names an id,
@@ -194,7 +198,7 @@ mod tests {
         r.hostname = "services4".into();
         r.budget.prompt_version = "night-warden/1".into();
         r.tiers = vec!["observe".into(), "wake".into()];
-        r.llm.model = "lfm3".into();
+        r.declared_models = vec!["lfm3".into()];
         r.llm.order = vec!["llm-hub".into()];
         r.llm.bases.insert("llm-hub".into(), "https://llm.int.leighhack.org/v1".into());
         r.actions.push(crate::rules::Action { id: "wake/services1".into(), tier: "wake".into(), target: "services1".into(), url: "http://10.3.1.1:8091/api/wake/services1".into(), unit: String::new(), reason: "declared wake MAC".into() });

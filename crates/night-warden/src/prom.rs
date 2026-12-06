@@ -77,11 +77,15 @@ fn parse_labels(body: &str) -> BTreeMap<String, String> {
             value.push(c);
         }
         labels.insert(key.to_string(), value);
-        // `chars` has already moved past the separator, whatever it was.
-        rest = match chars.next() {
-            Some(_) => chars.as_str().to_string(),
-            None => break,
-        };
+        // `chars` borrows `tail`, which borrows `rest`, so `rest` cannot be reassigned from
+        // `chars.as_str()` while that borrow is live. `chars.as_str()`'s length gives the byte
+        // offset past the separator; `rest` is then sliced from the *original* `rest`, after the
+        // borrow of `chars` has ended at the close of this block.
+        let consumed = tail.len() - chars.as_str().len();
+        if chars.next().is_none() {
+            break;
+        }
+        rest = &tail[consumed + 1..];
     }
     labels
 }

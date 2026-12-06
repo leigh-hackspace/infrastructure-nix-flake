@@ -159,7 +159,7 @@ pub fn load(path: &str) -> Result<Rows, String> {
         hosts: doc
             .get("hosts")
             .and_then(|j| j.as_object())
-            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())))
+            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
             .unwrap_or_default(),
         macs: str_map(&doc, "macs"),
         declared_models: str_list(&doc, "declaredModels"),
@@ -297,7 +297,7 @@ pub fn plan_json(rows: &Rows, allowed: &[String]) -> String {
             ("actions".into(), actions),
             ("tiers".into(), json::string_array(rows.tiers.clone())),
             ("allowedTiers".into(), json::string_array(allowed.to_vec())),
-            ("wakeTargets".into(), json::string_array(rows.wake.iter().map(|w| w.name.clone()).collect())),
+            ("wakeTargets".into(), json::string_array(rows.wake.iter().map(|w| w.name.clone()).collect::<Vec<String>>())),
             ("budget".into(), json::object(vec![
                 ("maxLlmCalls".into(), json::number_from_int(rows.budget.max_llm_calls)),
                 ("maxTokens".into(), json::number_from_int(rows.budget.max_tokens)),

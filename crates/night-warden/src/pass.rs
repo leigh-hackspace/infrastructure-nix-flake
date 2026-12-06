@@ -28,7 +28,7 @@
 
 use crate::act::{self, Gate};
 use crate::args::Args;
-use crate::ask::{ask, Ctx, Reader, Resolver, SystemResolver};
+use crate::ask::{ask, Ctx, Reader, SystemResolver};
 use crate::drift;
 use crate::rules::Rows;
 use crate::say;
@@ -98,9 +98,11 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
         let called_unix = common_ctime::now_unix();
         let call_started = std::time::Instant::now();
         match say::chat(args, rows, &prompt) {
-            Ok(text) => {
+            Ok((text, model)) => {
                 let mut n = say::parse_reply(&text);
-                n.model = rows.llm.model.clone();
+                // The model id is what the hub reported, not a value the table declares
+                // (`common/night-warden-rules.nix`'s header: "No model id appears in this file").
+                n.model = model;
                 n.route = rows.llm.order.first().cloned().unwrap_or_default();
                 n.prompt_version = rows.budget.prompt_version.clone();
                 n.called_unix = called_unix;
@@ -126,7 +128,9 @@ pub fn run(args: &Args, rows: &Rows) -> Result<(), String> {
                 n.called_unix = called_unix;
                 n.elapsed_ms = call_started.elapsed().as_millis();
                 n.prompt_version = rows.budget.prompt_version.clone();
-                n.model = rows.llm.model.clone();
+                // The failed call named no model: recorded as empty, which is "nothing was told",
+                // never a guess at the route's model id.
+                n.model = String::new();
                 n.route = rows.llm.order.first().cloned().unwrap_or_default();
                 n
             }

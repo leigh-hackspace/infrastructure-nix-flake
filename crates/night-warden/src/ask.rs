@@ -290,7 +290,7 @@ fn ask_clock(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64
     (
         "ok".to_string(),
         Some(second as f64),
-        format!("{first} ms then {second} ms from {}; the median of the nights that made this normal is what says whether {second} is what this box is", util::one_line(&rule.url, 120), second),
+        format!("{first} ms then {second} ms from {}; the median of the nights that made this normal is what says whether {second} is what this box is", util::one_line(&rule.url, 120)),
     )
 }
 
@@ -536,7 +536,7 @@ mod tests {
     }
 
     fn ctx(f: &Fixture) -> Ctx<'_> {
-        Ctx { args: &f.args, rows: &f.rows, prev: &f.prev, now: 1_796_472_000, llm_calls: 0, resolver: f.resolver }
+        Ctx { args: &f.args, rows: &f.rows, prev: &f.prev, now: 1_796_472_000, llm_calls: 0, resolver: &f.resolver }
     }
 
     #[test]

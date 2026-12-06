@@ -49,17 +49,17 @@ pub fn serve(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-pub fn route(args: &Args, req: &Request, token: &str) -> (String, String, String) {
+pub fn route(args: &Args, req: &Request, token: &str) -> (u16, String, String) {
     let path = req.path().to_string();
     if path == "/health" {
-        return ("200".into(), "text/plain; charset=utf-8".into(), "ok\n".into());
+        return (200, "text/plain; charset=utf-8".into(), "ok\n".into());
     }
     if path == "/metrics" {
-        return ("200".into(), "text/plain; charset=utf-8".into(), metrics(args));
+        return (200, "text/plain; charset=utf-8".into(), metrics(args));
     }
     let who = identity(req, token);
     if who.is_none() {
-        return ("401".into(), "text/plain; charset=utf-8".into(), "night-warden needs X-WEBAUTH-USER from the front door, or X-Warden-Token\n".into());
+        return (401, "text/plain; charset=utf-8".into(), "night-warden needs X-WEBAUTH-USER from the front door, or X-Warden-Token\n".into());
     }
     let day = query_or(req, "day", &common_ctime::epoch_date(common_ctime::now_unix()));
     let body = match path.as_str() {
@@ -76,8 +76,8 @@ pub fn route(args: &Args, req: &Request, token: &str) -> (String, String, String
             json::emit(
                 &json::object(vec![
                     ("rule".into(), json::string(rule.clone())),
-                    ("days".into(), json::number_from_int(days as i64)),
-                    ("nights".into(), json::number_from_int(values.len() as i64)),
+                    ("days".into(), json::number_from_int(days)),
+                    ("nights".into(), json::number_from_int(values.len() as u64)),
                     ("median".into(), match util::median(&values) { Some(m) => json::number_from_f64(m), None => json::null() }),
                     ("values".into(), json::array(values.iter().map(|v| json::number_from_f64(*v)).collect())),
                     ("baseline".into(), json::boolean(!values.is_empty())),
@@ -92,8 +92,10 @@ pub fn route(args: &Args, req: &Request, token: &str) -> (String, String, String
                 Err(_) => format!("no report for {day} at {p}\n"),
             }
         }
+        // `plan_json` returns an already-emitted JSON string, so it is the body verbatim —
+        // re-wrapping it in `json::emit(&String)` is a type error and would double-encode.
         "/api/plan" => match crate::rules::load(&args.rows) {
-            Ok(rows) => json::emit(&crate::rules::plan_json(&rows, &args.allowed_tiers(&rows.tiers)), 0),
+            Ok(rows) => crate::rules::plan_json(&rows, &args.allowed_tiers(&rows.tiers)),
             Err(e) => json::emit(&json::object(vec![("error".into(), json::string(e))]), 0),
         },
         _ => "Not found. Try /, /api/status, /api/journal, /api/history, /api/report, /api/plan, /metrics, /health.\n".to_string(),
@@ -102,9 +104,9 @@ pub fn route(args: &Args, req: &Request, token: &str) -> (String, String, String
     if path.starts_with("/api/") && content_type == "text/html; charset=utf-8" {
         // The report is markdown, not JSON: the page and the file on disk are the same document,
         // and re-encoding it as JSON would be a second thing to keep in agreement.
-        return ("200".into(), "text/markdown; charset=utf-8".into(), body);
+        return (200, "text/markdown; charset=utf-8".into(), body);
     }
-    ("200".into(), content_type.to_string(), body)
+    (200, content_type.to_string(), body)
 }
 
 pub fn identity(req: &Request, token: &str) -> Option<String> {
@@ -144,7 +146,7 @@ pub fn status_json(args: &Args) -> String {
                 ("promptVersion".into(), json::string(state.pass.prompt_version.clone())),
                 ("llmCalled".into(), json::boolean(state.pass.llm_called)),
             ])),
-            ("progress", progress),
+            ("progress".into(), progress),
             ("findings", json::array(state.findings.iter().map(|f| f.to_json()).collect())),
         ]),
         0,
@@ -202,9 +204,9 @@ mod tests {
     #[test]
     fn health_and_metrics_answer_without_a_credential_and_the_page_does_not() {
         let a = args();
-        assert_eq!(route(&a, &req("/health", &[]), "t").0, "200");
-        assert_eq!(route(&a, &req("/metrics", &[]), "t").0, "200");
-        assert_eq!(route(&a, &req("/", &[]), "t").0, "401");
+        assert_eq!(route(&a, &req("/health", &[]), "t").0, 200);
+        assert_eq!(route(&a, &req("/metrics", &[]), "t").0, 200);
+        assert_eq!(route(&a, &req("/", &[]), "t").0, 401);
     }
 
     #[test]
@@ -220,10 +222,11 @@ mod tests {
     fn a_route_that_does_not_exist_says_what_does() {
         let a = args();
         let (status, _, body) = route(&a, &req("/api/nope", &[("x-webauth-user", "leigh")]), "t");
-        assert_eq!(status, "401") // no credential, so the route is not even reached
-            ;
+        // `x-webauth-user` *is* a credential, so the route is reached and answers 200; a request
+        // with no credential is the 401 case, asserted separately below.
+        assert_eq!(status, 200);
         let (status2, _, body2) = route(&a, &req("/api/nope", &[("x-warden-token", "t")]), "t");
-        assert_eq!(status2, "200", "the house style answers an unknown path with the list of known ones, not a bare 404");
+        assert_eq!(status2, 200, "the house style answers an unknown path with the list of known ones, not a bare 404");
         assert!(body2.contains("Try /"));
         assert!(body.contains("X-WEBAUTH-USER"));
     }

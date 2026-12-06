@@ -29,7 +29,7 @@ use crate::util;
 use common_json::Json;
 
 pub fn page(args: &Args) -> String {
-    let state = store::read_json(&args.state);
+    let state = store::State::from_json(&store::read_json(&args.state));
     let narrative = Narrative::read(args);
     let progress = Progress::read(args).unwrap_or_default();
     let day = common_ctime::epoch_date(common_ctime::now_unix());
@@ -45,8 +45,8 @@ pub fn page(args: &Args) -> String {
 
     panel(&mut out, "Now", &now_panel(&progress, now));
     panel(&mut out, "Headline", &headline(&narrative));
-    findings_table(&mut out, "What it found", &findings(&state));
-    serious_table(&mut out, "What it cannot fix", &findings(&state));
+    findings_table(&mut out, "What it found", &state.findings);
+    serious_table(&mut out, "What it cannot fix", &state.findings);
     action_table(&mut out, "What it did", &journal, "action");
     proposal_table(&mut out, &narrative, args, rows_ref(args));
     provenance(&mut out, &narrative, &progress, args);
@@ -88,11 +88,7 @@ fn headline(n: &Narrative) -> String {
     s
 }
 
-fn findings(state: &Json) -> Vec<Json> {
-    state.get("findings").and_then(|j| j.as_array()).cloned().unwrap_or_default()
-}
-
-fn findings_table(out: &mut String, title: &str, rows: &[Json]) {
+fn findings_table(out: &mut String, title: &str, rows: &[store::Finding]) {
     out.push_str(&format!("<div class=\"panel\"><h2>{title}</h2>"));
     if rows.is_empty() {
         out.push_str("<p class=\"quiet\">nothing reported</p></div>");
@@ -100,23 +96,22 @@ fn findings_table(out: &mut String, title: &str, rows: &[Json]) {
     }
     out.push_str("<table><tr><th>rule</th><th>state</th><th>value</th><th>baseline</th><th>fact</th><th>source</th></tr>");
     for f in rows {
-        let state_s = f.get("state").and_then(|j| j.as_str()).unwrap_or("");
         out.push_str(&format!(
             "<tr><td><code>{}</code></td><td class=\"{}\">{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"muted\">{}</td></tr>",
-            util::esc(f.get("rule").and_then(|j| j.as_str()).unwrap_or("")),
-            class_for(state_s),
-            util::esc(state_s),
-            value_of(f.get("value")),
-            value_of(f.get("baseline")),
-            util::esc(&detail(f)),
-            util::esc(f.get("source").and_then(|j| j.as_str()).unwrap_or("")),
+            util::esc(&f.rule),
+            class_for(&f.state),
+            util::esc(&f.state),
+            value_of(f.value),
+            value_of(f.baseline),
+            util::esc(&f.detail),
+            util::esc(&f.source),
         ));
     }
     out.push_str("</table></div>");
 }
 
-fn serious_table(out: &mut String, title: &str, rows: &[Json]) {
-    let serious: Vec<&Json> = rows.iter().filter(|f| matches!(f.get("severity").and_then(|j| j.as_str()).unwrap_or(""), "warn" | "error" | "critical")).collect();
+fn serious_table(out: &mut String, title: &str, rows: &[store::Finding]) {
+    let serious: Vec<&store::Finding> = rows.iter().filter(|f| matches!(f.severity.as_str(), "warn" | "error" | "critical")).collect();
     out.push_str(&format!("<div class=\"panel\"><h2>{title}</h2>"));
     if serious.is_empty() {
         out.push_str("<p class=\"quiet\">nothing above what this run is allowed to act on</p></div>");
@@ -126,10 +121,10 @@ fn serious_table(out: &mut String, title: &str, rows: &[Json]) {
     for f in serious {
         out.push_str(&format!(
             "<tr><td><code>{}</code></td><td class=\"warn\">{}</td><td>{}</td><td>{}</td></tr>",
-            util::esc(f.get("rule").and_then(|j| j.as_str()).unwrap_or("")),
-            util::esc(f.get("severity").and_then(|j| j.as_str()).unwrap_or("")),
-            util::esc(&detail(f)),
-            util::esc(f.get("action").and_then(|j| j.as_str()).unwrap_or("observe")),
+            util::esc(&f.rule),
+            util::esc(&f.severity),
+            util::esc(&f.detail),
+            util::esc(&f.action),
         ));
     }
     out.push_str("</table></div>");
@@ -239,9 +234,11 @@ mod tests {
 
     #[test]
     fn a_value_that_was_never_measured_is_not_printed_as_zero() {
-        assert_eq!(value_of(Some(&Json::Null)), "no baseline yet");
-        assert_eq!(value_of(None), "—");
-        assert_eq!(value_of(Some(&Json::Num(0.0))), "0");
+        // `None` is "no baseline yet", and `Some(0.0)` is a measured zero — the two must not
+        // collapse, which is the whole point of `value_of` taking `Option<f64>` and not a `Json`.
+        assert_eq!(value_of(None), "no baseline yet");
+        assert_eq!(value_of(Some(0.0)), "0");
+        assert_eq!(value_of(Some(42.0)), "42");
     }
 
     #[test]
