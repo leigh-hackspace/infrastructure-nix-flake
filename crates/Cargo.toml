@@ -53,6 +53,7 @@ resolver = "2"
 members = [
   # shared libraries
   "common-rs/build-spa",
+  "common-rs/ctime",
   "common-rs/http",
   "common-rs/json",
   "common-rs/llm",
@@ -74,6 +75,7 @@ members = [
   "moonraker-exporter",
   "netd",
   "network-status",
+  "night-warden",
   "pi-agent-sync",
   "slack-agent",
   "status-dashboard",

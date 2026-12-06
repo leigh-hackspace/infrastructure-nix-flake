@@ -759,6 +759,21 @@
       # which is the failure `common/check-census-rows.nix`'s header argues for refusing.
       census-rows = asCheck "census-rows" (import ./common/check-census-rows.nix);
 
+      # The Night Warden's rule table and action table as rendered from the tables: a rule that can
+      # only ever answer `ok` (a source that yields nothing for the box), a rule URL outside the
+      # network's own prefixes, a `file://` rule naming a path no module renders, a wake row that is a
+      # reservation MAC rather than the physical NIC's, a restart action whose unit is on its own deny
+      # list, and a rule that grants itself a verb. Pure evaluation, so it runs on the router, which is
+      # the machine `docs/nix-dev-workflow.md` refuses a build on — the same reason `census-rows` is
+      # here (`common/check-warden-rules.nix`'s header owns the argument).
+      night-warden-rules = asCheck "night-warden-rules" (import ./common/check-warden-rules.nix);
+
+      # Every native member's calls into the shared crates (`json::`, `http::`, `llm::`, `service::`,
+      # `web::`, `mcp::`, `ctime::`) against those crates' `pub fn` arities — a signature moved under a
+      # caller is refused here, on the box that has no `cargo` (AGENTS.md rule 22), rather than only at
+      # the deploy that builds. Pure evaluation (`common/check-crate-apis.nix`), so it runs on `gw`.
+      crate-apis = asCheck "crate-apis" (import ./common/check-crate-apis.nix);
+
       # gw's netd configuration as rendered from the tables: the projection drops
       # nothing (a VLAN range with no pool, a front-door name with no record, a
       # reservation with no identifier).  Pure evaluation, so it runs on the router

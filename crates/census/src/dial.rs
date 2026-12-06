@@ -259,79 +259,14 @@ fn first_pem_block(text: &str) -> Option<String> {
 
 /// `Nov 30 12:00:00 2026 GMT` → whole seconds since the epoch.
 ///
-/// `days_from_civil` is Howard Hinnant's algorithm (the same one `gmtime` implements):
-/// integer-only, no timezone database, and correct across the 1583..9999 range — which is
-/// more than enough for a certificate, and cheaper than a date crate in the workspace
-/// lock. GMT is assumed because that is what `-enddate` prints.
-pub fn parse_gmt(value: &str) -> Option<u64> {
-    let parts: Vec<&str> = value.split_whitespace().collect();
-    if parts.len() != 5 || parts[4] != "GMT" {
-        return None;
-    }
-    let month = month(parts[0])?;
-    let day: u64 = parts[1].parse().ok()?;
-    let clock: Vec<u64> = parts[2].split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-    let year: i64 = parts[3].parse().ok()?;
-    if clock.len() != 3 {
-        return None;
-    }
-    let days = days_from_civil(year, month, day);
-    Some((days as u64) * 86_400 + clock[0] * 3600 + clock[1] * 60 + clock[2])
-}
+/// The calendar half of this module lives in `crates/common-rs/ctime`, because a second
+/// crate needs the same day-name maths (`crates/night-warden` names its day files the way
+/// `history.rs` names these) and AGENTS.md rule 2 does not allow a second copy. Re-exported
+/// under the names this file already used, so census's call sites read unchanged; the tests
+/// moved with the functions, to the crate that owns them.
+pub use common_ctime::{days_from_civil, epoch_date, parse_gmt};
 
-fn month(name: &str) -> Option<u32> {
-    Some(match name {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
-    })
-}
 
-/// Days between 1970-01-01 and `y-m-d`, for `y` in 1..9999 (Howard Hinnant, `civil_from_days`' inverse).
-pub(crate) fn days_from_civil(y: i64, m: u32, d: u64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (m as i64 + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// Whole seconds since the epoch → `YYYY-MM-DD`, UTC.
-///
-/// `civil_from_days` is Hinnant's `days_from_civil` inverse, so the two agree by
-/// construction and `epoch_date(parse_gmt(x)) == x`'s date half is a testable pair. Used
-/// for a certificate's evidence line, where "valid until 2027-01-15" is actionable and
-/// "valid for 40 d" is not — the row carries both.
-pub fn epoch_date(unix: u64) -> String {
-    let z = (unix as i64) / 86_400 + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    // The inverse of `days_from_civil`'s `doy`, term for term: `days_from_civil` builds
-    // `doe = yoe*365 + yoe/4 - yoe/100 + doy`, so `doy` is `doe` minus that year part.
-    // (Hinnant's `civil_from_days` writes the same quantity as `doe - (153*yoe+2)/5`
-    // under a different era decomposition; spelling out the inverse of *this* file's
-    // forward function is what makes `epoch_date(parse(x)) == x`'s date half true.)
-    let doy = doe - (yoe * 365 + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}")
-}
 
 /// The address list a name's declared set can be compared against, normalised the same
 /// way for both sides of a comparison: parsed and re-emitted by `IpAddr`, so `2001:08b0:…`
@@ -372,27 +307,6 @@ mod tests {
         assert!(matches!(connect("nope", 22, Duration::from_secs(1)), Tcp::Failed(_)));
     }
 
-    #[test]
-    fn days_from_civil_matches_known_epochs() {
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2000, 1, 1), 10_957);
-        assert_eq!(days_from_civil(2024, 2, 29), 19_782, "a leap day");
-        assert_eq!(days_from_civil(2023, 3, 1), 19_417, "the day after a non-leap Feb");
-        assert_eq!(days_from_civil(2026, 12, 3), 20_790);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017, "the century leap-year rule");
-        assert_eq!(days_from_civil(1900, 3, 1), -25_508, "and the exception to it");
-    }
-
-    #[test]
-    fn parses_an_openssl_enddate() {
-        assert_eq!(parse_gmt("Jan  1 00:00:00 1970 GMT"), Some(0));
-        assert_eq!(parse_gmt("Dec 31 23:59:59 2099 GMT"), Some(4_102_444_799));
-        // `Dec  5` (two spaces, a right-aligned day) splits the same way.
-        assert_eq!(parse_gmt("Dec  5 12:00:00 2026 GMT"), Some(1_796_472_000));
-        assert_eq!(parse_gmt("Nov 30 12:00:00 2026 GMT"), Some(1_796_040_000));
-        assert_eq!(parse_gmt("30 Nov 2026"), None, "not the openssl form");
-        assert_eq!(parse_gmt("Nov 30 12:00:00 2026 UTC"), None, "not GMT");
-    }
 
     #[test]
     fn takes_the_leaf_pem_block_and_not_the_chain() {
@@ -419,27 +333,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn epoch_date_round_trips_the_civil_functions() {
-        assert_eq!(epoch_date(0), "1970-01-01");
-        assert_eq!(epoch_date(10_957 * 86_400), "2000-01-01");
-        assert_eq!(epoch_date(20_790 * 86_400), "2026-12-03");
-        assert_eq!(epoch_date(1_796_040_000), "2026-11-30");
-        assert_eq!(epoch_date(4_102_444_799), "2099-12-31");
-        // The pair is the test: parse a date, render it back, and it is the same day.
-        for secs in [0u64, 1_000_000_000, 1_796_040_000, 4_102_444_799] {
-            let day = (secs as i64) / 86_400;
-            assert_eq!(
-                days_from_civil(
-                    epoch_date(secs)[0..4].parse().unwrap(),
-                    epoch_date(secs)[5..7].parse().unwrap(),
-                    epoch_date(secs)[8..10].parse().unwrap(),
-                ),
-                day,
-                "{secs}"
-            );
-        }
-    }
 
     #[test]
     fn an_ipv6_literal_is_bracketed_before_it_reaches_an_addr_port_argument() {

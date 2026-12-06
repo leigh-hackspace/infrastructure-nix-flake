@@ -53,6 +53,15 @@
     # box runs it.
     ./census.nix
 
+    # `services.night-warden` — the same tables as a *rule table*, asked once a night instead of every
+    # five minutes, with the actions the action table allows, the verification read that says whether an
+    # action fixed anything, and the narrative a model wrote when something changed. The census proves a
+    # box agrees with the tables; this is the half that acts on what it finds, so the tiers, the deny
+    # list, the caps and the change gate are all decided in `common/night-warden-rules.nix` and guarded
+    # by `common/check-warden-rules.nix`. `crates/night-warden/README.md` owns the order of a pass and
+    # what each state word does not mean.
+    ./night-warden.nix
+
     # Qwen4-35B-A3B on llama.cpp, CPU-only, on :8093.  This is the box's first *service* role,
     # and it is here because the alternative is a 32 GiB machine that runs nothing: the module's
     # header owns the measured hardware that makes it a trade of quality for "it runs" (no

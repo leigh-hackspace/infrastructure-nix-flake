@@ -180,6 +180,71 @@ pub fn fetch(curl: &str, url: &str, timeout_s: u64) -> Fetched {
     }
 }
 
+/// POST one URL with the **same** flag set as [`fetch`].
+///
+/// It lives here rather than in the caller because the flag set is the fact, not the method:
+/// `-w '\n%{http_code}'` and no `--fail` is what makes the body of a 502 readable, and the body
+/// of a 502 is the only thing that says which upstream died. A second copy of that in a second
+/// caller is how two callers disagree about whether a failed call was an HTTP error or a process
+/// error — and only one of those is a fact about the network.
+///
+/// `common_http` cannot be used for this: it refuses `https` by design, and every engine base
+/// on this network is a front-door `*.int` name whose row injects the key. So the TLS half of
+/// an agent's work goes through curl, and it goes through *this* curl call, in one place.
+pub fn post(curl: &str, url: &str, body: &str, timeout_s: u64) -> Fetched {
+    let out = Command::new(curl)
+        .args([
+            "-sS",
+            "-m",
+            &timeout_s.to_string(),
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-X",
+            "POST",
+            "-d",
+            body,
+            url,
+        ])
+        .output();
+    match out {
+        Err(e) => Fetched {
+            body: String::new(),
+            code: "000".into(),
+            error: Some(format!("{curl} could not start: {e}")),
+        },
+        Ok(o) => parsed(curl, &o),
+    }
+}
+
+/// The part `fetch` and `post` share: curl's exit status is not the HTTP status, so the code
+/// comes from stdout and the exit status only decides whether stderr is worth showing.
+fn parsed(curl: &str, out: &std::process::Output) -> Fetched {
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, code) = match stdout.rsplit_once('\n') {
+        Some((b, c)) => (b.to_string(), c.trim().to_string()),
+        None => (String::new(), stdout.trim().to_string()),
+    };
+    let status = out.status.code().unwrap_or(-1);
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let numeric: u16 = code.parse().unwrap_or(0);
+    let ok = status == 0 && (200..300).contains(&numeric);
+    Fetched {
+        body,
+        code,
+        error: if ok {
+            None
+        } else if !stderr.is_empty() {
+            Some(stderr)
+        } else if status != 0 {
+            Some(format!("curl exited {status}"))
+        } else {
+            Some(format!("HTTP {code}"))
+        },
+    }
+}
+
 /// Probe one endpoint: the list, then `/props`, then the fill.
 ///
 /// Never fails, because both callers run this from a timer or from a page and a box with
@@ -633,5 +698,16 @@ mod tests {
         assert_eq!(r.models_url, "http://127.0.0.1:1/v1/models");
         assert_eq!(r.props_url, "http://127.0.0.1:1/props");
         assert!(!r.models_http.is_empty(), "the code field always carries something: {:?}", r.models_http);
+    }
+
+    #[test]
+    fn a_post_and_a_get_agree_about_what_a_failed_call_means() {
+        // Nothing listens on port 1, so both paths report the same thing. The point is not the
+        // failure, it is that a caller cannot tell an HTTP error from a process error by the
+        // exit status alone — and that the two paths used to have two copies of that rule.
+        let g = fetch("curl", "http://127.0.0.1:1/v1/models", 2);
+        let p = post("curl", "http://127.0.0.1:1/v1/chat/completions", "{}", 2);
+        assert_eq!(g.code, p.code, "{g:?} vs {p:?}");
+        assert!(p.error.is_some(), "a POST that could not start still says what went wrong");
     }
 }

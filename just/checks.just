@@ -144,6 +144,22 @@ check-eval:
     # which is why it is refused here and not only by the crate's loader.
     echo "=== census rows (tables -> the document the probe compares against the wire)"
     nix eval --impure --raw -f common/check-census-rows.nix
+    # The rule table the nightly pass asks: a rule that can only ever answer `ok` (a source that
+    # yields nothing for the box), a URL outside the network's own prefixes, a `file://` rule naming
+    # a path no module renders, a wake row that is a reservation MAC rather than a NIC MAC, a restart
+    # action whose unit is on its own deny list, a rule that grants itself a verb. These make a state
+    # *wrong* rather than the build fail, so they are refused here and not only by
+    # `crates/night-warden/src/rules.rs::load`.
+    echo "=== night-warden rules (tables -> the rule table and the action table the pass may use)"
+    nix eval --impure --raw -f common/check-warden-rules.nix
+    # A cross-crate call whose argument count no longer matches the `pub fn` that declares it. `cargo
+    # check` catches this on a build box, but `gw` has no `cargo` (AGENTS.md rule 22) — so the whole
+    # `check-eval` surface would go green and the compile would only fail on the deploy. This reads the
+    # shared crates' `pub fn` arities and every native member's call sites from source, so a moved
+    # signature is refused here, on the box that cannot compile. Arity only (not types), single-line
+    # calls only (a call spread over lines is skipped, not guessed); see the file's header.
+    echo "=== shared-crate APIs (pub fn arities -> the call sites in every native member)"
+    nix eval --impure --raw -f common/check-crate-apis.nix
     # The netd config gw *would* hand the daemon at the cutover: the renderer drops
     # nothing from common/vlans.nix, common/dns-records.nix or common/int-dns.nix (a
     # VLAN with a range and no pool, a front-door name with no record, a reservation
