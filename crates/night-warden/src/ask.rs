@@ -214,14 +214,15 @@ pub fn ask(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> Finding {
         other => ("unknown".to_string(), None, format!("no arm for family `{other}`")),
     };
     let ok = decide_ok(&rule.cmp, &rule.threshold, value, &detail);
-    // A family arm may itself decide a state (`ask_wake` returns `fail` for a MAC the table
-    // declares but the box says is not armed; `ask_power` returns `quiet` for a `quiet`
-    // verdict). `decide` only judges an *`ok`* measurement against the table's expectation, so
-    // a family's `fail`/`quiet`/`unknown` is authoritative and cannot be upgraded back to `ok`
-    // by `cmp: present` seeing a `Some(value)`. A `None` (mis-declared `cmp`) is still `fail`.
+    // A `None` here is a mis-declared `cmp`, not "nobody answered", so it reports `fail`
+    // (README §states: fail is "the comparison could not be evaluated"). A family arm that
+    // itself decided `fail`/`quiet`/`unknown` (`ask_wake` returning `fail` for a MAC the box
+    // says is not armed) is authoritative and is not re-decided; only an arm that returned
+    // `ok` — including a `verdict` of `answered`, which is a word the `eq`/`ne` comparison
+    // judges — flows through `decide`, so `answered` against `eq: answered` normalizes to `ok`.
     let state = match ok {
         None => "fail".to_string(),
-        _ if state != "ok" => state,
+        _ if state == "fail" || state == "unknown" || state == "quiet" => state,
         Some(true) => "ok".to_string(),
         Some(false) => "fail".to_string(),
     };
