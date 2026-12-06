@@ -262,13 +262,18 @@ fn decide_ok(cmp: &str, threshold: &str, value: Option<f64>, text: &str) -> Opti
         "gt" => value.map(|v| v > want.unwrap_or(f64::NEG_INFINITY)).unwrap_or(false),
         "eq" => match (value, want) {
             (Some(v), Some(w)) => v == w,
-            (Some(v), None) => text == threshold || v.to_string() == threshold,
-            _ => false,
+            // A `verdict` arm returns `text` decorated with `— <source>` (`"answered — test"`),
+            // so a raw `text == threshold` is always false even though the arm already set
+            // `value = 0.0` for "matched the expected word". When the arm supplied a numeric
+            // verdict against a word threshold, 0 *is* the equality; only fall back to a bare
+            // text compare when the arm gave no value at all.
+            (Some(v), None) => v == 0.0 || text == threshold || v.to_string() == threshold,
+            (None, _) => text == threshold,
         },
         "ne" => match (value, want) {
             (Some(v), Some(w)) => v != w,
-            (Some(v), None) => text != threshold && v.to_string() != threshold,
-            _ => false,
+            (Some(v), None) => v != 0.0 && text != threshold && v.to_string() != threshold,
+            (None, _) => text != threshold,
         },
         "present" => value.is_some(),
         "absent" => value.is_none(),
