@@ -18,9 +18,11 @@
 #
 # Measured occurrences: 2026-10-21 (the cutover's re-cabling), 2026-11-19 14:17
 # (found on 2026-11-21, two days of no off-link IPv6 on services1 *and*
-# services2), and 2026-11-26 11:08–11:13 (a five-minute `router-lan` outage;
+# services2), 2026-11-26 11:08–11:13 (a five-minute `router-lan` outage;
 # services1, services2 and services3 all had `expires …` prefix routes and no
-# default at 15:55).  `systemctl restart dnsmasq` fixed it every time inside a
+# default at 15:55), and 2026-12-05 (three flaps — 03:05, 06:03, 18:29 — the
+# last **partial**, and left unrepaired for five hours by the design below until
+# it was amended).  `systemctl restart dnsmasq` fixed it every time inside a
 # second, and nobody was watching any time.  This module is the watcher.
 #
 # ## What it measures, and why not the counter everyone reached for first
@@ -58,6 +60,16 @@
 #     the restart does not fix (a bad `enable-ra`, a dnsmasq that will not start)
 #     must not become a restart loop on the router; after the first attempt this
 #     unit only reports.
+#   * a **partial fault is repaired the same way** — amended 2026-12-05.  dnsmasq's
+#     RA timer is per-interface, so a flap can kill a subset while the others
+#     carry on: measured that day, the 03:05 flap left `vlan226` and `vlan227`
+#     silent for five hours while `vlan225` advertised, and at 06:13 when all
+#     three went quiet at once, one restart brought all three back.  The old
+#     partial path deliberately did not repair, and it posted to Slack **every
+#     run**, which turned that one incident into ~70 messages in five hours; the
+#     alert is now also deduplicated by state, so an incident posts once until
+#     something recovers, and a healthy run clears the stamp so a recurrence
+#     alerts again.
 #
 # And it still **fails**, even when the repair worked — the house rule from
 # `./lease-reader.nix`: a repair means the event-driven path that should have done
@@ -76,7 +88,9 @@
 # next run, against 1200 s of grace).  It does not check IPv4, DNS, DHCP or the
 # tunnel — each of those has its own check and its own signal.  A partial fault
 # (one VLAN's advertisements stopping while the others continue) *is* caught,
-# because every interface is required to produce one.
+# because every interface is required to produce one, and since 2026-12-05 it is
+# repaired by the same rate-limited restart; before that it was reported once per
+# run, forever.
 #
 # ## Running it by hand, and the one knob
 #
@@ -113,6 +127,9 @@
   restartCooldown = 900;
   stateDir = "/run/ra-watch";
   stamp = "/run/ra-watch.last-restart";
+  # Which kind of alert was last posted, so an ongoing incident posts once.  Outside
+  # $stateDir, which every capture wipes.
+  alertStamp = "/run/ra-watch.last-alert";
   slackSecret = "/run/secrets/slack_url";
 
   watch = pkgs.writeShellScript "ra-watch" ''
@@ -129,22 +146,52 @@
     cooldown=${toString restartCooldown}
     state=${stateDir}
     stamp=${stamp}
+    lastAlert=${alertStamp}
 
     fail() { echo "ra-watch: $*" >&2; exit 1; }
+
+    # One restart per quarter hour, whatever is wrong and whichever fault path got
+    # here, and the stamp is written *before* the attempt so a restart that fails
+    # cannot become a loop.
+    may_restart() {
+      now=$($CO/date +%s)
+      if [ -e "$stamp" ] && [ $((now - $($CO/cat "$stamp"))) -lt "$cooldown" ]; then
+        return 1
+      fi
+      echo "$now" > "$stamp"
+      return 0
+    }
 
     # The alarm that reaches a person.  Never fatal: a webhook that cannot be read
     # or dialled must not turn "IPv6 is fine" into a red unit, and the message is
     # written into the journal first by the caller for exactly that reason.
+    #
+    # And never the same *kind* of alert twice in a row.  $1 is a state
+    # (`cooldown`, `repaired`, `unrepaired`), not the message text: the quiet set
+    # wobbles between runs (a VLAN whose advertisement lands late in the window
+    # reads as fine next time), so text-equality would re-post a wobble — measured
+    # 2026-12-05, one unrepaired partial fault posted ~70 messages in five hours.
+    # The success path clears the stamp, so a recurrence after a healthy interval
+    # alerts again, and a state that changes (`repaired` after `unrepaired`, or a
+    # different fault class) posts.
     slack() {
-      msg=$1
+      kind=$1
+      msg=$2
       [ -r "${slackSecret}" ] || { echo "ra-watch: note — ${slackSecret} is unreadable, so no Slack message was sent" >&2; return 0; }
+      if [ -e "$lastAlert" ] && [ "$($CO/cat "$lastAlert")" = "$kind" ]; then
+        echo "ra-watch: note — a '$kind' alert is already posted and nothing has recovered since, not re-posting" >&2
+        return 0
+      fi
       body=$state/slack.json
       conf=$state/curl.conf
       printf '{"text":"%s"}' "$msg" > "$body"
       printf 'url = "%s"\n' "$($CO/cat "${slackSecret}")" > "$conf"
-      ${pkgs.curl}/bin/curl -sS -m 10 -K "$conf" \
-        -H 'Content-Type: application/json' --data-binary "@$body" >/dev/null 2>&1 \
-        || echo "ra-watch: note — the Slack webhook did not accept the message" >&2
+      if ${pkgs.curl}/bin/curl -sS -m 10 -K "$conf" \
+        -H 'Content-Type: application/json' --data-binary "@$body" >/dev/null 2>&1; then
+        echo "$kind" > "$lastAlert"
+      else
+        echo "ra-watch: note — the Slack webhook did not accept the message" >&2
+      fi
       $CO/rm -f "$conf" "$body"
     }
 
@@ -205,27 +252,29 @@
 
     alive=$(advertised "$window")
     [ -n "$alive" ] || {
-      # Nothing advertised: repair, then look again.
-      now=$($CO/date +%s)
-      if [ -e "$stamp" ] && [ $((now - $($CO/cat "$stamp"))) -lt "$cooldown" ]; then
-        slack "gw: no IPv6 router advertisement for ''${window}s on $devs, and dnsmasq was already restarted less than 15 min ago — not restarting it again. Off-link IPv6 on those VLANs will lapse within 1200 s. machines/gw/ra-watch.nix"
+      # Nothing advertised anywhere: the known link-flap fault.  Repair, then look
+      # again.
+      if ! may_restart; then
+        slack cooldown "gw: no IPv6 router advertisement for ''${window}s on $devs, and dnsmasq was already restarted less than 15 min ago — not restarting it again. Off-link IPv6 on those VLANs will lapse within 1200 s. machines/gw/ra-watch.nix"
         fail "no router advertisement left this box on $devs for ''${window}s, and a restart inside the last 15 min did not fix it, so this is not the link-flap fault — read journalctl -u dnsmasq and /etc/dnsmasq.d/network.conf for enable-ra and the ra-param lines"
       fi
-      echo "$now" > "$stamp"
       ${pkgs.systemd}/bin/systemctl restart dnsmasq \
         || fail "no router advertisement for ''${window}s, and restarting dnsmasq failed — the box's DNS and DHCP are down too; journalctl -u dnsmasq"
       back=$(advertised "$recheck")
       if [ -n "$back" ]; then
-        slack "gw: IPv6 router advertisements had stopped (nothing on $devs for ''${window}s) — the dead-RA-timer fault after a router-lan link flap. ra-watch restarted dnsmasq and they resumed on $back within ''${recheck}s, so no client should have lost its default route (lifetime 1200 s). machines/gw/ra-watch.nix"
+        slack repaired "gw: IPv6 router advertisements had stopped (nothing on $devs for ''${window}s) — the dead-RA-timer fault after a router-lan link flap. ra-watch restarted dnsmasq and they resumed on $back within ''${recheck}s, so no client should have lost its default route (lifetime 1200 s). machines/gw/ra-watch.nix"
         fail "no router advertisement left this box on $devs for ''${window}s; restarted dnsmasq and they resumed on $back within ''${recheck}s, so the LAN kept its IPv6. This is the router-lan link-flap fault (machines/gw/README.md) and the repair was automatic; the unit is red because the fault happened at all"
       fi
-      slack "gw: no IPv6 router advertisement on $devs even after restarting dnsmasq — this is NOT the known link-flap fault and the LAN will lose off-link IPv6 within 1200 s. Check journalctl -u dnsmasq and /etc/dnsmasq.d/network.conf. machines/gw/ra-watch.nix"
+      slack unrepaired "gw: no IPv6 router advertisement on $devs even after restarting dnsmasq — this is NOT the known link-flap fault and the LAN will lose off-link IPv6 within 1200 s. Check journalctl -u dnsmasq and /etc/dnsmasq.d/network.conf. machines/gw/ra-watch.nix"
       fail "no router advertisement on $devs even after a dnsmasq restart — check journalctl -u dnsmasq, that /etc/dnsmasq.d/network.conf still carries enable-ra and the ra-param lines, and that common/vlans.nix still gives those VLANs an ra range"
     }
 
-    # A partial fault: at least one VLAN advertised and at least one did not.  Not
-    # repaired here (a restart would not tell us anything a full one had not), and
-    # red, because the VLAN that went quiet has lost its off-link IPv6.
+    # A partial fault: at least one VLAN advertised and at least one did not.  The
+    # same known fault on a subset — dnsmasq's RA timer is per-interface, and a
+    # 2026-12-05 flap left two VLANs silent for five hours while the third carried
+    # on, until the moment all three went quiet and one restart brought all three
+    # back — so it is repaired by the same rate-limited restart, and red either
+    # way, because a VLAN that went quiet has lost its off-link IPv6.
     quiet=""
     for d in $devs; do
       case " $alive " in
@@ -233,11 +282,31 @@
         *) quiet="$quiet $d" ;;
       esac
     done
-    [ -z "$quiet" ] || {
-      slack "gw: IPv6 router advertisements are missing on$quiet while $alive still advertises — off-link IPv6 on$quiet lapses within 1200 s. machines/gw/ra-watch.nix"
-      fail "no router advertisement on$quiet for ''${window}s while $alive advertised — one VLAN's IPv6 gateway is going away even though dnsmasq is running"
-    }
+    if [ -n "$quiet" ]; then
+      if ! may_restart; then
+        slack cooldown "gw: IPv6 router advertisements are still missing on$quiet while$alive still advertise — and dnsmasq was already restarted less than 15 min ago, so this run is not restarting it again. Off-link IPv6 on$quiet lapses within 1200 s. machines/gw/ra-watch.nix"
+        fail "no router advertisement on$quiet for ''${window}s while $alive advertised, and a restart inside the last 15 min did not bring them back — read journalctl -u dnsmasq and /etc/dnsmasq.d/network.conf for enable-ra and the ra-param lines"
+      fi
+      ${pkgs.systemd}/bin/systemctl restart dnsmasq \
+        || fail "no router advertisement on$quiet for ''${window}s, and restarting dnsmasq failed — the box's DNS and DHCP are down too; journalctl -u dnsmasq"
+      back=$(advertised "$recheck")
+      still=""
+      for d in $quiet; do
+        case " $back " in
+          *" $d "*) : ;;
+          *) still="$still $d" ;;
+        esac
+      done
+      if [ -z "$still" ]; then
+        slack repaired "gw: IPv6 router advertisements had stopped on$quiet while$alive kept advertising — the dead-RA-timer fault after a router-lan link flap, on a subset of the VLANs this time. ra-watch restarted dnsmasq and they resumed within ''${recheck}s, so no client on$quiet should have lost its default route (lifetime 1200 s). machines/gw/ra-watch.nix"
+        fail "no router advertisement on$quiet for ''${window}s; restarted dnsmasq and they resumed within ''${recheck}s, so$quiet kept its IPv6 default routes. This is the router-lan link-flap fault (machines/gw/README.md) and the repair was automatic; the unit is red because the fault happened at all"
+      fi
+      slack unrepaired "gw: router advertisements are still missing on$still even after restarting dnsmasq — this is NOT the known link-flap fault and off-link IPv6 on$still lapses within 1200 s. Check journalctl -u dnsmasq and /etc/dnsmasq.d/network.conf. machines/gw/ra-watch.nix"
+      fail "no router advertisement on$still even after a dnsmasq restart — check journalctl -u dnsmasq, that /etc/dnsmasq.d/network.conf still carries enable-ra and the ra-param lines, and that common/vlans.nix still gives$still an ra range"
+    fi
 
+    # Every VLAN advertised: clear the alert-dedup stamp, so a recurrence alerts.
+    $CO/rm -f "$lastAlert"
     exit 0
   '';
 in {
