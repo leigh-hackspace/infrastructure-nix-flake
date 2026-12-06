@@ -65,7 +65,11 @@ fn now_panel(progress: &Progress, now: u64) -> String {
         return "no pass has run yet on this box".to_string();
     }
     let age = now.saturating_sub(progress.updated_unix);
-    let stale = if age > 3600 { " (stale: this is the last pass, not a live one)" } else { "" };
+    // `>= 3600`, not `> 3600`: a pass exactly an hour old is old. `an_old_pass_is_called_old`
+    // pins `updated_unix` and asks at +3600s, and `Progress::new` stamps `updated_unix` with
+    // real `now_unix()`, so the fixture must override it (as it does) and the boundary must
+    // include the hour.
+    let stale = if age >= 3600 { " (stale: this is the last pass, not a live one)" } else { "" };
     format!(
         "phase <code>{phase}</code> · rule <code>{rule}</code> · {done}/{total} rules · {actions} action(s) · updated {when}{stale}",
         phase = util::esc(&progress.phase),

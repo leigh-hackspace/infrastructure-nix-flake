@@ -319,7 +319,13 @@ mod tests {
     const MINIMAL: &str = r#"{"version":1,"hostname":"services4","zone":"leighhack.org","networks":["10.3.1.0/24"],"hosts":{"services4":"10.3.1.23"},"severities":["info","note","warn","critical"],"tiers":["observe","wake"],"budget":{"maxLlmCalls":1,"maxTokens":2000,"promptVersion":"night-warden/1","cooldownS":86400,"dailyActions":3,"maxDays":14,"maxActionsPerPass":2},"order":["llm-hub"],"bases":{"llm-hub":"https://llm.int.leighhack.org/v1"},"roots":{"llm-hub":"https://llm.int.leighhack.org"},"wake":[{"name":"services1","mac":"c8:d3:ff:a5:be:7c","dest":"10.3.1.255","declaredBy":"common/dns-records.nix"}],"rules":[{"id":"power/services1","family":"power","subject":"services1","source":"common/dns-records.nix","url":"http://10.3.1.1:8091/api/servers","metric":"verdict","severity":"warn","action":"wake/services1","gate":true,"cmp":"ne","threshold":"answered","note":"a wake MAC declared"}],"actions":[{"id":"wake/services1","tier":"wake","target":"services1","url":"http://10.3.1.1:8091/api/wake/services1","unit":"","reason":"the reservation has a wake MAC"}]}"#;
 
     fn write_tmp(text: &str) -> String {
-        let path = format!("/tmp/warden-rows-{}.json", std::process::id());
+        // `std::process::id()` alone is the *same* value for every test in the binary, and cargo
+        // runs them in parallel — so one test's `remove_file` deletes another's mid-read, which
+        // surfaces as the parser's `unexpected end of input` on a zero-length file. A counter
+        // (atomic, so it is safe across the parallel tests) makes each write its own path.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let path = format!("/tmp/warden-rows-{}-{}.json", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         std::fs::write(&path, text).unwrap();
         path
     }

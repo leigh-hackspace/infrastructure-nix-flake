@@ -213,8 +213,16 @@ pub fn ask(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> Finding {
         "wake" => ask_wake(ctx, reader, rule),
         other => ("unknown".to_string(), None, format!("no arm for family `{other}`")),
     };
-    let ok = decide(&rule.cmp, &rule.threshold, value, &detail);
-    let state = if state == "unknown" || state == "quiet" { state } else if ok { "ok".to_string() } else { "fail".to_string() };
+    let ok = decide_ok(&rule.cmp, &rule.threshold, value, &detail);
+    // A `None` here is a mis-declared `cmp`, not "nobody answered", so it outranks the
+    // `unknown`/`quiet` short-circuit and reports `fail` (README §states: fail is "the
+    // comparison could not be evaluated").
+    let state = match ok {
+        None => "fail".to_string(),
+        Some(true) => "ok".to_string(),
+        Some(false) if state == "unknown" || state == "quiet" => state,
+        Some(false) => "fail".to_string(),
+    };
     let prev = ctx.prev.findings.iter().find(|f| f.rule == rule.id);
     let changed = prev.map(|p| p.state != state).unwrap_or(true);
     Finding {
@@ -237,8 +245,16 @@ pub fn ask(ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> Finding {
 }
 
 fn decide(cmp: &str, threshold: &str, value: Option<f64>, text: &str) -> bool {
+    decide_ok(cmp, threshold, value, text).unwrap_or(false)
+}
+
+/// `Some(ok)` for a comparison this crate can evaluate; `None` when the `cmp` word is one the
+/// table never defined. The caller turns `None` into `fail` even over an `unknown`/`quiet`
+/// short-circuit: the README lists `fail` as "the comparison could not be evaluated", and a
+/// mis-declared `cmp` is a rule-table error the pass must not hide behind "no previous pass".
+fn decide_ok(cmp: &str, threshold: &str, value: Option<f64>, text: &str) -> Option<bool> {
     let want = threshold.parse::<f64>().ok();
-    match cmp {
+    Some(match cmp {
         "lt" => value.map(|v| v < want.unwrap_or(f64::INFINITY)).unwrap_or(false),
         "gt" => value.map(|v| v > want.unwrap_or(f64::NEG_INFINITY)).unwrap_or(false),
         "eq" => match (value, want) {
@@ -253,11 +269,10 @@ fn decide(cmp: &str, threshold: &str, value: Option<f64>, text: &str) -> bool {
         },
         "present" => value.is_some(),
         "absent" => value.is_none(),
-        // A comparison the table did not define is not a pass: `quiet` is the state that says
-        // "the answer is not trustworthy", which is the honest thing to say about a rule whose
-        // expectation this crate cannot evaluate.
-        _ => false,
-    }
+        // A comparison the table did not define is not a pass and not "unevaluable-because-no-answer":
+        // it is a mis-declared rule, which is `fail` at the table level regardless of the fact.
+        _ => return None,
+    })
 }
 
 fn ask_self(ctx: &Ctx, rule: &Rule) -> (String, Option<f64>, String) {
