@@ -301,6 +301,7 @@ dependencies = [
 name = "census"
 version = "0.1.0"
 dependencies = [
+ "common-ctime",
  "common-json",
  "common-llm",
  "common-service",
@@ -358,6 +359,10 @@ checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "common-build-spa"
+version = "0.1.0"
+
+[[package]]
+name = "common-ctime"
 version = "0.1.0"
 
 [[package]]
@@ -1509,6 +1514,19 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "night-warden"
+version = "0.1.0"
+dependencies = [
+ "common-ctime",
+ "common-http",
+ "common-json",
+ "common-llm",
+ "common-mcp",
+ "common-service",
+ "common-web",
+]
 
 [[package]]
 name = "no_std_io2"
