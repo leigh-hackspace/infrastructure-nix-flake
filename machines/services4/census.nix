@@ -98,7 +98,7 @@
     pname = "census";
     version = "0.1.0";
     member = "census";
-    sharedCrates = [ "ctime" "json" "llm" "service" "web" ];
+    sharedCrates = ["ctime" "json" "llm" "service" "web"];
   };
 
   rows = CENSUS.rows {

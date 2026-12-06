@@ -215,11 +215,20 @@
   execLine = mode: builtins.concatStringsSep " " (["${cfg.package}/bin/night-warden"] ++ mode ++ commonArgs);
 in {
   options.services.night-warden = {
-    enable = lib.mkEnableOption ''
-      night-warden: the flake's network tables as a rule table, asked of the live network once a
-      night, with the findings, the actions the table allowed and the narrative a model wrote about
-      them, on a page
-    '';
+    enable =
+      lib.mkEnableOption ''
+        night-warden: the flake's network tables as a rule table, asked of the live network once a
+        night, with the findings, the actions the table allowed and the narrative a model wrote about
+        them, on a page
+      ''
+      // {
+        # Enabled by the module's import, like `machines/services4/census.nix` and
+        # `machines/services4/status.nix`: this box is the agent's host, so `default.nix` importing
+        # this module *is* the decision to run it. A module in the import list with nothing setting
+        # the flag is inert, not off (AGENTS rule 22) — the units render only under `cfg.enable`, so
+        # an unset default leaves `night-warden.service` `not-found` on a box the flake says hosts it.
+        default = true;
+      };
 
     bind = lib.mkOption {
       type = lib.types.str;
