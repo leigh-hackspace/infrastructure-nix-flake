@@ -26,8 +26,27 @@
 //! Every field keeps the three-value rule the rest of this crate uses (`page.rs`,
 //! `snapshot.rs`): not-reported is neither `false` nor zero, and every number rides with the
 //! instant it was asked.
+//!
+//! ## A cold row's window is the engine's, remembered — never the flake's
+//!
+//! A row whose pack is not resident is on the menu (`state: "not reported"`, still
+//! servable) but its engine lists only what it runs, so the live join has no `meta.n_ctx`
+//! for it. A client reading that absence does not see "unknown": llama.cpp's ladder ends
+//! in a documented **128000**, and an output limit computed from that window is 16,384 —
+//! which is how a 262,144-token card ends up with a context compression that must summarise
+//! a whole session inside 16K (`docs/pi-agent-models.md`, `docs/llm-hub.md` §8's read-back
+//! of the same card swapping which row carries what).
+//!
+//! So the cold half of the join reads `Card::context_memory` — the last window that
+//! engine named for that pack, with its source and its instant — and labels it:
+//! `context_source` gains `(last reported)` and `context_asked_unix` carries the older
+//! pass, while `state`/`status`/`asked_unix` keep describing this pass. Rule 31's
+//! "keep the last known value and say which of the two you are serving", and the only
+//! number on this row still comes from an engine: `common/llm-plans.nix`'s header forbids
+//! writing a context window into the menu, and this file holds none.
 
 use crate::snapshot::Card;
+use crate::snapshot::ContextMemory;
 use common_json::Json;
 use common_json::boolean;
 use common_json::null;
@@ -72,6 +91,11 @@ pub struct Row {
     pub state: String,
     pub context_window: Option<u64>,
     pub context_source: String,
+    /// The pass that measured `context_window`, when it was **not** this one: `Some` only
+    /// for a window read out of the card's memory (`context_source` says so too), `None`
+    /// when `asked_unix` below is already its instant. Absent from the API when `None`, so
+    /// a live number cannot be misread as two different dates.
+    pub context_asked_unix: Option<u64>,
     pub input: Vec<String>,
     /// Whether an engine said this pack's chat template renders a thinking block, and the
     /// field it came out of (`/props chat_template <think>` measured on the card). `None` is
@@ -153,7 +177,7 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
                 Some(m) => (m.reasoning, m.reasoning_source.clone()),
                 None => (None, String::new()),
             };
-            let (state, context_window, context_source, input) = match model {
+            let (state, context_window, context_source, context_asked_unix, input) = match model {
                 Some(m) => (
                     match m.loaded {
                         // `loaded: None` is the Ollama dialect not saying, which is not a
@@ -165,9 +189,25 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
                     .to_string(),
                     m.context_window,
                     m.ctx_source.clone(),
+                    None,
                     m.input.clone(),
                 ),
-                None => ("not reported".to_string(), None, String::new(), Vec::new()),
+                None => {
+                    // Cold: the engine's own last number for this pack, dated and labelled,
+                    // or nothing at all if it has never named one.
+                    let mem: Option<&ContextMemory> =
+                        card.and_then(|k| k.context_memory.iter().find(|e| e.model == c.pack));
+                    (
+                        "not reported".to_string(),
+                        mem.map(|e| e.n_ctx),
+                        // Labelled, because "`v1/models meta.n_ctx`" alone would claim this
+                        // pass measured it — and the row's `asked_unix` says it did not.
+                        mem.map(|e| format!("{} (last reported)", e.source))
+                            .unwrap_or_default(),
+                        mem.map(|e| e.asked_unix),
+                        Vec::new(),
+                    )
+                }
             };
             Row {
                 combo: c.clone(),
@@ -178,6 +218,7 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
                 },
                 context_window,
                 context_source,
+                context_asked_unix,
                 input,
                 reasoning,
                 reasoning_source,
@@ -292,6 +333,14 @@ fn item(r: &Row) -> Json {
                 ),
             ),
         );
+        // The instant the *window* was measured, when that is not this pass. Absent rather
+        // than a copy of `asked_unix`, so a reader cannot mistake "never measured" for a
+        // date, and a fresh number has one date, not two.
+        if let Some(t) = r.context_asked_unix {
+            pairs.push(
+                ("context_asked_unix".to_string(), number_from_int(t)),
+            );
+        }
     }
     // The modalities, only when an engine said them; an empty list here would read as
     // "text only", which is a claim about the model rather than an absence of evidence.
@@ -429,7 +478,20 @@ mod tests {
             asked_unix: 1000,
             kept_since_unix: None,
             models,
+            context_memory: Vec::new(),
         }
+    }
+
+    /// A card whose engine named `ctx` for `pack` on `asked`, and has not named one since.
+    fn card_with_memory(id: &str, pack: &str, ctx: u64, asked: u64) -> Card {
+        let mut c = card(id, Vec::new());
+        c.context_memory = vec![ContextMemory {
+            model: pack.into(),
+            n_ctx: ctx,
+            source: "v1/models meta.n_ctx".into(),
+            asked_unix: asked,
+        }];
+        c
     }
 
     #[test]
@@ -466,6 +528,56 @@ mod tests {
         assert_eq!(rows[0].context_window, Some(262144));
         assert_eq!(rows[1].context_window, Some(131072));
         assert_ne!(rows[0].combo.key, rows[1].combo.key);
+    }
+
+    #[test]
+    fn a_cold_row_carries_the_window_that_engine_last_named_and_says_it_is_remembered() {
+        // The defect this closes: a row whose pack is not resident carries no `meta`, and
+        // the client's ladder ends at its own documented 128,000 — from which a 16,384
+        // output limit follows, which is the ceiling a context compression has to
+        // summarise a session inside. The number here is the engine's, dated, and the
+        // source string says it is not this pass's.
+        let plans = vec![combo("b2/ink", "b2", "ink")];
+        let rows = join(&plans, &[card_with_memory("b2", "ink", 65536, 777)]);
+        assert_eq!(rows[0].state, "not reported", "and the row is still cold");
+        assert_eq!(rows[0].context_window, Some(65536));
+        assert_eq!(rows[0].context_source, "v1/models meta.n_ctx (last reported)");
+        assert_eq!(rows[0].context_asked_unix, Some(777));
+        let json = common_json::emit(&items(&rows, &[])[0], 0);
+        assert!(json.contains("\"n_ctx\":65536"), "{json}");
+        assert!(json.contains("\"context_asked_unix\":777"), "{json}");
+        assert!(json.contains("\"value\":\"unloaded\""), "still loadable: {json}");
+        assert!(json.contains("\"asked_unix\":1000"), "the pass is dated separately: {json}");
+    }
+
+    #[test]
+    fn a_number_the_engine_named_this_pass_outranks_the_remembered_one_and_carries_no_second_date() {
+        // The one-direction rule `/props` follows, applied to the memory: a fresh
+        // measurement replaces the old one, and `asked_unix` is already its instant, so
+        // emitting `context_asked_unix` too would be one fact with two dates.
+        let plans = vec![combo("b2/q", "b2", "qwen")];
+        let mut c = card_with_memory("b2", "qwen", 131072, 777);
+        c.models = vec![model("qwen", Some(262144), Some(true))];
+        let rows = join(&plans, &[c]);
+        assert_eq!(rows[0].context_window, Some(262144));
+        assert_eq!(rows[0].context_source, "v1/models meta.n_ctx");
+        assert_eq!(rows[0].context_asked_unix, None);
+        assert!(!common_json::emit(&items(&rows, &[])[0], 0).contains("context_asked_unix"));
+    }
+
+    #[test]
+    fn one_card_never_lends_another_card_its_number() {
+        // Two boxes, one pack id, two windows (§1's measured pair). A cold row whose own
+        // card never named a window carries nothing: a number from the other card would
+        // be the collapse §1 exists to prevent, wearing a date.
+        let plans = vec![combo("s2/q", "s2", "qwen"), combo("s3/q", "s3", "qwen")];
+        let rows = join(
+            &plans,
+            &[card_with_memory("s2", "qwen", 262144, 777), card("s3", Vec::new())],
+        );
+        assert_eq!(rows[0].context_window, Some(262144));
+        assert_eq!(rows[1].context_window, None, "the card that never said still says nothing");
+        assert_eq!(rows[1].context_asked_unix, None);
     }
 
     #[test]

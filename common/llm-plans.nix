@@ -59,6 +59,7 @@ let
     "services3/qwen3.8-flash-next-coder-iq1m"
     "aibox/qwen4-35b-a3b-ultra"
     "aibox/qwen3.8-flash-next-iq2xs"
+    "services4/qwen4-35b-a3b-iq1s"
   ];
 
   combos = {
@@ -135,6 +136,30 @@ let
       # 23 s measured to a healthy endpoint on 2026-12-05 (the compat receipt, STRATA.md);
       # the bound carries the first-start-after-a-bump GEMM warm on top.
       loadMs = 45000;
+    };
+
+    # The CPU-only card, listed so its measured window reaches a client instead of being
+    # reported as `unplanned — not routable` with no `meta` at all (which is what left
+    # `services4/qwen4-35b-a3b-iq1s` reading as `contextWindow: null` in pi's file).
+    #
+    # `switchable = false` is the guard's rule, not a preference: services4 has no
+    # `./llm-node-packs.nix`, so it has no controller and nothing to switch. Its engine is
+    # a unit, its `--ctx-size 8192` is the only context it ever sets, and `docs/llm-hub.md`
+    # §1 measured both of its sources agreeing — so the row's window is the engine's own,
+    # reported live on every pass, with no memory and no declaration involved.
+    #
+    # Being on the menu is not being chosen. `common/llm-endpoints.nix` keeps this box out
+    # of `agentOrder` because ~3.8 tok/s on 12 AVX2 threads is not what a bot should land
+    # on while a 3060 and a 1080 Ti answer; a person who types `services4/…` has made the
+    # choice the router's whole no-decisions rule defers to.
+    "services4/qwen4-35b-a3b-iq1s" = {
+      box = "services4";
+      pack = "qwen4-35b-a3b-iq1s";
+      title = "Qwen4-35B-A3B (IQ1_S) on services4 — CPU only";
+      note = "No GPU (`--n-gpu-layers 0`): ~56B total params, ~3.8B active, decoding on AVX2-only Haswell-E at ~3.8 tok/s; `machines/services4/llm-qwen4.nix`";
+      switchable = false;
+      via = "qwen4.int.leighhack.org";
+      loadMs = 0;
     };
   };
 in {

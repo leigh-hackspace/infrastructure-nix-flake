@@ -11,6 +11,25 @@
 //! happens when the age is left out: a stale number outlives the engine it describes and
 //! reads as current truth — the same class of bug as the hand-written model list that
 //! doc is about, one step over.
+//!
+//! ## The context memory, and the default it removes
+//!
+//! An engine lists only what it is running, so the row for a pack that is not resident has
+//! no `meta.n_ctx` to join to — honestly, and `plan::join` says so as `state: "not
+//! reported"`. But a *client* of that row has no third state: llama.cpp's ladder is
+//! `meta.n_ctx`, then `max_model_len`, then `/props`, then **128000**, and pi's output
+//! limit is a slice of whatever window it was handed — so an absent number is not an
+//! absence downstream, it is a hard 128,000/16,384 pair, and pi's context compression then
+//! summarises a 128K budget with a 16K reply. `docs/llm-hub.md` §8 measured the swap that
+//! makes this daily: which rows carry a window is the card's, and it moves.
+//!
+//! So each card remembers the last window its engine *named* for each pack, with the pass
+//! that measured it (`ContextMemory`), and `plan::join` serves that on a cold row with
+//! `context_source` labelled `(last reported)` and `context_asked_unix` carrying the older
+//! instant. AGENTS.md rule 31's two halves, in one struct: keep the last known value while
+//! the socket is silent, and say which of the two you are serving. Nothing here is a new
+//! source — the number left the engine as `meta.n_ctx` and never came from the flake, which
+//! is what `common/llm-plans.nix`'s header forbids writing.
 
 use common_json::array;
 use common_json::emit;
@@ -50,6 +69,26 @@ pub struct Card {
     /// "these numbers are what the engine said, once", and the page has to say both.
     pub kept_since_unix: Option<u64>,
     pub models: Vec<Model>,
+    /// What this card's engine has most recently named as each pack's context window, and
+    /// the pass that measured it — kept so a row whose pack is cold still carries the
+    /// engine's own number rather than a client's documented default. See the header.
+    pub context_memory: Vec<ContextMemory>,
+}
+
+/// One pack's window as the engine last stated it, with its provenance and its date.
+///
+/// There is no `None` here: an entry exists only because a number was measured. A pack the
+/// engine has never named simply has no entry, and its row keeps carrying nothing.
+#[derive(Debug, Clone)]
+pub struct ContextMemory {
+    /// The pack id as the engine names it — the same key `plan::join` matches against.
+    pub model: String,
+    pub n_ctx: u64,
+    /// The field the number came out of (`v1/models meta.n_ctx`, or `/props …` for the
+    /// dialects that only state it there), copied from the model that carried it.
+    pub source: String,
+    /// The pass that measured it — never the pass that read it back.
+    pub asked_unix: u64,
 }
 
 #[derive(Debug)]
@@ -88,6 +127,7 @@ pub fn probe_all(
             timeout_s,
         );
         let usable = r.usable();
+        let old = previous.iter().find(|c| c.id == ep.id);
         let mut card = Card {
             id: r.endpoint_id.clone(),
             name: ep.name.clone(),
@@ -101,19 +141,60 @@ pub fn probe_all(
             asked_unix: now,
             kept_since_unix: None,
             models: r.models,
+            context_memory: Vec::new(),
         };
         if !usable {
             // Carry the previous answer for *this card only*: carrying the whole file
             // would hide which of the three engines is down, which is the fact an
             // operator needs.
-            if let Some(old) = previous.iter().find(|c| c.id == ep.id) {
+            if let Some(old) = old {
                 card.models = old.models.clone();
                 card.kept_since_unix = Some(old.asked_unix);
             }
         }
+        // Last, and after the carry decision: what is in `card.models` now *is* what the
+        // engine said, so it is what gets remembered — with the instant of the pass that
+        // actually measured it (`now`, or `old.asked_unix` for a carried list).
+        card.context_memory = remember(
+            old.map(|c| c.context_memory.clone()).unwrap_or_default(),
+            &card.models,
+            if usable { now } else { old.map(|c| c.asked_unix).unwrap_or(now) },
+        );
         cards.push(card);
     }
     Hub { generated_unix: now, cards }
+}
+
+/// Fold this pass's measured windows into the memory, keeping what this pass did not say.
+///
+/// Two rules, and both are the difference between a remembered number and a stale one:
+///
+/// * a model that **named** a window replaces the entry, with `measured_unix` as its date;
+/// * a model that named none leaves the previous entry alone. Absence is not a measurement:
+///   the Ollama-dialect list has no `meta`, and treating "no `n_ctx` this time" as "no
+///   window" would delete the one number a cold row can still carry.
+///
+/// `measured_unix` is the caller's, because only the caller knows whether `models` is this
+/// pass's answer or the previous pass's list carried over.
+pub fn remember(mut memory: Vec<ContextMemory>, models: &[Model], measured_unix: u64) -> Vec<ContextMemory> {
+    for m in models.iter() {
+        if let Some(n) = m.context_window {
+            match memory.iter_mut().find(|e| e.model == m.id) {
+                Some(e) => {
+                    e.n_ctx = n;
+                    e.source = m.ctx_source.clone();
+                    e.asked_unix = measured_unix;
+                }
+                None => memory.push(ContextMemory {
+                    model: m.id.clone(),
+                    n_ctx: n,
+                    source: m.ctx_source.clone(),
+                    asked_unix: measured_unix,
+                }),
+            }
+        }
+    }
+    memory
 }
 
 // ── the state file ──────────────────────────────────────────────────────────────────
@@ -172,6 +253,21 @@ fn card_json(c: &Card) -> Json {
         ("keptSinceUnix".to_string(), kept),
         ("error".to_string(), err),
         ("models".to_string(), array(c.models.iter().map(model_json))),
+        (
+            "contextMemory".to_string(),
+            array(c.context_memory.iter().map(memory_json)),
+        ),
+    ])
+}
+
+/// One remembered window. Every field is mandatory on the way out, because an entry only
+/// exists when a number was measured — so there is no three-valued case here to preserve.
+fn memory_json(e: &ContextMemory) -> Json {
+    object(vec![
+        ("model".to_string(), string(e.model.clone())),
+        ("nCtx".to_string(), number_from_int(e.n_ctx)),
+        ("source".to_string(), string(e.source.clone())),
+        ("askedUnix".to_string(), number_from_int(e.asked_unix)),
     ])
 }
 
@@ -237,7 +333,35 @@ fn card_of(row: &Json) -> Card {
         asked_unix: num_of(row, "askedUnix"),
         kept_since_unix: if kept > 0 { Some(kept) } else { None },
         models: models_of(row),
+        context_memory: memory_of(row),
     }
+}
+
+/// The memory as written back, or empty for a file an older binary wrote — which is the
+/// same safe direction as an unparseable file: nothing is invented, and the next pass that
+/// sees the engine record it again.
+fn memory_of(row: &Json) -> Vec<ContextMemory> {
+    let rows = match row.get("contextMemory").and_then(|j| j.as_array()) {
+        Some(r) => r.to_vec(),
+        None => return Vec::new(),
+    };
+    rows.iter()
+        .filter_map(|m| {
+            let model = text_of(m, "model");
+            let n_ctx = m.get("nCtx").and_then(|j| j.as_u64());
+            match (model.is_empty(), n_ctx) {
+                (false, Some(n)) => Some(ContextMemory {
+                    model,
+                    n_ctx: n,
+                    source: text_of(m, "source"),
+                    asked_unix: num_of(m, "askedUnix"),
+                }),
+                // An entry with no id or no number is a half-written row of a file, and a
+                // half number is not a window: drop it rather than serve `0`.
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 fn models_of(row: &Json) -> Vec<Model> {
@@ -307,6 +431,12 @@ mod tests {
                 reasoning: Some(true),
                 reasoning_source: "/props chat_template <think>".to_string(),
                 loaded: Some(true),
+            }],
+            context_memory: vec![ContextMemory {
+                model: "qwen3.8-flash-next-coder-iq1m".to_string(),
+                n_ctx: 262144,
+                source: "v1/models meta.n_ctx".to_string(),
+                asked_unix: 1000000000,
             }],
         }
     }
@@ -393,5 +523,82 @@ mod tests {
         // so what a corrupt read must not do is invent a carried answer to display.
         assert!(read_json("{\"cards\":[{").is_empty());
         assert!(read_json("").is_empty());
+    }
+
+    #[test]
+    fn a_pack_that_named_no_window_does_not_erase_the_number_it_named_before() {
+        // The Ollama-style list has no `meta`, and a dialect that stops saying is not an
+        // engine that stopped having. Deleting the entry here is what puts a client's
+        // documented 128,000 back on the row.
+        let mem = vec![ContextMemory {
+            model: "p".to_string(),
+            n_ctx: 262144,
+            source: "v1/models meta.n_ctx".to_string(),
+            asked_unix: 1000,
+        }];
+        let mute = Model {
+            id: "p".to_string(),
+            context_window: None,
+            ctx_source: String::new(),
+            input: vec![],
+            input_source: String::new(),
+            reasoning: None,
+            reasoning_source: String::new(),
+            loaded: Some(true),
+        };
+        let out = remember(mem, &[mute], 2000);
+        assert_eq!(out[0].n_ctx, 262144, "absence is not a measurement");
+        assert_eq!(out[0].asked_unix, 1000, "and keeps the instant it really has");
+    }
+
+    #[test]
+    fn a_remembered_window_is_written_and_read_back_with_its_date_and_source() {
+        // The date is the claim: "this engine named this number, on that pass". A memory
+        // that round-trips with `askedUnix` reset to this pass would present an old
+        // measurement as a fresh one — the failure `docs/pi-agent-models.md` is about.
+        let back = read_json(&to_json(&hub()));
+        assert_eq!(back[0].context_memory.len(), 1);
+        assert_eq!(back[0].context_memory[0].n_ctx, 262144);
+        assert_eq!(back[0].context_memory[0].source, "v1/models meta.n_ctx");
+        assert_eq!(back[0].context_memory[0].asked_unix, 1000000000);
+    }
+
+    #[test]
+    fn a_card_that_never_answered_has_no_memory_to_serve() {
+        // Nothing measured, so nothing remembered — the row stays blank rather than
+        // inheriting another card's number, which is the same one-number-per-row rule
+        // `/props` is refused for (§1).
+        let eps = vec![crate::endpoints::Endpoint {
+            id: "strata".to_string(),
+            name: "services2 — RTX 3060".to_string(),
+            note: String::new(),
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            probe_root: "http://127.0.0.1:1".to_string(),
+        }];
+        let fresh = probe_all(&eps, &[], "curl", 1, 1000000600);
+        assert!(fresh.cards[0].context_memory.is_empty(), "{:?}", fresh.cards[0]);
+    }
+
+    #[test]
+    fn a_carried_ask_remembers_the_number_with_the_pass_it_came_from() {
+        // A dead ask copies the previous card's models onto this one; stamping those with
+        // *this* pass's `now` would date a remembered number as if it had just been
+        // measured, which is the exact lie `keptSinceUnix` exists to prevent.
+        let mut old = card();
+        old.asked_unix = 1000000000;
+        old.kept_since_unix = None;
+        old.context_memory = Vec::new(); // a state file from before this field existed
+        let eps = vec![crate::endpoints::Endpoint {
+            id: "strata".to_string(),
+            name: "services2 — RTX 3060".to_string(),
+            note: String::new(),
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            probe_root: "http://127.0.0.1:1".to_string(),
+        }];
+        let hub = probe_all(&eps, &[old], "curl", 1, 1000000600);
+        let m = &hub.cards[0].context_memory;
+        assert_eq!(m.len(), 1, "the carried list's number is still remembered");
+        assert_eq!(m[0].n_ctx, 262144);
+        assert_eq!(m[0].asked_unix, 1000000000, "...with the instant that measured it");
     }
 }

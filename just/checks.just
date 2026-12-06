@@ -126,6 +126,14 @@ check-eval:
     # flake check (`docs/llm-hub.md`).
     echo "=== llm-hub endpoint rows (table <-> int-dns <-> front door)"
     nix eval --impure --raw -f common/check-llm-hub-endpoints.nix
+    # The menu, against the same tables plus each box's own `llm-node-packs.nix`: a row the
+    # box cannot load, a `switchable` flag the box's controller disagrees with, or a `via`
+    # dialling another machine.  `common/check-llm-plans.nix`'s header says `just check-eval`
+    # is one of its three entry points and until now it was not — the flake check and the
+    # `machines/gw/llm-hub.nix` assertion were, so the router's own gate was the missing one
+    # (found 2026-12-06 adding the `services4` row).
+    echo "=== llm-hub menu rows (plan <-> box packs <-> door <-> DNS)"
+    nix eval --impure --raw -f common/check-llm-plans.nix
     echo "=== voice platform boundary (core <-> drivers)"
     nix eval --impure --raw -f common/check-platform-boundary.nix
     # The document `crates/census` reads when it asks the network its own tables' facts:

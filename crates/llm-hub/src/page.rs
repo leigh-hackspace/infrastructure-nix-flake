@@ -221,6 +221,7 @@ mod tests {
                 reasoning_source: "/props chat_template <think>".to_string(),
                 loaded: Some(true),
             }],
+            context_memory: Vec::new(),
         }
     }
 

@@ -723,6 +723,8 @@ mod tests {
             state: "loaded".into(),
             context_window: Some(262144),
             context_source: "v1/models meta.n_ctx".into(),
+            // A live number: this pass measured it, so there is no second date.
+            context_asked_unix: None,
             input: vec!["text".into()],
             reasoning: None,
             reasoning_source: String::new(),
