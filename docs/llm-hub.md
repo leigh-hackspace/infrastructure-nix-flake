@@ -110,6 +110,8 @@ Why loopback, in one sentence: the engines are reached *via* the door, which inj
 
 Both halves of "refuses" were checked by mutation: a row named `ghost` produced the `int-dns` sentence, and repeating `services3` produced both duplicate sentences (`docs/nix-dev-workflow.md`'s rule that a guard must be seen to bite).
 
+* **that the router has been told.** `common/llm-plans.nix` is a build-time file, so the menu a client sees is the `/etc/llm-hub/plans.json` of `gw`'s *running* generation, and a row that is in the flake and green through the guard is simply **absent** until `just deploy gw`. Measured 2026-12-06: `services2/qwen4-35b-a3b-compact` was on the box (`llm-node packs` named it), in the plan table and through `check-llm-plans` since 17:27, while the router — last switched at 15:54 — still served six rows, so pi's menu had no model to name on a box that was answering it. Nothing failed anywhere: no unit was red, no status line mentioned it, and `just check-eval` was green. AGENTS.md rule 20 seen from the other side — not a box ahead of its checkout but a checkout ahead of the box, with a *client-visible* symptom; the read-back that settles it is `curl …/v1/models` against the running router, or `just llm-hub-status`.
+
 What it cannot see, by design: that an engine is up, that it reports a model, or what its context window is. A build that asked a socket would be AGENTS.md rule 22's forbidden eval-and-build, and the router could no longer run the check. `just llm-hub-status` answers the live half, and `just llm-hub-door` proves the whole path — DNS, door, origin vhost, loopback socket — from any box on the LAN.
 
 ---

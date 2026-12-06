@@ -88,14 +88,17 @@
   CENSUS = import ../../common/census-rows.nix;
 
   # The crate. `sharedCrates` is transitive and hand-maintained
-  # (`crates/common-rs/{json,llm,service,web}`; `docs/building-rust-code.md` owns the two
+  # (`crates/common-rs/{ctime,json,llm,service,web}`; `docs/building-rust-code.md` owns the two
   # traps, and `crates/census/Cargo.toml` the zero-external-deps rule that keeps this
-  # list short).
+  # list short). `ctime` is required because `census/src/dial.rs` re-exports
+  # `common_ctime::{days_from_civil,epoch_date,parse_gmt}`: omitting it here is invisible to a
+  # plain `cargo check` (which reads the real `../common-rs/ctime` path) but breaks the crane
+  # `--locked` build, whose source root only carries the named shared crates.
   census = CRANE.crate {
     pname = "census";
     version = "0.1.0";
     member = "census";
-    sharedCrates = ["json" "llm" "service" "web"];
+    sharedCrates = [ "ctime" "json" "llm" "service" "web" ];
   };
 
   rows = CENSUS.rows {
