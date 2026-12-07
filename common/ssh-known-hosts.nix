@@ -64,6 +64,17 @@ in {
     hostNames = [HOSTS.services1];
     publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAmKZ71T12NH4I+T9XI9TFUqFxtyt0LYZmEmMj4ioSQT";
   };
+  # services1's post-quantum key, pinned 2026-12-07.  OpenSSH 10.6 on this box offers
+  # `ssh-mldsa44-ed25519` alongside rsa and ed25519, and `just known-hosts` scans only
+  # `-t rsa,ed25519` — so the PQ key was never in the rendered file and every ssh to
+  # services1 died with `Host key verification failed` even though the operator's
+  # `~/.ssh/known_hosts` already carried it.  The bytes below are the line the scan and
+  # the operator file agree on; re-verify after any reinstall with a scan that includes
+  # `-t mldsa44`, not the recipe's two types alone.
+  "services1-mldsa44" = {
+    hostNames = [HOSTS.services1];
+    publicKey = "ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVA0yx1cnIKtrJrRr2imbtYrcwx3bKmLEGyB2G0XzQJyBy5+Cz89I/UbEFG0Ftb9UITLY8juaft/DuJ5VY+eRADqlhagyk84U0WVGbpiLIxCQnhwjIXSpzSsTCEFDl2/dYe8Y2Si22dnLB5v2jloCoy+IXVM0HDGXc/01ddXRAbu0WBMuuDNXVdckoeS6+LKIBqjHvDmXURJExt99ynkypH1nAbWi4kHsf3i9gQIv9ux276Unt0MVeNCuc0w2SlExxSORlBCOWfmCb4ljv7Wsyu8SwWD6LBqnczUw3AgJycnr0c3bLpyDib+bb0NSVtUWehkHz/5C8B+gGavJMwugip/WO69O1nqIYoRKDVhPuquD3euS8Edb21vuYRylq8UyJ55E2GJJ91KRpGfFRBeF/EPcnlAm+EnmogVsxvmfkwXQ6jhBECxchTZ20qok+a9d2cRPEW11SDy5QNajUKNGINHxG2MIepgxokxSqxCR6a8ch8jRSUncAcH7VCV6xy0VY/wkVx7XiDMqeIFvus0XJjEg3ijbqbo3GOSCvI9bE70w0gpMWt2hfJCEkd5r+LlwDcheplwOyf3+wny925OOgL5K70WcjwKsh/T1BlaG9UhiMBBIv3N3Y48wBH1qevxgHEhArTlaGyAp3Pxvp4WeQ5E+dio2RT8cWIr6TcacPVfis/qhFTfNfpws4NtNRPy1kUfmFhKaDP4WD/up5UC69PIXoPrw28gbElzKMoEdNJN1AsGdBiEYjyeLHnQ+zIwsW83oLtYv+pNSvOiEUL8a2ntzRjGdpOLt/o8Mw+KinHb+8KUZaA9vpBlZy1V9y6YCYY9Ua8WOxfIW3cDjW1ck1Cl7aUNhBHL5BUbW3zRkQQeOtkA4gkocoRxeUNaup09dkagVk1iSIX25u9GkDcIgfAoLMbB+A4nMnMIBbk6shGoAp5jOUvhClwI6/QOyc7inv356jsMTzbwa9Bvc6F5Ps/3byF3+9miJKNyJEmL654T4IeDeoFJNRbpPqBuTPidF/FwsEc1+597CFRGjhSiElO8FSioYpq0fCovaL3IZkm6uogBfDGO2v+TFRVDIbFG6yJ6kf0V3/y3eN1XCb4sptfnyjQadzwlspklDnAmfVXKBVaUZ1UAx9UWPo0mXVG0zPzuAfSFEPG3iaqyftAKdkllEaboAVHMfCiDa/Yrwwnt4N9lRyvOo88Vgt/Zn5mXuAGwxqE12tSgR0Mx0JrvHYrCg9+GSnN0Wfu3zTX1OIvAxgM3yLlY6eD+qlBzovypgnTRkVPAzKaN+QtxSgYmt7AvEeUiJ0vu1vjfqoe6+nArrANtZ/erlUvozwN2b1kM8KsQXubz0KHGfsibYJznWRyouXLiF4aCLYlvBWoqIBIw+t+jMHKavR3kcg6efCeR4Oo13Je2dwIiEcpuj6LmdL6AIXn6JnqkQLKjKBG62eV/bTuMW69Rhfuh/8qRJvzMMjW40DKgp/0f1KX3AlxsOy9HZlO75JMFC8s9+YosvTT5S9tndf+hfNEr+dbf01aNNANq25AxlUbsPsHFl90jMuYKvvH/jdAPuZCrudTywHAycKTIqTAFzTWn/DjwaZ+XRLNiSdA37wNL0jkkOnN3JbBvxg5iEkKEZ/lhTLbQHtVVUv742Lcu+zuIHsRYEI7jY/qvOR+xVR+CAsXhzu4tfWf45gMq1HM/ysqTx9Izou8qhWUg4sEmT9Sam9YuRntGwhKUv/Ftu88DJDPeOYGUZ+Jlu7NudH3b3HYgfml1l7P8dK8RumTn1m7+fIWIV1eDFMC";
+  };
   "services2-rsa" = {
     hostNames = [HOSTS.services2];
     publicKey = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDb4AWexoTQPcwAXG5amoG4AeBfSiz3IduOQx4GAfV/ddbp4hpZFrD0qSD1nIsAVtdep7kdkfvCkHYl4AI26wjVVJlRNmDKS5TiWyJ4EmOcdbuid4nQex45S6D0leRcoI/JdutMAntHeTRBHYVlX1ZyffYsj1uwLCEyGN6ueQitwXuaUtrMKkK2DNNIC5CElBVTqc67Uf+ri5OYq9YPO2EFqURTzjhYw8ACtep20EZvA44QlMZuHM2mDmFc8d7uFl7yQvOm17nnTfK0WgYuqTlVZdwn0rT85pv0T91NcrryNYSObZ7y6kl+BGI2v5CKNVwF5h6KQCruIDIk9VVXH+2Jre+RzNhrjdiXKBQigI37yzQ+uYSX3i3wmEs2sJ0p7OjDaoz8ipuSnvHa41uo612coGu1SXPQaWFoM0hBXAg3nPR+SrT5yfv7b3GBGatFtYQFRPvSCh/cOGeJYeilyLshLGzXXjgmNPvV/EnL6b7twHZaEr5LT0bHNbrhg1aeChcOJ6uRf9wKQaBMCkNR0N9vb760gy9s7HJXwkFl54UVix/nzEipXlyIzND2yg4hvgH8eDdBHK1GGCP5vBJpbHbJZiX//kcDqp1yQ3+lNAJ1XcQLQM9Bg/m7sDFtEwdiG4jC28dsnl4r8AHVZuHTR6kTWgO45rRzL+DK43KNJw2rqw==";

@@ -98,6 +98,8 @@ Both run as one static system account, `llm-hub`, because they share that file: 
 
 Why loopback, in one sentence: the engines are reached *via* the door, which injects the shared `strata_api_key`, so a hub answering the LAN would be a second, ungated path to whatever that key can read. `llm.int.leighhack.org` is an `origin` row in `common/front-door.nix` and a name in `common/int-dns.nix`; its vhost is `CONFIG.ROUTER_ONLY`, and the LAN ACL is on the door.
 
+**The public twin.** `llm.leighhack.org` is the same socket, the same limits and the same `proxyBuffering = false`, with `acl = "none"` — the world may dial it, and `llmApiKeyGate = true` is the one field that makes it safe. The hub holds no LLM credential of its own, so the engine gets `strataBearer` whatever a client sent; on a `*.int` row that is fine because the LAN ACL is the gate, and on an open row it is a free path to every card on the network. The gate therefore lives at the door — the box holding the client's connection — and compares the header the client *did* send against `strata_api_key` rather than injecting anything (`common/nginx/front-door.nix`'s `if ($http_authorization != "Bearer …") { return 401; }`, a literal string comparison, not a regex, and a 401 rather than the `sso` row's redirect). Measured 2026-12-12 on services2: `Authorization: Bearer <that secret>` answers **200** on `http://10.3.1.21:8080/v1/models` and no header answers **401**, so the public endpoint is gated by the same credential the LAN path injects. `common/sops.nix`'s audit line names it as the one place the secret gates a caller instead of being handed to an app.
+
 ---
 
 ## 5. The guard, and what a green one does not prove
