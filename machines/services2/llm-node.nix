@@ -257,13 +257,23 @@
         top_p = 0.95;
         top_k = 20;
       };
-      # The fuse, armed. `serve/server.py:9941` reads `reasoning_loop_recovery` (#728) as `false`
-      # (the default: run the loop to `max_tokens`, `finish_reason: "length"`, and log `ended as
-      # "length" (reasoning_loop_recovery: "stop" …)`) | `"stop"` | `"recover"`. `"stop"` closes the
-      # thinking and answers, so a stalled `<think>` costs one turn instead of the whole thinking
-      # budget at ~63 tok/s — and `"recover"` is not taken, because injecting an instruction is a
-      # quality claim this row has not measured.
-      reasoning_loop_recovery = "stop";
+      # The fuse, and which way it points. `serve/server.py:9941` reads `reasoning_loop_recovery`
+      # (#728) as `false` (the default: run the loop to `max_tokens`, `finish_reason: "length"`) |
+      # `"stop"` | `"recover"`. `"recover"` over `"stop"` is a measured choice, not a preference: the
+      # live session on this row logged `think=7377 hmm=639 stop=length` while `"stop"` was armed --
+      # the guard missed a long-period cycle (`Niko1221/Strata-xeno#199`, `#216`: a 1,466-char-period
+      # thinking loop "neither loop-guard rule sees") and the reasoning was discarded anyway, which is
+      # the worst of both outcomes: no answer *and* the thinking lost. The two paths differ in the
+      # source: `:6413` branches on `== "stop"`, while the `:6502` log names the other one
+      # "instruction (reasoning_loop_recovery)" -- so `"recover"` injects an instruction and leaves
+      # the request's thinking budget whole, which is the requirement here: **nothing caps or
+      # truncates the reasoning, so no intelligence is traded for a faster failure.** What this
+      # deploy *is* the measurement of is that injected instruction's quality, read off the session
+      # transcript -- filler count per turn, `stopReason` (`toolUse`/`stop` rather than `length`),
+      # and `thinking` length -- rather than from a cap's arithmetic. Re-verify with:
+      #   sudo grep -oE 'reasoning_loop_recovery[^ ]*' /var/lib/llm-node/qwen4.log | tail
+      # and the per-turn `thinking` lengths in ~/.pi/agent/sessions/<this cwd>/*.jsonl.
+      reasoning_loop_recovery = "recover";
       cwd = "${q4.packDir}";
       # The CONVERTED directory, which serve regenerates into — writable, and outside the
       # store (machines/aibox/STRATA.md's tokenizer trap).
