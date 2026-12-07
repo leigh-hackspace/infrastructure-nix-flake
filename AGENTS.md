@@ -19,6 +19,7 @@ Rules and pointers, nothing else. Not a log, not an archive, not a place to reco
 | touch the WAN, a hotspot/WWAN/tethered backup, or "the internet is gone but ssh works" | `docs/wan-manager-2026-11-09.md` — `crates/wan-manager` owns every WAN; no interface, address or gateway is hardcoded in `firewall.nix`/`networking.nix` |
 | touch the ProCurve switches, RADIUS or their logins | `docs/procurve-switches.md`, `crates/switch-gui/README.md` |
 | touch NAS mounts, the NAS, backups or borg | `docs/nas-and-borg.md` |
+| touch `services2`'s NIC, its queue count, its EEE setting, or are told that box went unreachable while still running | `docs/services2-nic-tx-hang-2026-12-07.md` — the I211's second TX queue wedges on ~half of boots and drags the DHCP lease with it; `machines/services2/nic.nix` pins one queue before networkd and a guard unit fails if it did not take |
 | touch the UniFi controller or its backups | `docs/unifi-os-server.md` — the appliance is a *downgrade* of the running controller and its `.unf` backups need a key that is not on disk |
 | touch a Proxmox VM on monster1 | `docs/monster-proxmox.md`, plus `docs/monster-powercut-runbook.md` if anything is stopped |
 | touch the intercom, the phones, or a Snom | `docs/pbx-on-services1-2026-11-16.md` and `machines/services1/services/pbx.nix` — there is **no trunk and never was**, and `10.3.1.166` is typed into the handsets and inside a DHCP pool |

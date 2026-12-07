@@ -1,0 +1,80 @@
+# services2's NIC wedges on roughly half of boots, and the fix is one queue
+
+Written 2026-12-07 on `services2` (10.3.1.21, AMD Ryzen 7 5700G, onboard Intel I211, `igb`). The symptom the box owner reported was "keeps becoming unreachable even though it is still running". That description was exact: nothing was down, and nothing was wrong with the configuration.
+
+## What was actually happening
+
+`igb` fails to bring up **TX queue 1** on roughly half of boots. Nothing is ever transmitted on that ring, `netif_xmit_stopped()` stays true, and five seconds later the stack's generic watchdog fires:
+
+```text
+[ 26.721] igb 0000:09:00.0 lan: igb: lan NIC Link is Up 1000 Mbps Full Duplex, Flow Control: RX
+[ 31.912] lan: Lost carrier                                   ← NETDEV WATCHDOG: transmit queue 1 timed out 5001 ms
+[ 35.509] igb 0000:09:00.0 lan: igb: lan NIC Link is Up 1000 Mbps ← the driver's "Reset adapter" re-init
+[ 38.846] vlan225: DHCPv4 address 10.3.1.21/24, gateway 10.3.1.1 acquired
+[ 41.093] lan: Lost carrier                                   ← watchdog again
+[ 41.096] vlan225: DHCP lease lost                             ← the address AND the default route go with it
+```
+
+Link returns about 4 s after each reset, the address about 3 s after that, the next packet on queue 1 hangs again, and the cycle repeats every ~9.5 s until someone reboots. So the box offers ~5.6 s of network per 9.5 s cycle, and for most of that it does not have an IP address at all — which is why it reads as "unreachable" rather than "flapping".
+
+**Scale, measured:** 14 874 `NETDEV WATCHDOG` events in the journal across five boots (265 / 793 / 2 923 / 3 927 / 6 929), one every ~9 s, and **14 837 of the 14 874 name `transmit queue 1`**. The remaining 37 are the same line on the boot where the ring was renumbered. Queue 0 has never wedged once.
+
+The "about 30 seconds after boot" impression is just boot latency: on every bad boot the first hang lands **~5 s after `NIC Link is Up`**, i.e. on the first transmit of queue 1.
+
+## What it is not, and the command that proves it
+
+| Ruled out | Receipt |
+| --- | --- |
+| A config regression, and therefore any revert | The **same generation** produced wedged and healthy boots: `6zyxba…` = boot `-9` wedged, `-8` clean, `-7` wedged, `-6` clean; `85qxm…` = `-5`/`-4`/`-3`/`-2`; `acnylw…` = `-1` wedged, `0` clean. `journalctl -b <n> \| grep -o '/nix/store/[a-z0-9]*-nixos-system-services2'` per boot |
+| PCIe ASPM (the usual i210/i211 answer) | `LnkCtl: ASPM Disabled` on the NIC **and** its root port `0000:03:07.0`, every `L1_*_substate` `-`, `power_state: D0`, `power/control: on` |
+| IOMMU / AMD-Vi DMA translation | `/sys/class/iommu/` is **empty** (0 groups) and the journal's only iommu line is the per-boot `DMA domain TLB invalidation policy: lazy mode`; zero `AMD-Vi:` and zero `IO_PAGE_FAULT` in the whole journal. No IOMMU is active, so `iommu=pt` would be a no-op |
+| A specific CPU or a CPU stall | All 16 CPUs appear as the reporting CPU (`NETDEV WATCHDOG: CPU: 0` … `15`), always for queue 1 |
+| `common/wake-on-lan.nix` | It ran at `09:59:01` on a wedged boot and `17:24:53` on a clean one, both before link-up. No correlation |
+| Thermal, memory, a failed unit | `k10temp`/nvme nominal, 14 GiB available, `systemctl --failed` empty on every boot in the record |
+| The driver's *own* hang detector | `Detected Tx Unit Hang` has **never** fired (0 occurrences). That detector reports a ring that partially progressed (`TDH ≠ TDT` expected); here the indicator never moves at all, so only the generic watchdog ever speaks |
+| An upstream `igb` fix we are missing | `ChangeLog-6.18.60` and `-6.18.65` from `cdn.kernel.org` (66 255 cumulative lines) contain **no `igb` commit**. Nothing in the 6.18.x range we run carries a fix for this |
+
+That last row is the reason the kernel was not bumped. A kernel change here is a `flake.lock` bump, which moves the NVIDIA driver, which is a full `docs/network-upgrade-runbook.md` exercise across the fleet including `services2`'s own Strata/CUDA stack — and the changelog says it would buy nothing. If a fix does appear, it will be visible as an `igb:` subject line in a later `ChangeLog-6.18.x` and the single-queue pin can then be retired.
+
+## What ships (and why this and not something else)
+
+`machines/services2/nic.nix`, imported from `machines/services2/default.nix`:
+
+1. **`lan-single-queue.service`** — one shot, ordered `before = network-pre.target` (which `systemd-networkd.service` is ordered after, verified with `systemctl show systemd-networkd.service -p After`). It runs `ethtool -L lan combined 1` while the device is still down, because changing ring geometry needs the interface down — and doing it *there* means the pin is in effect before networkd starts DHCP, so the deployment costs **no flap on the wire**. It also does a best-effort `ethtool --set-eee lan eee off`.
+2. **`lan-single-queue-check.service`** — after networkd, asks the device for its current `Combined:` count and **fails** unless it is 1. A queue count is not visible in any rendered config (it is a driver register), so a guard that reads configuration would be checking nothing; this one reads the register and lands in `systemctl --failed`. `common/wake-on-lan.nix`'s header records the alternative — a unit that was installed and "enabled" on a box where the command never ran.
+3. `machines/services2/networking.nix`: `KeepConfiguration = "dynamic"` on `vlan225`, so a future carrier flap keeps the lease instead of throwing the address and default route away and spending 3 s getting them back.
+
+**Why a single queue is the right fix rather than a papering-over.** The defect is in the *second* TX queue's bring-up and queue 0 has never failed, so removing the second queue removes the code path instead of racing it. This is a 1 GbE uplink — one queue carries line rate comfortably — and `ethtool -l` shows igb exposes `RX: n/a / TX: n/a / Combined: 2`, so `combined` is the only form of the knob the driver accepts. `systemd.network.links.<n>.linkConfig` does have `TransmitQueues=`/`ReceiveQueues=` (systemd 248+, exposed by the pinned nixpkgs), but those are the *separate* rx/tx counts, not the form this driver offers — hence the unit rather than the declarative setting. If a future driver grows separate counts, `lan-single-queue-check` is what will tell you the `.link` form started working.
+
+**What this does not guarantee.** It assumes the fault is confined to queue 1, which is what five boots of evidence say. If a wedge ever comes back on queue 0, the receipt will be `NETDEV WATCHDOG … transmit queue 0` in the journal and `lan-single-queue-check` sitting green — the pin worked and the fault moved. At that point the next levers, in order of evidence, are `ethtool -K lan tso off gso off gro off` (practitioners report it delays rather than fixes), a reduced TX ring (`ethtool -G lan tx 64`), and the NIC's `iNVM`: `ethtool -i lan` reports `firmware-version:  0. 4-1` and the driver logs `PBA No: FFFFFF-0FF`, which are the fields an I211 reads out of a **blank or mis-programmed** internal NVM. That last one is not fixable from this repo and would mean the onboard port is the problem.
+
+## Deploying it (it wants a reboot, and cannot make things worse)
+
+The pin needs the interface down when it is applied, and `igb` refuses channel changes on a running interface, so the first application happens at the next boot:
+
+```bash
+just switch && sudo nixos-confirm     # same shell, rule 4
+readlink -f /run/current-system /nix/var/nix/profiles/system-good
+sudo reboot
+```
+
+Then, after it comes back:
+
+```bash
+systemctl status lan-single-queue lan-single-queue-check --no-pager
+ethtool -l lan            # Combined: 1 in BOTH the max and current blocks
+ethtool --show-eee lan    # EEE status: disabled, if the driver took it
+journalctl -b -k | grep -c 'NETDEV WATCHDOG'    # must be 0
+```
+
+`lan-single-queue-check` failing at boot is the signal that the pin did not take, and its own message names this file. Because the unit runs before networkd, a failed pin leaves the link configured exactly as it is today — the change has no failure mode that is worse than the status quo.
+
+**Recovering a wedged box without a reboot** (kept for the next time one is found already wedged, and the shape a future automatic repair would take): the driver's reset loop cannot clear the state, but a queue re-init can:
+
+```bash
+sudo ip link set lan down
+sudo ethtool -L lan combined 1     # a full queue re-init; accepted because the device is down
+sudo ip link set lan up
+```
+
+That was not automated. An unsupervised timer that bounces the only uplink is a decision about this box's availability that belongs to whoever owns it, not to a unit file — and if the pin holds, the trigger never fires.

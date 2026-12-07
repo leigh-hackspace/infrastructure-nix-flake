@@ -67,6 +67,15 @@
           # Static 10.3.1.21 on the router, keyed on the NIC MAC above.
           DHCP = true;
           IPv6AcceptRA = true;
+
+          # Keep the lease when the link goes away.  Measured 2026-12-07: every time this
+          # NIC self-resets (./nic.nix's header has why it does) the parent loses carrier
+          # and the child therefore **dropped the DHCP lease**, so the wedge cost the
+          # address and the default route as well as the wire — `vlan225: Lost carrier`
+          # and `vlan225: DHCP lease lost` are the same millisecond in the journal.  The
+          # lease is still ours (a router reservation), so there is nothing to be gained
+          # by throwing it away on a 4 s flap and 3 s to lose waiting to get it back.
+          KeepConfiguration = "dynamic";
         };
       };
     };

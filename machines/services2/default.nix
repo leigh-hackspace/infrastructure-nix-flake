@@ -36,6 +36,11 @@
     # NVIDIA driver for the RTX 3060 that runs Strata's CUDA engine.
     ./nvidia.nix
     ./networking.nix
+    # The I211's second TX queue wedges on roughly half of boots and takes the box's
+    # only uplink with it (14 874 watchdog events, all but 37 on queue 1). `./nic.nix`
+    # pins the NIC to one combined queue before networkd runs and asserts it did;
+    # `docs/services2-nic-tx-hang-2026-12-07.md` is the fault and the receipts.
+    ./nic.nix
 
     # Refuse to start strata while the loaded NVIDIA kernel module and the driver this
     # system was built for disagree — which is exactly the state a `nixpkgs` bump leaves
