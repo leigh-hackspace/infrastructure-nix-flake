@@ -152,6 +152,12 @@ check-eval:
     # `crates/night-warden/src/rules.rs::load`.
     echo "=== night-warden rules (tables -> the rule table and the action table the pass may use)"
     nix eval --impure --raw -f common/check-warden-rules.nix
+    # The rows the nightly *audit* asks: the same shapes, refused before they reach a box. This is the
+    # investigate-only half, so there is no action table to check and the guard refuses the table that
+    # pretends to have one; the pin row's expectation is the pin table's own size, which only an eval
+    # can compare with the table, and only a timer can compare with the file on the box (rule 31).
+    echo "=== night-audit questions (tables -> the document the nightly investigator reads)"
+    nix eval --impure --raw -f common/check-audit-questions.nix
     # A cross-crate call whose argument count no longer matches the `pub fn` that declares it. `cargo
     # check` catches this on a build box, but `gw` has no `cargo` (AGENTS.md rule 22) — so the whole
     # `check-eval` surface would go green and the compile would only fail on the deploy. This reads the

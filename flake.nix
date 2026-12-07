@@ -767,6 +767,12 @@
       # the machine `docs/nix-dev-workflow.md` refuses a build on — the same reason `census-rows` is
       # here (`common/check-warden-rules.nix`'s header owns the argument).
       night-warden-rules = asCheck "night-warden-rules" (import ./common/check-warden-rules.nix);
+      # The rows `crates/night-audit` asks, against the same tables: a row that can only answer `ok`
+      # or `unknown`, a URL outside the network's own prefixes, a `file` row naming a path no module
+      # renders, the pin row's expectation being a hand-typed number instead of the pin table's size, a
+      # load threshold that is not the shared factor's consequence for this box, a scheme `evidence.rs`
+      # has no arm for, and a table that carries an action half this crate must not have.
+      night-audit-questions = asCheck "night-audit-questions" (import ./common/check-audit-questions.nix);
 
       # Every native member's calls into the shared crates (`json::`, `http::`, `llm::`, `service::`,
       # `web::`, `mcp::`, `ctime::`) against those crates' `pub fn` arities — a signature moved under a

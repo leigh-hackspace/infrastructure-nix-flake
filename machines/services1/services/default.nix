@@ -53,6 +53,10 @@
     # by ./observability.nix rather than from this list.
     ./monitoring.nix
     ./mqtt.nix
+    # The nightly investigator: the facts a query cannot answer, read from this box's exporters, the
+    # pin file and its own state file. Eval-time guard: `common/check-audit-questions.nix`. It has no
+    # action half, and `just audit-*` has no verbs.
+    ./night-audit.nix
     # Prometheus + Grafana, moved off services2 on 2026-10-17 (see ./observability.nix
     # for why: services2's 30 GB is strata's).
     ./observability.nix
