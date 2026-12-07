@@ -242,9 +242,12 @@
         # `llm-node` owns the card, and the child's engine logs its own argv: `strata-q4-lite
         # --serve --model …Compact.strata --ple-gguf …PLE-Q4.gguf --max-ctx 262144 --kv int8`, with
         # **no `--conversation-cache-*` at all**. So the row ran upstream's `auto` sizing -- 40 % of
-        # (available - 2560 MiB), off below 1024 -- and this box's measured available (1,894-2,436
-        # MiB) makes that **0**: nothing parks, so every turn either reuses the one resident
-        # conversation or re-prefills it from zero. Measured 2026-12-07 on the live monitor: one
+        # (available - 2560 MiB), in 256 MiB steps, capped 8192, off below 1024 -- which means its
+        # size was a *race with whatever RAM was free at engine start*, not a decision: `strata.nix`
+        # measures this box's available at 1,894-2,436 MiB under load (`auto` -> 0, cache off), while
+        # `free -m` at 02:1x here reads 14,866 MiB (`auto` -> ~4,864 MiB). Same box, same flags,
+        # 0 or 4,864 depending on the moment of the boot -- and a boot taken seconds after `kill`
+        # inherits the ~23 GiB the dying child just freed. Measured 2026-12-07 on the live monitor: one
         # session's prompt grew 96,609 -> 104,195 with reuse tracking at 99.9 % (104,154/104,195, 8.9
         # s) except two rows reading `0` reused -- 99,168 tokens in 115.3 s and 100,482 in 126.7 s --
         # with **no engine restart between** (the `engine started:` list ends at 01:53:14), and the
@@ -252,19 +255,19 @@
         # the second. One resident conversation, nowhere to park, so serving session B evicts
         # session A and A pays a full prefill.
         #
-        # 1024 and not strata.nix's 4096, because of its own admission rule: `admit` wants
-        # `available >= allocation + floor` (`conversation_memory.hpp:143`), so 4096 + 1024 needs
-        # 5,124 MiB of available this box does not have -- that block, as declared, could never
-        # admit here. 1024 + 1024 = 2,048 is admissible at the upper end of the measured range.
-        # **What this cannot do:** park the ~100k-token session. `strata.nix` prices the 162K session
-        # at ~5.4 GiB, so ~100K is ~3-4 GiB and will not fit a 1024 MiB cache -- the 115-127 s
-        # re-prefills on the big session stay until the 2x16 GiB DIMMs become 64 GiB
-        # (`docs/follow-ups.md`); what should improve is the small session and any conversation that
-        # fits. Verify by the engine's own line, which prints the argv: `sudo grep -oE
-        # 'engine started:.*' /var/lib/llm-node/qwen4.log | tail -1` -- the four flags must be
-        # there -- and by the monitor's reused column.
+        # 4096, mirroring `strata.nix` -- and the measurement that makes 4096 admissible here is
+        # `free -m` on the box at deploy time: **available = 14,866 MiB**, so `admit`'s rule
+        # (`available >= allocation + floor`, `conversation_memory.hpp:143`) wants 4096 + 1024 = 5,124,
+        # which this clears with room. An earlier draft of this line argued for 1024 from
+        # `strata.nix`'s own 1,894-2,436 MiB reading -- but that figure is a *busy-moment* reading, and
+        # at 1,894 MiB even 1024 + 1024 would refuse. Stating a number rather than inheriting `auto`
+        # is the point: `auto` sizes from whatever RAM happens to be free at engine start ((available
+        # - 2560) x 40 %, capped 8192), so a boot taken right after a kill -- when the dying child
+        # just freed ~23 GiB of RSS -- silently buys a different cache size than a boot taken under
+        # load. An explicit value "is never touched" (upstream's own comment), so the size is a
+        # decision and not a race with the page cache.
         "--conversation-cache-mib"
-        "1024"
+        "4096"
         "--conversation-cache-slots"
         "4"
         "--conversation-cache-min-tokens"
