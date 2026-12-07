@@ -204,6 +204,18 @@
     # `readFile`s on services1 (`status.nix`, `strata-proxy.nix`); moving the name has to
     # move the header with it, because it is injected *towards* the app and only the box
     # that proxies to the app can add it.
+    # Three kinds of credential line, and the third is the one that *checks* rather than
+    # *supplies*. `lanToken` and `strataBearer` inject a header towards the app; the
+    # hub behind `llm.leighhack.org` holds no LLM credential of its own and injects the
+    # engine key on its way out (`docs/llm-hub.md` §4), so a request that arrives with
+    # no Authorization is served anyway. The gate therefore has to live on the box that
+    # holds the client's connection — this one — and compare the header the client did
+    # send, or the public name is open to the world and free.
+    #
+    # An exact string comparison, not a regex: the secret is interpolated as a literal,
+    # so a client cannot pass with a prefix of it, and `return 401` rather than the
+    # `sso` row's 401→302 redirect, because an API client reads a status code and a
+    # browser follows a redirect.
     secretHeaders =
       lib.optionalString (row.lanToken or false) ''
         proxy_set_header X-Status-Token ${readSecret "status_dashboard_lan_token"};
@@ -212,6 +224,15 @@
         # `proxy_set_header` *replaces* what the client sent, so the engine sees exactly one
         # key — the one nginx holds — rather than two.
         proxy_set_header Authorization "Bearer ${readSecret "strata_api_key"}";
+      ''
+      + lib.optionalString (row.llmApiKeyGate or false) ''
+        # The key is `strata_api_key`, the one secret the engines already hold, read
+        # through `config.sopsSecretText` — the audited gate in `common/sops.nix`, and
+        # the reason this file may name a secret but not a credential (AGENTS.md rule 13:
+        # the value is never printed, only the path it is read from).
+        if ($http_authorization != "Bearer ${readSecret "strata_api_key"}") {
+          return 401;
+        }
       '';
 
     # A row may add locations (`tailscale.leighhack.org`'s `/admin` split is the
@@ -244,6 +265,9 @@
       proxyBuffering = row.proxyBuffering or null;
       proxyHeaderBuffers = row.proxyHeaderBuffers or false;
       serverAliases = row.serverAliases or [];
+      # The gate's `if` sits inside `location /`, where the proxy lives: a server-level
+      # `if` would gate every location of the vhost too, and a row with no added
+      # locations would then be gating a path that is not there.
       extraConfig = secretHeaders + lib.optionalString (row.sso or false) ssoLocationConfig;
     };
 

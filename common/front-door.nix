@@ -590,6 +590,48 @@ in {
       timeouts = "3600s";
       proxyBuffering = false;
     };
+
+    # The public twin of `llm.int` above, added 2026-12-12. Same upstream, same limits,
+    # same socket — the router is the same process either way, because the two rows are
+    # one row that says *who may have the name* twice. `acl = "none"` is the whole
+    # difference: the LAN row takes the `*.int` default and this one opts out, so the
+    # world may dial it.
+    #
+    # **`llmApiKeyGate = true`, and why it is not optional.** The hub holds no LLM
+    # credential of its own (AGENTS.md rule 31, `docs/llm-hub.md` §4): it reaches every
+    # engine *via* the door's `*.int` rows, which inject `strataBearer`, so the engine
+    # gets the key whatever a client sent. That makes `llm.int` safe — the LAN ACL is the
+    # gate — and makes a public row **unsafe by construction**: an open name in front of
+    # a socket that injects a credential is a free path to every card on the network, and
+    # the client's `Authorization` is ignored on the way in. So the gate is at the door,
+    # which is the box holding the client's connection (`acl`'s own argument, one field
+    # up), and it compares the header the client *did* send against the secret rather
+    # than injecting anything. A row without it would 401 nothing and serve the world.
+    #
+    # The key is `strata_api_key`, the one secret the engines already hold — measured
+    # 2026-12-12 on services2: `Authorization: Bearer <that secret>` answers **200** on
+    # `http://10.3.1.21:8080/v1/models` and no header answers **401**, so the public
+    # endpoint is gated by the same credential the LAN path injects, and a client here
+    # holds a credential where a LAN client holds none. Rule 13: the value is never
+    # printed, only the path it is read from.
+    #
+    # **No DO record yet.** Public names are hand-added in DigitalOcean (`docs/
+    # router-and-dns.md`, "DigitalOcean zone leighhack.org"), and `llm.leighhack.org`
+    # does not resolve off the LAN today (`dig @1.1.1.1`: no answer). The cert needs no
+    # work — `*.leighhack.org` already covers it — so the record is the missing half,
+    # and until it exists the name answers nothing to the world while this row serves it.
+    "llm.leighhack.org" = {
+      upstream = "http://127.0.0.1:8197";
+      acl = "none";
+      bodySize = "64M";
+      timeouts = "3600s";
+      proxyBuffering = false;
+      llmApiKeyGate = true;
+      note = ''
+        the public inference endpoint: same socket, same limits, open ACL, and the one
+        field that makes it safe — `llmApiKeyGate`, because the hub injects the engine
+        key downstream and holds none of its own'';
+    };
     "voice.int.leighhack.org" = {
       upstream = "origin";
       timeouts = "300s";
