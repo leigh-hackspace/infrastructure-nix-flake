@@ -237,6 +237,33 @@
         "--kv"
         "int8"
       ];
+      # **The model card's thinking sampling, stated, because the serve layer's table misses this
+      # `arch`.** `serve/server_parts/http_api.py:634` keys `MODEL_CARD_SAMPLING` by the *family*
+      # word `qwen4exp`, and `serve/server.py:9761` sets `svc.model_arch = cfg.get("arch")` with no
+      # normalization — so this row's `arch = "qwen4exp_q4_lite"` (the `qwen4_kind` routing word,
+      # `qwen4_family.ARCH`, not a family word) looks up nothing, `model_card_sampling()` returns
+      # `{}`, a request that names no sampling sends no `temperature=`, and `StrataEngine`'s own
+      # docstring says what follows: "an absent temperature keeps the engine's default, which is
+      # greedy". Greedy is the regime Qwen4's card forbids in thinking mode (`temperature=1.0,
+      # top_p=0.95, top_k=20`, copied verbatim below), the class upstream `Niko1221/Strata#75`
+      # closed as "Frequent thinking loops", and what a stalled `<think>` on this row looked like.
+      # The greedy exception does not apply either: `GREEDY_FOR_DRAFTS = {"qwen35moe"}` names only
+      # the Qwen3.6 family, and `mtp_greedy_default()` therefore never overrides this row.
+      # It goes in the run config because `serve/runconfig.py:22-26` documents these exact keys as
+      # "for requests that send none" — so it covers pi, `slack-agent` and a hand `curl` alike,
+      # and states the value instead of relying on a table this row's arch string does not hit.
+      sampling = {
+        temperature = 1.0;
+        top_p = 0.95;
+        top_k = 20;
+      };
+      # The fuse, armed. `serve/server.py:9941` reads `reasoning_loop_recovery` (#728) as `false`
+      # (the default: run the loop to `max_tokens`, `finish_reason: "length"`, and log `ended as
+      # "length" (reasoning_loop_recovery: "stop" …)`) | `"stop"` | `"recover"`. `"stop"` closes the
+      # thinking and answers, so a stalled `<think>` costs one turn instead of the whole thinking
+      # budget at ~63 tok/s — and `"recover"` is not taken, because injecting an instruction is a
+      # quality claim this row has not measured.
+      reasoning_loop_recovery = "stop";
       cwd = "${q4.packDir}";
       # The CONVERTED directory, which serve regenerates into — writable, and outside the
       # store (machines/aibox/STRATA.md's tokenizer trap).
