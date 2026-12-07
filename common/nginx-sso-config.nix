@@ -25,6 +25,22 @@
   CONFIG = import ./config.nix;
 
   readSecret = name: lib.strings.trim (builtins.readFile (sopsSecretText name));
+
+  # The one `*.int` name that must see a real `X-WEBAUTH-User`, not the door's LAN/tailnet
+  # anonymous pass. `night-warden` records *who* ran an action, so an empty username would
+  # be a finding rather than an identity; this host is therefore excluded from every
+  # `@_anonymous` rule_set below and falls through to the `@_authenticated` rule, which
+  # yields nginx-sso's 401 -> `@error401` -> the login redirect. Every other name keeps
+  # its existing LAN/tailnet-anonymous behaviour byte-for-byte, because for any host that
+  # is not this one the inverted `x-host` rule matches, so each rule_set still matches.
+  wardenHost = "night-warden.int.${CONFIG.PUBLIC_DOMAIN}";
+  wardenRules = [
+    {
+      field = "x-host";
+      regexp = "^${lib.strings.escapeRegex wardenHost}$";
+      invert = true;
+    }
+  ];
 in
   lib.generators.toYAML {} {
     login = {
@@ -80,42 +96,50 @@ in
       }
       # Grant Tailscale (IPv4)
       {
-        rules = [
-          {
-            field = "x-real-ip";
-            regexp = "^100.64.";
-          }
-        ];
+        rules =
+          [
+            {
+              field = "x-real-ip";
+              regexp = "^100.64.";
+            }
+          ]
+          ++ wardenRules;
         allow = ["@_anonymous"];
       }
       # Grant Tailscale (IPv6)
       {
-        rules = [
-          {
-            field = "x-real-ip";
-            regexp = "^fd7a:115c:a1e0";
-          }
-        ];
+        rules =
+          [
+            {
+              field = "x-real-ip";
+              regexp = "^fd7a:115c:a1e0";
+            }
+          ]
+          ++ wardenRules;
         allow = ["@_anonymous"];
       }
       # Grant Hackspace LAN (IPv4)
       {
-        rules = [
-          {
-            field = "x-real-ip";
-            regexp = "^10.3.";
-          }
-        ];
+        rules =
+          [
+            {
+              field = "x-real-ip";
+              regexp = "^10.3.";
+            }
+          ]
+          ++ wardenRules;
         allow = ["@_anonymous"];
       }
       # Grant Hackspace LAN (IPv6)
       {
-        rules = [
-          {
-            field = "x-real-ip";
-            regexp = "^2001:8b0:1d14";
-          }
-        ];
+        rules =
+          [
+            {
+              field = "x-real-ip";
+              regexp = "^2001:8b0:1d14";
+            }
+          ]
+          ++ wardenRules;
         allow = ["@_anonymous"];
       }
       # Grant Chris (IPv6) — **the same stopgap as the two `Chris Zen (IPv6)` rows in
@@ -130,12 +154,14 @@ in
       # A gate whose network rules are typed twice is rule 31's shape seen from the other
       # end: the copies can only disagree.
       {
-        rules = [
-          {
-            field = "x-real-ip";
-            regexp = "^2a02:801[01]:";
-          }
-        ];
+        rules =
+          [
+            {
+              field = "x-real-ip";
+              regexp = "^2a02:801[01]:";
+            }
+          ]
+          ++ wardenRules;
         allow = ["@_anonymous"];
       }
     ];
