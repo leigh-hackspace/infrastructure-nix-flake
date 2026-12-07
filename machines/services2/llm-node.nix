@@ -236,46 +236,6 @@
         # tokens when the answer asked for is 48 long, because the fault is in the decode path.
         "--kv"
         "int8"
-        # **The conversation cache, on the process that actually answers `:8080`.** `strata.nix`
-        # declares `--conversation-cache-mib 4096 / -slots 4 / -min-tokens 4096 / -min-free-mib 1024`
-        # in `engineArgs` -- but those belong to `strata.service`, which is `inactive` while
-        # `llm-node` owns the card, and the child's engine logs its own argv: `strata-q4-lite
-        # --serve --model …Compact.strata --ple-gguf …PLE-Q4.gguf --max-ctx 262144 --kv int8`, with
-        # **no `--conversation-cache-*` at all**. So the row ran upstream's `auto` sizing -- 40 % of
-        # (available - 2560 MiB), in 256 MiB steps, capped 8192, off below 1024 -- which means its
-        # size was a *race with whatever RAM was free at engine start*, not a decision: `strata.nix`
-        # measures this box's available at 1,894-2,436 MiB under load (`auto` -> 0, cache off), while
-        # `free -m` at 02:1x here reads 14,866 MiB (`auto` -> ~4,864 MiB). Same box, same flags,
-        # 0 or 4,864 depending on the moment of the boot -- and a boot taken seconds after `kill`
-        # inherits the ~23 GiB the dying child just freed. Measured 2026-12-07 on the live monitor: one
-        # session's prompt grew 96,609 -> 104,195 with reuse tracking at 99.9 % (104,154/104,195, 8.9
-        # s) except two rows reading `0` reused -- 99,168 tokens in 115.3 s and 100,482 in 126.7 s --
-        # with **no engine restart between** (the `engine started:` list ends at 01:53:14), and the
-        # other session (`01a24dd6`) taking turns at 02:04:04/02:04:30/02:04:58 immediately before
-        # the second. One resident conversation, nowhere to park, so serving session B evicts
-        # session A and A pays a full prefill.
-        #
-        # 4096, mirroring `strata.nix` -- and the measurement that makes 4096 admissible here is
-        # `free -m` on the box at deploy time: **available = 14,866 MiB**, so `admit`'s rule
-        # (`available >= allocation + floor`, `conversation_memory.hpp:143`) wants 4096 + 1024 = 5,124,
-        # which this clears with room. An earlier draft of this line argued for 1024 from
-        # `strata.nix`'s own 1,894-2,436 MiB reading -- but that figure is a *busy-moment* reading, and
-        # at 1,894 MiB even 1024 + 1024 would refuse. Stating a number rather than inheriting `auto`
-        # is the point: `auto` sizes from whatever RAM happens to be free at engine start ((available
-        # - 2560) x 40 %, capped 8192), so a boot taken right after a kill -- when the dying child
-        # just freed ~23 GiB of RSS -- silently buys a different cache size than a boot taken under
-        # load. An explicit value "is never touched" (upstream's own comment), so the size is a
-        # decision and not a race with the page cache.
-        "--conversation-cache-mib"
-        "4096"
-        "--conversation-cache-slots"
-        "4"
-        "--conversation-cache-min-tokens"
-        "4096"
-        # 2560 -> 1024, same reason `strata.nix` lowers it: at the measured available, upstream's
-        # floor admits nothing, and a cache that never admits is indistinguishable from no cache.
-        "--conversation-cache-min-free-mib"
-        "1024"
       ];
       # **The model card's thinking sampling, stated, because the serve layer's table misses this
       # `arch`.** `serve/server_parts/http_api.py:634` keys `MODEL_CARD_SAMPLING` by the *family*
