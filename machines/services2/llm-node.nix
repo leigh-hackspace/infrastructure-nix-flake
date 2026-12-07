@@ -256,6 +256,22 @@
         temperature = 1.0;
         top_p = 0.95;
         top_k = 20;
+        # Presence, not a length limit. `"hmm hmm hmm"` is the same tokens re-emitted, and
+        # presence_penalty raises the cost of each re-emission -- the Qwen team's own answer
+        # (r/unsloth: "Raise the presence penalty, that's the solution from the Qwen team"), with
+        # field reports at 1.5. Nothing here truncates or bounds the thinking: the 24,576-token
+        # reasoning budget is untouched, so no reasoning is given up to stop the loop. The usual
+        # objection -- `GREEDY_FOR_DRAFTS`'s comment records that a 1.5 penalty makes MTP report
+        # "drafts accepted 0 of 0" -- is moot on this row, which runs `qwen4_mtp_mode = "off"`
+        # anyway, so there is no drafter acceptance to lose. The pinned card table does say
+        # `qwen4exp.thinking = presence 0.0` (`serve/server_parts/http_api.py`, quoted in
+        # `docs/follow-ups.md`) -- but that is the same table this row's `arch` string already
+        # proved we do not hit (`qwen4exp_q4_lite` vs the `qwen4exp` key), so "the card says 0.0"
+        # is a claim about a lookup that misses, not about this box. Verified by reading the
+        # engine's own `GEN` line back: it prints `presence=<value>`, so `presence=1.5` there is
+        # the proof the key took effect -- and if it still reads `presence=0.0`, the key name is
+        # wrong and this reverts.
+        presence_penalty = 1.5;
       };
       # The fuse, and which way it points. `serve/server.py:9941` reads `reasoning_loop_recovery`
       # (#728) as `false` (the default: run the loop to `max_tokens`, `finish_reason: "length"`) |
