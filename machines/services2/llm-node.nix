@@ -236,6 +236,43 @@
         # tokens when the answer asked for is 48 long, because the fault is in the decode path.
         "--kv"
         "int8"
+        # **The conversation cache, on the process that actually answers `:8080`.** `strata.nix`
+        # declares `--conversation-cache-mib 4096 / -slots 4 / -min-tokens 4096 / -min-free-mib 1024`
+        # in `engineArgs` -- but those belong to `strata.service`, which is `inactive` while
+        # `llm-node` owns the card, and the child's engine logs its own argv: `strata-q4-lite
+        # --serve --model …Compact.strata --ple-gguf …PLE-Q4.gguf --max-ctx 262144 --kv int8`, with
+        # **no `--conversation-cache-*` at all**. So the row ran upstream's `auto` sizing -- 40 % of
+        # (available - 2560 MiB), off below 1024 -- and this box's measured available (1,894-2,436
+        # MiB) makes that **0**: nothing parks, so every turn either reuses the one resident
+        # conversation or re-prefills it from zero. Measured 2026-12-07 on the live monitor: one
+        # session's prompt grew 96,609 -> 104,195 with reuse tracking at 99.9 % (104,154/104,195, 8.9
+        # s) except two rows reading `0` reused -- 99,168 tokens in 115.3 s and 100,482 in 126.7 s --
+        # with **no engine restart between** (the `engine started:` list ends at 01:53:14), and the
+        # other session (`01a24dd6`) taking turns at 02:04:04/02:04:30/02:04:58 immediately before
+        # the second. One resident conversation, nowhere to park, so serving session B evicts
+        # session A and A pays a full prefill.
+        #
+        # 1024 and not strata.nix's 4096, because of its own admission rule: `admit` wants
+        # `available >= allocation + floor` (`conversation_memory.hpp:143`), so 4096 + 1024 needs
+        # 5,124 MiB of available this box does not have -- that block, as declared, could never
+        # admit here. 1024 + 1024 = 2,048 is admissible at the upper end of the measured range.
+        # **What this cannot do:** park the ~100k-token session. `strata.nix` prices the 162K session
+        # at ~5.4 GiB, so ~100K is ~3-4 GiB and will not fit a 1024 MiB cache -- the 115-127 s
+        # re-prefills on the big session stay until the 2x16 GiB DIMMs become 64 GiB
+        # (`docs/follow-ups.md`); what should improve is the small session and any conversation that
+        # fits. Verify by the engine's own line, which prints the argv: `sudo grep -oE
+        # 'engine started:.*' /var/lib/llm-node/qwen4.log | tail -1` -- the four flags must be
+        # there -- and by the monitor's reused column.
+        "--conversation-cache-mib"
+        "1024"
+        "--conversation-cache-slots"
+        "4"
+        "--conversation-cache-min-tokens"
+        "4096"
+        # 2560 -> 1024, same reason `strata.nix` lowers it: at the measured available, upstream's
+        # floor admits nothing, and a cache that never admits is indistinguishable from no cache.
+        "--conversation-cache-min-free-mib"
+        "1024"
       ];
       # **The model card's thinking sampling, stated, because the serve layer's table misses this
       # `arch`.** `serve/server_parts/http_api.py:634` keys `MODEL_CARD_SAMPLING` by the *family*
