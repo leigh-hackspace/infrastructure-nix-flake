@@ -106,16 +106,22 @@ impl Args {
         }
 
         // One mode is required; help answers without one, and an empty argv is not help.
-        let mode: Mode = if flag(argv, "--config") {
-            Mode::Config
+        //
+        // The *mode* flags are checked before `--config`, because `--config` is a path argument
+        // every mode except `--ask` shares: a unit's ExecStart carries both its mode flag and the
+        // rendered document path, so checking `--config` first would classify `--pass`/`--serve`
+        // as `--config` — the page printed the document and exited with success instead of binding
+        // :8099 (the restart loop this fix ends), and the pass wrote no state file at all.
+        let mode: Mode = if flag(argv, "--pass") {
+            Mode::Pass
         } else if flag(argv, "--ask") {
             Mode::Ask
-        } else if flag(argv, "--pass") {
-            Mode::Pass
         } else if flag(argv, "--serve") {
             Mode::Serve
         } else if flag(argv, "--status") {
             Mode::Status
+        } else if flag(argv, "--config") {
+            Mode::Config
         } else {
             return Err("one mode is required: --config, --ask, --pass, --serve or --status".to_string());
         }; // the if/else chain closes here; `let` follows it
