@@ -416,6 +416,10 @@ name = "common-preview"
 version = "0.1.0"
 
 [[package]]
+name = "common-prom"
+version = "0.1.0"
+
+[[package]]
 name = "common-service"
 version = "0.1.0"
 
@@ -1516,6 +1520,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "night-audit"
+version = "0.1.0"
+dependencies = [
+ "common-ctime",
+ "common-http",
+ "common-json",
+ "common-llm",
+ "common-prom",
+ "common-service",
+ "common-web",
+]
+
+[[package]]
 name = "night-warden"
 version = "0.1.0"
 dependencies = [
@@ -1524,6 +1541,7 @@ dependencies = [
  "common-json",
  "common-llm",
  "common-mcp",
+ "common-prom",
  "common-service",
  "common-web",
 ]

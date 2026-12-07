@@ -1,0 +1,32 @@
+[package]
+name = "night-audit"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "night-audit"
+path = "src/main.rs"
+
+[dependencies]
+# Zero external crates, in the house style (see `crates/census/Cargo.toml` and the note in
+# `crates/Cargo.toml` about what a new external crate does to every other service's build).
+# Every dependency here is a shared crate that already exists:
+#   common-json    — the config document, the journal lines, the JSON APIs; BTreeMap-keyed, so
+#                    the same pass emits the same bytes and a diff of two reports is a real diff.
+#   common-http    — GET-only and refuses `https` by design, which is why every evidence URL in this
+#                    crate is a LAN http URL and the TLS half goes through `common-llm`.
+#   common-web     — the read-only server for the page and the APIs.
+#   common-service — the arg parsing the ExecStart line uses, and the token comparison.
+#   common-ctime   — the calendar, shared with census so a history file on one box and a journal
+#                    file on another name the same day.
+#   common-prom    — the exposition parser, shared with `crates/night-warden` (`AGENTS.md` rule 2): an
+#                    exporter row reads the series the table named rather than the whole body.
+#   common-llm     — the chat-completions client, so the model call goes through the same route
+#                    table (`common/llm-endpoints.nix`) as every other caller on this network.
+common-ctime = { path = "../common-rs/ctime" }
+common-http = { path = "../common-rs/http" }
+common-json = { path = "../common-rs/json" }
+common-llm = { path = "../common-rs/llm" }
+common-service = { path = "../common-rs/service" }
+common-web = { path = "../common-rs/web" }
+common-prom = { path = "../common-rs/prom" }

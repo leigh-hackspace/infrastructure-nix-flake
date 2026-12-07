@@ -17,7 +17,6 @@ mod drift;
 mod mcp;
 mod page;
 mod pass;
-mod prom;
 mod rules;
 mod say;
 mod serve;

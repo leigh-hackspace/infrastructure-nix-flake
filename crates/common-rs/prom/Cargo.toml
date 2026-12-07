@@ -1,0 +1,9 @@
+[package]
+name = "common-prom"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Nothing: the exposition parser is text in, facts out. It is a shared crate because two programs
+# read the same `/metrics` pages — `crates/night-warden` (rule families) and `crates/night-audit`
+# (evidence rows) — and `AGENTS.md` rule 2 exists for the moment a second caller appears.

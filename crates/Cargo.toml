@@ -61,6 +61,7 @@ members = [
   "common-rs/oidc",
   "common-rs/pg",
   "common-rs/preview",
+  "common-rs/prom",
   "common-rs/service",
   "common-rs/web",
   # programs
@@ -75,6 +76,7 @@ members = [
   "moonraker-exporter",
   "netd",
   "network-status",
+  "night-audit",
   "night-warden",
   "pi-agent-sync",
   "slack-agent",

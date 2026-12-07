@@ -22,10 +22,13 @@ path = "src/main.rs"
 #   common-llm     — the chat-completions client, so the model call goes through the same route
 #                    table (`common/llm-endpoints.nix`) as every other caller on this network.
 #   common-mcp     — the protocol for `--mcp`; this crate only declares the tools.
+#   common-prom    — the exposition parser, shared with `crates/night-audit` (`AGENTS.md` rule 2); it
+#                    moved out of this crate's `src/prom.rs` when the second caller appeared.
 common-ctime = { path = "../common-rs/ctime" }
 common-http = { path = "../common-rs/http" }
 common-json = { path = "../common-rs/json" }
 common-llm = { path = "../common-rs/llm" }
 common-mcp = { path = "../common-rs/mcp" }
+common-prom = { path = "../common-rs/prom" }
 common-service = { path = "../common-rs/service" }
 common-web = { path = "../common-rs/web" }

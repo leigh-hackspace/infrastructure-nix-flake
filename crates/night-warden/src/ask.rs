@@ -15,7 +15,7 @@
 //! decision, and `act.rs` is the only place an action happens.
 
 use crate::args::Args;
-use crate::prom;
+use common_prom as prom;
 use crate::rules::{Rows, Rule};
 use crate::store::{Finding, State};
 use crate::util;
@@ -457,7 +457,10 @@ fn ask_prom(_ctx: &Ctx, reader: &mut Reader, rule: &Rule) -> (String, Option<f64
         return ("quiet".to_string(), None, src.error.clone());
     }
     let samples = prom::parse(&src.body);
-    let sample = prom::value_for(&samples, &rule.metric, &rule.subject);
+    // A power rule's subject is a mountpoint. That assumption is this crate's rule shape, not the
+    // parser's, so it is spelled here: the shared crate takes the label it is given (`value_for`
+    // moved back here from `common-rs/prom` for exactly that reason).
+    let sample = prom::value_for(&samples, &rule.metric, "mountpoint", &rule.subject);
     match sample {
         Some(s) => ("ok".to_string(), Some(s.value), format!("{} = {} ({})", rule.metric, util::num(s.value), s.labels.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))),
         None => ("quiet".to_string(), None, format!("{}: the exporter never published {}; absent is not zero", rule.id, rule.metric)),
