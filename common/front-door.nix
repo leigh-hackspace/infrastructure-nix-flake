@@ -62,6 +62,11 @@
 #                  door names are aliases of their `*.int` twins and inherit that row's acl)
 #   lanToken   inject the status-dashboard LAN token (dashboard names only)
 #   strataBearer   inject the Strata engine key, overwriting the client's Authorization
+#   llmApiKeyGate  refuse a request whose own `Authorization` is not the engine key — the
+#                  one field that makes an open row in front of the inference router safe
+#   llmApiKeyOpen  paths a `llmApiKeyGate` row lets through unkeyed (`"/"`, `/state`) — the
+#                  page, not the API. Refused below on a row that is not gated, on an entry
+#                  that is not an absolute path, and on any entry naming an engine path.
 #   page       a page this box serves itself ("bar")
 #   note       why the row is shaped like this, when it is not obvious
 #
@@ -74,6 +79,66 @@
   # `maxUploadBytes` (2 GiB). It has to be here because the door refuses the body first:
   # a 900 MiB upload that only the origin knew about would die at nginx's 1 MiB default.
   filestoreBodySize = "2048M";
+
+  # The paths the inference router answers *in the OpenAI dialect* — the ones behind
+  # `llmApiKeyGate` on `llm.leighhack.org`, because each is a GPU cycle or a card switch
+  # and the hub injects the engine key on the way out (`docs/llm-hub.md` §4). The list is
+  # `crates/llm-hub/src/main.rs`'s route table; a prefix test rather than an enumeration
+  # so `/v1/embeddings` added tomorrow is inside it before anyone writes the check.
+  isEnginePath = path:
+    builtins.match "(/v1|/models|/props)(/.*)?" path != null;
+
+  # `llmApiKeyOpen` checked where the table is read, not where it is rendered: the
+  # renderer is `machines/gw/http.nix`, which only an eval of `gw` reaches, and
+  # `just check-eval` — the router's own gate — evaluates no machine. Every consumer of
+  # this file (`common/nginx/front-door.nix`, `common/check-llm-hub-endpoints.nix`,
+  # `common/check-llm-plans.nix`, `machines/gw/int-dns.nix`) imports it, so a refusal
+  # here is a guard that runs in every place the table is read (`docs/llm-hub.md` §5's
+  # three-entry-point rule, in the other direction).
+  #
+  # Three refusals, all of the one danger the field creates — an unkeyed hole in a gated
+  # row: an exception on a row that has no gate is a field that means nothing; an entry
+  # that is not absolute cannot be rendered as the exact-match `location = /path` the
+  # renderer builds (a bare `models` is not a path); and an engine path here would open
+  # the paid surface this row exists to close, one edit away from a free path to every
+  # card on the network.
+  checkRow = name: row:
+    if row ? llmApiKeyOpen && !(row.llmApiKeyGate or false)
+    then
+      throw ''
+        common/front-door.nix: ${name} sets llmApiKeyOpen without llmApiKeyGate. The
+        exception list is an exception *to the gate*; on an ungated row it says nothing,
+        and the next reader would trust a field that does nothing.''
+    else if builtins.any (p: builtins.substring 0 1 p != "/") (row.llmApiKeyOpen or [])
+    then
+      throw ''
+        common/front-door.nix: ${name} has a non-absolute entry in llmApiKeyOpen. The
+        renderer turns an entry into the exact-match `location = /path`, so a bare
+        `models` is not a path and the refusal belongs here rather than in a generated
+        config that answers nothing.''
+    else if builtins.any isEnginePath (row.llmApiKeyOpen or [])
+    then
+      throw ''
+        common/front-door.nix: ${name} names an engine path in llmApiKeyOpen. The gate
+        exists because the inference router holds no LLM credential and injects the
+        engine key downstream, so /v1..., /models... and /props are a GPU cycle or a card
+        switch on the public name; open the page (/ and /state) instead.''
+    else row;
+
+  # Every row, checked, and checked *now*: `mapAttrs` is lazy, so `checkRow`'s `throw` on
+  # a row nothing reads would sit there unevaluated — `common/check-llm-hub-endpoints.nix`
+  # reads the four `*.int` names the hub dials, never `llm.leighhack.org`, and a first
+  # mutation test of this guard printed `ok` for exactly that reason. A guard that has not
+  # run is not a guard (`docs/nix-dev-workflow.md`), so the `filter` below is the forcing:
+  # testing one predicate per row evaluates every `checkRow` thunk, and evaluating that
+  # thunk *is* the check. `builtins.length` alone would force only the list's spine.
+  checkNames = names: let
+    checked = builtins.mapAttrs checkRow names;
+    forced = builtins.length (
+      builtins.filter (row: row ? llmApiKeyOpen) (builtins.attrValues checked)
+    );
+  in
+    builtins.seq forced checked;
 in {
   # The origin box. One address, read once, so `upstream = "origin"` cannot mean two
   # things on two boxes.
@@ -108,7 +173,7 @@ in {
     "*.int.leighhack.org"
   ];
 
-  names = {
+  names = checkNames {
     # ---------------------------------------------------------------------------
     # Served by this box itself.
     # ---------------------------------------------------------------------------
@@ -615,11 +680,24 @@ in {
     # holds a credential where a LAN client holds none. Rule 13: the value is never
     # printed, only the path it is read from.
     #
-    # **No DO record yet.** Public names are hand-added in DigitalOcean (`docs/
-    # router-and-dns.md`, "DigitalOcean zone leighhack.org"), and `llm.leighhack.org`
-    # does not resolve off the LAN today (`dig @1.1.1.1`: no answer). The cert needs no
-    # work — `*.leighhack.org` already covers it — so the record is the missing half,
-    # and until it exists the name answers nothing to the world while this row serves it.
+    # **The page is open; the API is not** (`llmApiKeyOpen`, added 2026-12-13). The gate
+    # above covers the whole vhost, so `GET /` answered the same 401 as a completion —
+    # which makes the page, the one thing on this name that publishes nothing the
+    # engines do not publish to any LAN client (`llm.int`'s own argument for existing),
+    # unreadable by the members it is written for. So the four informational paths are
+    # rendered as their own exact-match locations, and everything else keeps the `if`.
+    # Exact (`location = /state`) rather than prefix (`location /state`) is the load-
+    # bearing half: a prefix `/models` would quietly match `/models/load`, and `/v1` is
+    # not on the list at all, so a route `crates/llm-hub` grows tomorrow lands behind
+    # the gate by default. The four are what `handle()` answers before it reaches the
+    # router — `/`, `/index.html`, `/state`, `/health` — and `checkRow` above refuses an
+    # entry naming `/v1...`, `/models...` or `/props`, so the list cannot drift onto the
+    # paid surface by accident.
+    #
+    # The record exists: `llm.leighhack.org` is a hand-added CNAME → `nginx.leighhack.org`
+    # (`docs/router-and-dns.md`, "DigitalOcean zone leighhack.org", added 2026-12-07 and
+    # verified propagating), and the cert needed no work because `*.leighhack.org` already
+    # covers it — so the row and the name are both halves of the pair now.
     "llm.leighhack.org" = {
       upstream = "http://127.0.0.1:8197";
       acl = "none";
@@ -627,10 +705,12 @@ in {
       timeouts = "3600s";
       proxyBuffering = false;
       llmApiKeyGate = true;
+      llmApiKeyOpen = ["/" "/index.html" "/state" "/health"];
       note = ''
         the public inference endpoint: same socket, same limits, open ACL, and the one
         field that makes it safe — `llmApiKeyGate`, because the hub injects the engine
-        key downstream and holds none of its own'';
+        key downstream and holds none of its own; `llmApiKeyOpen` is the page's four
+        paths, which the gate lets through because none of them reaches an engine'';
     };
     "voice.int.leighhack.org" = {
       upstream = "origin";

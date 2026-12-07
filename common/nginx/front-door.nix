@@ -35,6 +35,11 @@
 #     must not be able to decrypt anything. The *names* are in the table; the values come
 #     through `config.sopsSecretText` here, which is the audited gate — `common/sops.nix`
 #     throws on a name absent from `infra.buildTimeSecrets`.
+#   * **the `llmApiKeyGate` exceptions**, as their own exact-match `location = /path`
+#     blocks (`llmApiKeyOpen`) rather than a server-level `if` with a bypass: the gate
+#     lives in `location /` because the `if` has to be *inside* the proxying location,
+#     so an exception is a second `mkIntVhost` call with `extraConfig = ""` — a copy of
+#     the same proxy settings and the same ACL, and only the `if` missing.
 #
 # And the invariant the table states and this file enforces: **an upstream is an address.**
 # dnsmasq runs on this box, so an nginx that resolves its own upstreams at startup is asking
@@ -215,7 +220,10 @@
     # An exact string comparison, not a regex: the secret is interpolated as a literal,
     # so a client cannot pass with a prefix of it, and `return 401` rather than the
     # `sso` row's 401→302 redirect, because an API client reads a status code and a
-    # browser follows a redirect.
+    # browser follows a redirect. It sits inside `location /`, so the row's
+    # `llmApiKeyOpen` paths are separate locations below — and `= /state` rather than
+    # `location /state`, because a prefix exception is a hole: `/models` would match
+    # `/models/load` and `/v1` would match everything the router answers.
     secretHeaders =
       lib.optionalString (row.lanToken or false) ''
         proxy_set_header X-Status-Token ${readSecret "status_dashboard_lan_token"};
@@ -239,7 +247,10 @@
     # first). `recursiveUpdate` so a row that only adds a path keeps the default
     # `location /`'s proxy and limits rather than replacing them, and so the merge is
     # the same operation here as in `common/nginx/origin-vhost.nix`.
-    base = mkIntVhost {
+    # Where the door sends this name, and the limits it applies on the way — bound once,
+    # because the gated `location /` and the `llmApiKeyOpen` exceptions must not be able
+    # to disagree about the ACL, the body cap, the timeouts or the buffering.
+    vhostArgs = {
       proxyPass = upstream;
       useACMEHost = certName;
       forceSSL = true;
@@ -265,11 +276,39 @@
       proxyBuffering = row.proxyBuffering or null;
       proxyHeaderBuffers = row.proxyHeaderBuffers or false;
       serverAliases = row.serverAliases or [];
-      # The gate's `if` sits inside `location /`, where the proxy lives: a server-level
-      # `if` would gate every location of the vhost too, and a row with no added
-      # locations would then be gating a path that is not there.
-      extraConfig = secretHeaders + lib.optionalString (row.sso or false) ssoLocationConfig;
     };
+
+    base = mkIntVhost (vhostArgs
+      // {
+        # The gate's `if` sits inside `location /`, where the proxy lives: a server-level
+        # `if` would gate every location of the vhost too — including the `llmApiKeyOpen`
+        # exceptions below, which is the whole point of rendering them from the same
+        # `vhostArgs` with `extraConfig = ""`.
+        extraConfig = secretHeaders + lib.optionalString sso ssoLocationConfig;
+      });
+
+    # `llmApiKeyOpen`: the row's exceptions, as **exact** locations (`= /state`). The
+    # table refuses an entry naming an engine path (`common/front-door.nix`'s
+    # `checkRow`), and the exact match is the other half of the same refusal — a prefix
+    # `/models` would match `/models/load`, so an exception written as a prefix would
+    # open the card-switching surface the gate exists to close. `/v1` is refused
+    # outright, so a route the hub grows tomorrow lands behind the `if` by default.
+    #
+    # Each one is `mkIntVhost` a second time on the same `vhostArgs`, so it inherits the
+    # ACL (`""` on an `acl = "none"` row, the LAN net on a gated `*.int` one), the body
+    # cap, the timeouts and `recommendedProxySettings` — a second list of those six
+    # lines is a second thing to get subtly wrong on the box that terminates everything,
+    # and only `extraConfig` differs.
+    gateOpen = lib.listToAttrs (
+      lib.map (
+        path: {
+          name = "= ${path}";
+          value = (mkIntVhost (vhostArgs // {extraConfig = "";})).locations."/";
+        }
+      )
+      (row.llmApiKeyOpen or [])
+    );
+    base' = base // {locations = base.locations // gateOpen;};
 
     # A row may add locations (`tailscale.leighhack.org`'s `/admin` split is the
     # first). Each added location inherits the vhost's ACL: the ACL is the row's
@@ -289,9 +328,9 @@
       (row.locations or {});
 
     proxied =
-      base
+      base'
       // lib.optionalAttrs (row ? locations) {
-        locations = lib.recursiveUpdate base.locations extraLocations;
+        locations = lib.recursiveUpdate base'.locations extraLocations;
       };
   in
     if row ? page
