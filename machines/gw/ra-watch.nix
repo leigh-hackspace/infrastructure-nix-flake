@@ -20,9 +20,11 @@
 # (found on 2026-11-21, two days of no off-link IPv6 on services1 *and*
 # services2), 2026-11-26 11:08–11:13 (a five-minute `router-lan` outage;
 # services1, services2 and services3 all had `expires …` prefix routes and no
-# default at 15:55), and 2026-12-05 (three flaps — 03:05, 06:03, 18:29 — the
-# last **partial**, and left unrepaired for five hours by the design below until
-# it was amended).  `systemctl restart dnsmasq` fixed it every time inside a
+# default at 15:55), 2026-12-05 (three flaps — 03:05, 06:03, 18:29 — the last
+# **partial**, and left unrepaired for five hours by the design below until it
+# was amended), and 2026-12-06→07 — the fifth, in which the thing that failed was
+# **this file's own timer**, not dnsmasq's: see "The watcher's own failure mode"
+# below.  `systemctl restart dnsmasq` fixed the RA fault every time inside a
 # second, and nobody was watching any time.  This module is the watcher.
 #
 # ## What it measures, and why not the counter everyone reached for first
@@ -79,6 +81,43 @@
 # webhook `./sops.nix` renders to `/run/secrets/slack_url`.  That is the whole
 # point of this file: the last three occurrences were found by a person trying to
 # ping something.
+#
+# ## The watcher's own failure mode (2026-12-07): a timer with no base never arms
+#
+# The fifth occurrence was not dnsmasq's timer at all — it was this file's.  The
+# last run before it (2026-12-06 12:10) failed on the *unrepaired* path; the box
+# rebooted at 13:36 and `ra-watch.timer` came back `active (elapsed)` with
+# `NEXT: -`, `NextElapseUSecMonotonic=infinity`, `LastTriggerUSec=` empty and
+# `journalctl -u ra-watch -b` empty — **it never fired once in the next 30 h.**  A
+# partial fault was live the whole time: measured 2026-12-07 19:39, `vlan225` and
+# `vlan227` had advertised nothing for 150 s while `vlan226` carried on, the exact
+# 2026-12-05 class, and services2 sat with `proto ra … expires` prefix routes and
+# **no default route** — the symptom this whole file exists to prevent, reported by
+# a person rather than by a red unit or a Slack message.
+#
+# The mechanism, reproduced on this box's systemd 262 with a minimal service +
+# timer pair: `OnUnitInactiveSec=` measures from the **unit's**
+# `InactiveEnterTimestamp`, and a unit that has not run in this boot has no such
+# timestamp (`InactiveEnterTimestamp=` empty), so that directive has no base,
+# contributes no elapse point, and a timer declaring nothing else lands on
+# `infinity` rather than "already elapsed".  `OnBootSec=` alone also prints
+# `infinity`, but legitimately: it is a one-shot base that elapses once and leaves
+# nothing queued.  `OnBootSec=` **plus** `OnUnitInactiveSec=` is the pair that
+# works — boot is a base that always exists, so the timer arms, the unit runs, gains
+# its first inactive timestamp, and `OnUnitInactiveSec` carries the 2 min cadence
+# from there (measured: elapses at monotonic 108326.8 and 108447.1, 120.2 s apart).
+#
+# So the note this file used to carry — "it fires **immediately** on the activation
+# that creates it (a timer whose unit has never run has no 'last inactive' to count
+# from, so the interval has already elapsed) — measured 2026-11-26 at 16:08:49" —
+# was one draw of a race, not a rule: on the 2026-11-28 boot the unit had picked up
+# an inactive timestamp before the timer armed and the 2026-11-26 observation held;
+# on the 2026-12-06 boot it had not, and the watcher slept.  That is the same class
+# of defect as the multicast counter this file already rejects (see "What it
+# measures"): a guard that fails to exist on some boots is a guard that cannot
+# fail, which is worse than none.  `systemctl list-timers ra-watch.timer` printing
+# `-` under `NEXT` is the entire signature, and it is the one line to read after
+# any reboot of this box.
 #
 # ## What it does not do
 #
@@ -342,12 +381,19 @@ in {
     description = "Every few minutes, check gw is still advertising IPv6 routes";
     wantedBy = ["timers.target"];
     timerConfig = {
-      # `OnUnitInactiveSec` alone, and it fires **immediately** on the activation that
-      # creates it (a timer whose unit has never run has no "last inactive" to count
-      # from, so the interval has already elapsed) — measured 2026-11-26 at 16:08:49.
-      # At boot that is before networkd has made the VLANs and before dnsmasq is up,
-      # which is why the script waits for both instead of reporting them, and why
-      # there is no `OnBootSec` to pretend otherwise.
+      # `OnBootSec` is not decoration and `OnUnitInactiveSec` alone is the bug —
+      # 2026-12-07, "The watcher's own failure mode" above.  A unit that has never
+      # run in this boot has no `InactiveEnterTimestamp` for `OnUnitInactiveSec` to
+      # measure from, so that directive contributes no elapse point and the timer
+      # sits at `NextElapseMonotonic=infinity` (`NEXT: -`) forever: 30 h of it, over
+      # a live partial RA fault.  Boot is the base that always exists, so the timer
+      # arms, the unit runs once, and `OnUnitInactiveSec` carries the 2 min cadence
+      # from its first inactive transition.
+      #
+      # The first elapse can land before networkd has made the VLANs and before
+      # dnsmasq is up, which is why the script waits for both rather than reporting
+      # them (bounded) — being slow at boot is not the failure this unit is about.
+      OnBootSec = "2min";
       OnUnitInactiveSec = "2min";
     };
   };
