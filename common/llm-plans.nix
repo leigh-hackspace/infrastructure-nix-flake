@@ -259,6 +259,10 @@ in {
         box = combos.${key}.box;
         addr = HOSTS.${combos.${key}.box} or combos.${key}.box;
         pack = combos.${key}.pack;
+        # The engine's own name for the same model, when it is not the pack id (Magnitude
+        # names a model after the GGUF it read). Empty for every row that does not need it,
+        # and `plan.rs` reads empty as "the pack id is the name".
+        modelId = combos.${key}.modelId or "";
         title = combos.${key}.title;
         note = combos.${key}.note;
         via = combos.${key}.via;
