@@ -271,7 +271,12 @@ impl Router {
         switched: &str,
         load_ms: u64,
     ) -> common_web::Reply {
-        let rewritten = match route::rewrite_model(body, &combo.pack) {
+        // The engine's own name for the model when it has one (`Combo::model_id`): a
+        // pack id is the box's name for a row, and an engine is free to call the same model
+        // something else — Magnitude calls it after the GGUF, and refuses anything else with
+        // `model_not_found` (measured through the door, 2026-12-08).
+        let engine_model = if combo.model_id.is_empty() { &combo.pack } else { &combo.model_id };
+        let rewritten = match route::rewrite_model(body, engine_model) {
             None => {
                 return self.served(400, &common_json::error_object("no `model` field to rewrite"), combo, "no", 0);
             }
@@ -322,7 +327,8 @@ impl Router {
         load_ms: u64,
         mut stream: TcpStream,
     ) -> Result<(), String> {
-        let rewritten = match route::rewrite_model(body, &combo.pack) {
+        let engine_model = if combo.model_id.is_empty() { &combo.pack } else { &combo.model_id };
+        let rewritten = match route::rewrite_model(body, engine_model) {
             None => {
                 let reply = self.served(400, &common_json::error_object("no `model` field to rewrite"), combo, "no", 0);
                 if let Err(e) = reply.send(&mut stream) {
