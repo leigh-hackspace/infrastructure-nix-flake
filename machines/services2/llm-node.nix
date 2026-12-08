@@ -202,6 +202,13 @@
     src = flakeInputs.strata;
     stdenv = pkgs.cudaPackages_13_0.backendStdenv;
     cudaPackages = pkgs.cudaPackages_13_0;
+    # The Qwen4 packs' serve layer is this package's (see the argv below), and it is the only
+    # one of the two `strata-package.nix` instantiations that carries a serve patch: the
+    # q4-lite engine cannot reuse a conversation across turns by itself, and the fix is Python.
+    # `machines/services2/patches/strata-qwen4-reuse.patch` and `./strata-package.nix`'s
+    # `serveRoot` own the whole argument. The same list in `./strata.nix:79` is what keeps the
+    # two instantiations one derivation (one engine build) instead of two.
+    servePatches = [./patches/strata-qwen4-reuse.patch];
   };
 
   # The Qwen4 run config. `arch = "qwen4exp_q4_lite"` is what routes the start through the

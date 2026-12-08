@@ -80,6 +80,11 @@ let
     src = strata;
     stdenv = pkgs.cudaPackages_13_0.backendStdenv;
     cudaPackages = pkgs.cudaPackages_13_0;
+    # Same list as `./llm-node.nix`'s `strataPkg`, and that is load-bearing rather than
+    # tidy: identical arguments are one derivation, so the engine builds once and the Qwen4
+    # packs' serve layer (`./llm-node.nix`) gets the same patched Python the Coder pack does.
+    # Leaving it out here would build this engine twice.
+    servePatches = [./patches/strata-qwen4-reuse.patch];
   };
 
   # Model layout. The GGUFs stay under ~/Models with everything else there; only

@@ -57,10 +57,18 @@
   pkg-config,
   makeWrapper,
   python3,
+  patch,
+  runCommand,
   cudaPackages,
   # The upstream Strata source tree (the flake's `strata` input; `flake = false`
   # since upstream deleted its root flake.nix, so this is the tree's store path).
   src,
+  # Serve-layer patches, applied to a copy of `terminal/serve`+`terminal/tools` (see
+  # `serveRoot` below).  Empty - the default - leaves the Python layer exactly upstream's,
+  # and because Nix hashes the *resolved* installPhase string, an instantiation that passes
+  # none keeps the derivation it had before: the `strata-inkling` input is an older tree that
+  # cannot take the Qwen4 patch and must not rebuild for it (its pack is not a qwen4 one).
+  servePatches ? [],
 }: let
   # serve/server.py needs jinja2 (chat template) and regex (tokenizer); pillow
   # (WebP image parts) and psutil (Monitor) are optional.
@@ -73,6 +81,74 @@
         psutil
       ]
   );
+
+  # Qwen4 on `strata-q4-lite` reuses the engine's state across turns without reading the
+  # conversation again.  The engine cannot do it alone and will not until upstream ships it:
+  # `engine/src/q4lite/q4_serve.hpp:412-431` reuses its KV/GDN state only for a prompt that
+  # strictly EXTENDS the last one plus the tokens it generated (`start = fed`), because the
+  # recurrent state cannot be rewound; anything else is `E.reset()`, 100 s of prefill on a
+  # 93K-token agent turn.  q4-lite has no `strata_prefix` checkpoint, no GDN rollback and no
+  # conversation parking at all - its binary carries `--conversation-cache-mib` and none of
+  # `parked`/`restored`/`skip parking`, which is the same fact `/metrics` reports as
+  # `conversation_cache: {enabled: false, parks: 0, restores: 0}` and upstream's own
+  # code-verified tracker states as **C1-13 "no checkpoints"** (issue #8713, read against
+  # this pin's rev `7f7dda380`).  So the reuse has to be repaired one layer up, in the serve
+  # layer, which is what this patch is.
+  #
+  # What it does, and why it is not the client's fault: an agent sends each turn's assistant
+  # history back WITHOUT `reasoning_content` (and re-serialises tool calls as `false` for the
+  # `False` the model wrote), so the template renders `<think></think>ANSWER` where the engine
+  # holds `<think>REASONING</think>ANSWER`.  The prompts part inside the reply, the engine
+  # resets, and every turn pays a full prefill.  The patch makes the server remember the
+  # tokens the engine actually holds (`q4s_resident`) and, when the client's copy of a reply
+  # turn matches what the engine made - its answer, or its tool calls compared by name and
+  # parsed arguments - put the ENGINE's own token ids back so the prompt extends what is
+  # resident again.  `preserve_thinking: false`, an edited reply, a different system prompt, a
+  # prompt that ends inside what is held (the GDN no-rewind case, which is genuinely
+  # un-reusable) and every family other than `qwen4` are all left exactly as they were: the
+  # rewrite is gated on `family == "qwen4"` AND `engine.q4s_engine`, i.e. q4-lite only, so
+  # the Coder pack on `strata` never sees it.
+  #
+  # Provenance, so the next reader can leave rather than re-derive: this is
+  # `pkailas`'s three-commit serve-layer patch from upstream issue #7966 (the gist, not a
+  # PR - it is still unmerged and there is no `q4-lite` + parking/reuse PR upstream at all).
+  # Reported on that issue by people running q4-lite on CUDA/HIP: 988 logged requests with
+  # no spurious full read once patched, an agent run 21.2 -> 7.6 min, 25 consecutive turns
+  # 44K -> 108K at 100 % reuse, and a live session 8 of 11 turns resuming (17-187 tokens read
+  # at ~100K) where every turn had been a 140-175 s re-prefill.  It applies to this pin with
+  # zero fuzz and its own suite (128 tests over `test_qwen4_resident`, `test_qwen4_serve_e2e`,
+  # `test_qwen4_dialect`, `test_frontend`, `test_qwen4_render`) passes on this tree.
+  #
+  # **It is applied here, to a copy, rather than as a `patches` attribute on the derivation,**
+  # because `installPhase` takes the Python layer from `${finalAttrs.src}` - a store path -
+  # and stdenv applies `patches` to the unpacked build directory, so a `patches` entry would
+  # build fine and change nothing.  Only `terminal/serve` and `terminal/tools` are copied (the
+  # two directories the series touches) instead of patching the whole 186 MiB tree, and the
+  # engine is still compiled from `finalAttrs.src`, so this changes no C++ and no cubin.
+  #
+  # Read it back after a deploy, per request (it is the point of the patch - a silent "no"
+  # would look exactly like the bug):
+  #   sudo grep -a 'qwen4 reuse:' /var/lib/llm-node/qwen4.log | tail
+  # "R of N prompt tokens resumed ... ; 1 reply turn(s) put back" is the fix working; an
+  # unchanged "0 of N ... they part at <token>" names where the client's history parts and
+  # Revert by dropping `servePatches` from the `strataPkg` call sites in `./llm-node.nix`
+  # and `./strata.nix` (the engine's behaviour is then what it was before).
+  patchedServe = runCommand "strata-serve-qwen4-reuse" {nativeBuildInputs = [patch];} ''
+    mkdir -p $out/terminal
+    cp -r ${src}/terminal/serve ${src}/terminal/tools $out/terminal/
+    chmod -R u+w $out
+    ${lib.concatMapStringsSep "\n" (p: "patch -p1 -d $out < ${p}") servePatches}
+  '';
+
+  # Where the runtime Python layer is copied from. Upstream's own source unless this
+  # instantiation named serve patches - and naming them is deliberate per call site, because
+  # the two trees this package is built from (`strata` and the older `strata-inkling`) do not
+  # carry the same `serve/server.py` (10,616 against 10,100 lines at the current lock), so a
+  # patch that applies to one cannot be applied blindly to the other.
+  serveRoot =
+    if servePatches == []
+    then src
+    else patchedServe;
 
   # The pack/MTP tools additionally need numpy + pyyaml + tqdm (they die with
   # ModuleNotFoundError: No module named 'yaml' otherwise).
@@ -150,6 +226,11 @@ in
     # Upstream has no install() rules for `strata`; install the binary, the
     # card-check tool, the Python serve layer and the pack tools by hand, plus the
     # vendored gguf-py so the tools can run against it without hunting the store.
+    #
+    # **`serve` and `tools` are copied from `serveRoot`, not `finalAttrs.src`** - the Qwen4
+    # reuse fix is a serve-layer change and this is the only copy of that layer.  Keep the
+    # reason here rather than inside the script: installPhase is part of the derivation, so a
+    # comment line in it is a rebuild, including for an instantiation that passes no patch.
     installPhase = ''
       runHook preInstall
       mkdir -p $out/bin $out/share/strata
@@ -170,8 +251,8 @@ in
       # that layer's path as well, not just the prep tools' directory:
       # `strata_control/gguf_preflight.py:15` imports `tools.gguf_reader`.
       # The guard below is what keeps this list honest from now on.
-      cp -r ${finalAttrs.src}/terminal/serve ${finalAttrs.src}/terminal/strata_control \
-        ${finalAttrs.src}/terminal/strata_cli ${finalAttrs.src}/terminal/tools \
+      cp -r ${serveRoot}/terminal/serve ${finalAttrs.src}/terminal/strata_control \
+        ${finalAttrs.src}/terminal/strata_cli ${serveRoot}/terminal/tools \
         ${finalAttrs.src}/terminal/data $out/share/strata/
       # gguf-py for the pack tools, from the vendored copy (same llama.cpp pin as
       # the vendored ggml). `terminal/tools/_paths.py` looks for exactly this shape
