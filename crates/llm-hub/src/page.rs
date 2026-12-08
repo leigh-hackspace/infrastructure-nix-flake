@@ -222,6 +222,7 @@ mod tests {
                 loaded: Some(true),
             }],
             context_memory: Vec::new(),
+            reasoning_memory: Vec::new(),
         }
     }
 

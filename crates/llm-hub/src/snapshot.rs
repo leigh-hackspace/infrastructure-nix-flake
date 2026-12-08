@@ -73,6 +73,12 @@ pub struct Card {
     /// the pass that measured it — kept so a row whose pack is cold still carries the
     /// engine's own number rather than a client's documented default. See the header.
     pub context_memory: Vec<ContextMemory>,
+    /// The same thing for the one other fact a cold row loses: whether the pack's template
+    /// renders a thinking block. `/props` describes one loaded model, and a switchable card
+    /// has at most one, so a menu row whose pack is cold used to fall through to pi's own
+    /// default — "not reasoning" — on a pack that thinks. Remembered per pack, with the pass
+    /// that measured it, and labelled `(last reported)` where it is served.
+    pub reasoning_memory: Vec<ReasoningMemory>,
 }
 
 /// One pack's window as the engine last stated it, with its provenance and its date.
@@ -86,6 +92,22 @@ pub struct ContextMemory {
     pub n_ctx: u64,
     /// The field the number came out of (`v1/models meta.n_ctx`, or `/props …` for the
     /// dialects that only state it there), copied from the model that carried it.
+    pub source: String,
+    /// The pass that measured it — never the pass that read it back.
+    pub asked_unix: u64,
+}
+
+/// One pack's thinking fact as an engine last stated it, with its provenance and its date.
+///
+/// `reasoning` is a bool here rather than an `Option`: an entry exists only because an engine
+/// said, and "no engine said" is the absence of an entry (the same three-valued rule
+/// `plan::join` keeps, and the reason `false` is never invented).
+#[derive(Debug, Clone)]
+pub struct ReasoningMemory {
+    /// The pack id as the engine names it — the key `plan::join` matches against.
+    pub model: String,
+    pub reasoning: bool,
+    /// The field it came out of (`/props chat_template <think>`), copied verbatim.
     pub source: String,
     /// The pass that measured it — never the pass that read it back.
     pub asked_unix: u64,
@@ -142,6 +164,7 @@ pub fn probe_all(
             kept_since_unix: None,
             models: r.models,
             context_memory: Vec::new(),
+            reasoning_memory: Vec::new(),
         };
         if !usable {
             // Carry the previous answer for *this card only*: carrying the whole file
@@ -171,6 +194,18 @@ pub fn probe_all(
             &card.models,
             if usable { now } else { old.map(|c| c.asked_unix).unwrap_or(now) },
         );
+        // The reasoning memory is the same fold over the same list, one field over: a pack
+        // that *said* replaces its entry, a pack that said nothing leaves the old one, and
+        // the previous card's memory seeds it so a restart cannot blank a cold row.
+        let seeded_reasoning = match old {
+            Some(o) => remember_reasoning(o.reasoning_memory.clone(), &o.models, o.asked_unix),
+            None => Vec::new(),
+        };
+        card.reasoning_memory = remember_reasoning(
+            seeded_reasoning,
+            &card.models,
+            if usable { now } else { old.map(|c| c.asked_unix).unwrap_or(now) },
+        );
         cards.push(card);
     }
     Hub { generated_unix: now, cards }
@@ -187,6 +222,31 @@ pub fn probe_all(
 ///
 /// `measured_unix` is the caller's, because only the caller knows whether `models` is this
 /// pass's answer or the previous pass's list carried over.
+pub fn remember_reasoning(
+    mut memory: Vec<ReasoningMemory>,
+    models: &[Model],
+    measured_unix: u64,
+) -> Vec<ReasoningMemory> {
+    for m in models.iter() {
+        if let Some(r) = m.reasoning {
+            match memory.iter_mut().find(|e| e.model == m.id) {
+                Some(e) => {
+                    e.reasoning = r;
+                    e.source = m.reasoning_source.clone();
+                    e.asked_unix = measured_unix;
+                }
+                None => memory.push(ReasoningMemory {
+                    model: m.id.clone(),
+                    reasoning: r,
+                    source: m.reasoning_source.clone(),
+                    asked_unix: measured_unix,
+                }),
+            }
+        }
+    }
+    memory
+}
+
 pub fn remember(mut memory: Vec<ContextMemory>, models: &[Model], measured_unix: u64) -> Vec<ContextMemory> {
     for m in models.iter() {
         if let Some(n) = m.context_window {
@@ -268,6 +328,10 @@ fn card_json(c: &Card) -> Json {
             "contextMemory".to_string(),
             array(c.context_memory.iter().map(memory_json)),
         ),
+        (
+            "reasoningMemory".to_string(),
+            array(c.reasoning_memory.iter().map(reasoning_memory_json)),
+        ),
     ])
 }
 
@@ -277,6 +341,17 @@ fn memory_json(e: &ContextMemory) -> Json {
     object(vec![
         ("model".to_string(), string(e.model.clone())),
         ("nCtx".to_string(), number_from_int(e.n_ctx)),
+        ("source".to_string(), string(e.source.clone())),
+        ("askedUnix".to_string(), number_from_int(e.asked_unix)),
+    ])
+}
+
+/// One remembered thinking fact. `reasoning` goes out as a bool because the entry exists
+/// only when an engine said — there is no "maybe" to write.
+fn reasoning_memory_json(e: &ReasoningMemory) -> Json {
+    object(vec![
+        ("model".to_string(), string(e.model.clone())),
+        ("reasoning".to_string(), Json::Bool(e.reasoning)),
         ("source".to_string(), string(e.source.clone())),
         ("askedUnix".to_string(), number_from_int(e.asked_unix)),
     ])
@@ -345,7 +420,32 @@ fn card_of(row: &Json) -> Card {
         kept_since_unix: if kept > 0 { Some(kept) } else { None },
         models: models_of(row),
         context_memory: memory_of(row),
+        reasoning_memory: reasoning_memory_of(row),
     }
+}
+
+fn reasoning_memory_of(row: &Json) -> Vec<ReasoningMemory> {
+    let rows = match row.get("reasoningMemory").and_then(|j| j.as_array()) {
+        Some(r) => r.to_vec(),
+        None => return Vec::new(),
+    };
+    rows.iter()
+        .filter_map(|m| {
+            let model = text_of(m, "model");
+            let reasoning = m.get("reasoning").and_then(|j| j.as_bool());
+            match (model.is_empty(), reasoning) {
+                (false, Some(r)) => Some(ReasoningMemory {
+                    model,
+                    reasoning: r,
+                    source: text_of(m, "source"),
+                    asked_unix: num_of(m, "askedUnix"),
+                }),
+                // A row with no id or no answer is a half-written file: drop it rather than
+                // claim a pack does not think.
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// The memory as written back, or empty for a file an older binary wrote — which is the
@@ -447,6 +547,12 @@ mod tests {
                 model: "qwen3.8-flash-next-coder-iq1m".to_string(),
                 n_ctx: 262144,
                 source: "v1/models meta.n_ctx".to_string(),
+                asked_unix: 1000000000,
+            }],
+            reasoning_memory: vec![ReasoningMemory {
+                model: "qwen3.8-flash-next-coder-iq1m".to_string(),
+                reasoning: true,
+                source: "/props chat_template <think>".to_string(),
                 asked_unix: 1000000000,
             }],
         }
@@ -552,6 +658,19 @@ mod tests {
         assert_eq!(m.len(), 1, "the previous file's measurement survives the restart");
         assert_eq!(m[0].n_ctx, 262144);
         assert_eq!(m[0].asked_unix, 1000000000);
+    }
+
+    #[test]
+    fn the_reasoning_memory_survives_a_restart_and_is_not_emptied_by_a_redeploy() {
+        // Same rule as the window: a deploy restarts the service, so the memory has to come out
+        // of the file and out of the previous pass's *models* — otherwise a pack that went cold
+        // after every deploy would be blank until it happened to load again.
+        let row = emit(&card_json(&card()), 0);
+        let back = card_of(&parse(&row).unwrap());
+        assert_eq!(back.reasoning_memory.len(), 1);
+        assert!(back.reasoning_memory[0].reasoning);
+        assert_eq!(back.reasoning_memory[0].source, "/props chat_template <think>");
+        assert_eq!(back.reasoning_memory[0].asked_unix, 1000000000);
     }
 
     #[test]

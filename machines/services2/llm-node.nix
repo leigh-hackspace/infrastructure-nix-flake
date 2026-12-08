@@ -481,11 +481,17 @@
     }
   );
 
-  # The forced command. Written by hand rather than generated from the option tree, because
-  # what it guarantees is a *list*: three verbs, three pack ids, and anything else is a refusal
-  # that quotes what it was given. Every path is absolute because sshd's environment is not a
+  # The forced command. The *verbs* are written out by hand, and anything that is not one of
+  # them is a refusal that quotes what it was given; the pack ids in `ensure` come from the pack
+  # table, so a new row is switchable the moment it is declared. Every path is absolute because sshd's environment is not a
   # shell profile, and `llm-node`'s own paths are passed explicitly rather than relying on a
   # default a future module edit could move.
+  # The ids the forced command will accept, **derived from `./llm-node-packs.nix`** rather than
+  # listed again here. It was a hand-written list of three, and adding a fourth pack shipped a
+  # row the hub could not switch to: `llm-node-ctl: refused: ensure qwen4-35b-a3b-balanced`,
+  # exit 2, surfaced as a 502 from the router and nothing at all on the box (measured
+  # 2026-12-08, the day the pack was added). One list, one place.
+  ctlEnsurePatterns = lib.concatMapStringsSep " | " (p: ''"ensure ${p}"'') (builtins.attrNames PACKS.packs);
   ctl = pkgs.writeShellScriptBin "llm-node-ctl" ''
     #!/bin/sh
     # The only thing the router's key can execute on this box. No shell, no globbing, no
@@ -506,7 +512,7 @@
       "packs")
         exec "$SUDO" -n "$NODE" packs --packs "$PACKS" --state "$STATE"
         ;;
-      "ensure qwen3.8-flash-next-coder-iq1m" | "ensure qwen4-35b-a3b-compact" | "ensure inkling-2-mini")
+      ${ctlEnsurePatterns})
         # shellcheck disable=SC2086
         exec "$SUDO" -n "$NODE" ensure "''${SSH_ORIGINAL_COMMAND#ensure }" --packs "$PACKS" --state "$STATE"
         ;;

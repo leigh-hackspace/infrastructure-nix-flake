@@ -47,6 +47,7 @@
 
 use crate::snapshot::Card;
 use crate::snapshot::ContextMemory;
+use crate::snapshot::ReasoningMemory;
 use common_json::Json;
 use common_json::boolean;
 use common_json::null;
@@ -173,9 +174,25 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
             // said it about the model it is running, and this socket answers rows whose engines
             // are not running. `Row.reasoning` is therefore `None` for a row nothing reported,
             // and `item` leaves the field out rather than writing `false`.
+            // Live if the pack is on the card, remembered if it is cold — the same two
+            // halves the context window has, for the same reason: `/props` describes one
+            // loaded model, so a menu row whose pack is not resident used to arrive at pi as
+            // "no engine said", and pi's default for that is "not reasoning" on a pack that
+            // thinks. Cold, the label says so and the instant is the older pass.
             let (reasoning, reasoning_source) = match model {
                 Some(m) => (m.reasoning, m.reasoning_source.clone()),
-                None => (None, String::new()),
+                None => {
+                    let mem: Option<&ReasoningMemory> = card.and_then(|k| {
+                        k.reasoning_memory.iter().find(|e| e.model == c.pack)
+                    });
+                    (
+                        mem.map(|e| e.reasoning),
+                        // `(last reported)` for the same reason `context_source` carries it:
+                        // this pass did not measure it, and the row's `asked_unix` says so.
+                        mem.map(|e| format!("{} (last reported)", e.source))
+                            .unwrap_or_default(),
+                    )
+                }
             };
             let (state, context_window, context_source, context_asked_unix, input) = match model {
                 Some(m) => (
@@ -479,6 +496,7 @@ mod tests {
             kept_since_unix: None,
             models,
             context_memory: Vec::new(),
+            reasoning_memory: Vec::new(),
         }
     }
 
@@ -667,6 +685,32 @@ mod tests {
         assert!(warm.contains("\"reasoning_source\":\"/props chat_template <think>\""), "{warm}");
         assert!(!cold.contains("\"reasoning\""), "the cold row keeps the field out, not a no");
         assert!(cold.contains("\"state\":\"not reported\""), "{cold}");
+    }
+
+    #[test]
+    fn a_cold_row_serves_the_reasoning_its_card_remembered() {
+        // The mirror of the context memory, for the one other fact a cold row loses: `/props`
+        // describes one loaded model, so a switchable card can only answer this for the pack
+        // that happens to be resident. Without the memory, the row of a thinking pack that is
+        // not loaded reached pi as "no engine said" — and pi's default for that is *not
+        // reasoning*, so the client would have stopped sending `thinking` at the very moment
+        // the box was one `ensure` away from switching to it (measured 2026-12-08: Compact was
+        // cold under Balanced and arrived at pi with the flag missing).
+        let plans = vec![combo("b2/q", "b2", "qwen")];
+        let mut c = card("b2", Vec::new());
+        c.reasoning_memory = vec![ReasoningMemory {
+            model: "qwen".to_string(),
+            reasoning: true,
+            source: "/props chat_template <think>".to_string(),
+            asked_unix: 900,
+        }];
+        let json = common_json::emit(&items(&join(&plans, &vec![c]), &Vec::new())[0], 0);
+        assert!(json.contains("\"reasoning\":true"), "{json}");
+        // Labelled, exactly as a remembered window is: this pass did not measure it.
+        assert!(
+            json.contains("\"reasoning_source\":\"/props chat_template <think> (last reported)\""),
+            "{json}"
+        );
     }
 
     #[test]
