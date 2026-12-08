@@ -176,7 +176,7 @@ in {
   # card has an owner — a switch would report a unit that is starting as a unit that is not.
   #
   # So the engine unit starts the service, and this one asks for the model with a timeout
-  # that fits, re-asking until `models list` says `Loaded` (a `models load` is a request to a
+  # that fits, re-asking until `models list` says `Ready` (a `models load` is a request to a
   # supervisor that may still be publishing its own, so the exit status is not evidence).
   # `wantedBy = [ "magnitude.service" ]` is what makes an `llm-node ensure` of the pack start
   # the model too, and `partOf` is what re-runs it when the engine restarts underneath.
@@ -196,7 +196,7 @@ in {
         for _ in $(seq 1 120); do
           if ${cli} status >/dev/null 2>&1; then
             ${cli} models load ${lib.escapeShellArg modelId} >/dev/null 2>&1 || true
-            if ${cli} models list 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "Qwen4 35B-A3B.*Loaded"; then
+            if ${cli} models list 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "Qwen4 35B-A3B.*Ready"; then
               echo "magnitude-model: loaded"
               exit 0
             fi
