@@ -69,6 +69,17 @@ pub struct Combo {
     /// anything reads the address out of it for the same reason.
     pub addr: String,
     pub pack: String,
+    /// The name the engine calls this model, when it is not the pack id — the second join
+    /// key, and the reason it exists rather than being folded into `pack`: a pack id is the
+    /// *box's* name for a row (it must not contain `/`, or the qualified `<box>/<pack>` id
+    /// stops splitting unambiguously), while an engine is free to name its models whatever
+    /// it likes, and Magnitude names one after the GGUF it read
+    /// (`hf:<owner>/<repo>/<path>.gguf`). Empty means "the pack id is the name", which is
+    /// every row that predates this field.
+    ///
+    /// It is a join key and never a claim about what is loaded: a row whose value does not
+    /// match the engine's list shows as `absent`, in the menu, on the next pass.
+    pub model_id: String,
     pub title: String,
     pub note: String,
     /// The front-door name to dial for this box. Never an address, because the door's row
@@ -151,6 +162,7 @@ fn combo_of(r: &Json) -> Combo {
             }
         },
         pack: s(r, "pack"),
+        model_id: s(r, "modelId"),
         title: s(r, "title"),
         note: s(r, "note"),
         via: s(r, "via"),
@@ -169,7 +181,12 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
             // The join key against an engine's own name is the pack id: the module that
             // starts an engine names it with the pack id it serves, so the two tables meet
             // without either one holding a model id (`common/llm-plans.nix`'s header).
-            let model = card.and_then(|k| k.models.iter().find(|m| m.id == c.pack));
+            // Two names for one model, joined by the first that is set: the pack id is the
+            // box's, and `modelId` is the engine's when it names models by file path. The
+            // memory lookups below use the same key, or a cold row would remember under one
+            // name and be asked for under the other.
+            let engine_id = if c.model_id.is_empty() { &c.pack } else { &c.model_id };
+            let model = card.and_then(|k| k.models.iter().find(|m| m.id == *engine_id));
             // Thinking is a per-row fact here for the same reason the window is: the engine
             // said it about the model it is running, and this socket answers rows whose engines
             // are not running. `Row.reasoning` is therefore `None` for a row nothing reported,
@@ -183,7 +200,7 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
                 Some(m) => (m.reasoning, m.reasoning_source.clone()),
                 None => {
                     let mem: Option<&ReasoningMemory> = card.and_then(|k| {
-                        k.reasoning_memory.iter().find(|e| e.model == c.pack)
+                        k.reasoning_memory.iter().find(|e| e.model == *engine_id)
                     });
                     (
                         mem.map(|e| e.reasoning),
@@ -213,7 +230,7 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
                     // Cold: the engine's own last number for this pack, dated and labelled,
                     // or nothing at all if it has never named one.
                     let mem: Option<&ContextMemory> =
-                        card.and_then(|k| k.context_memory.iter().find(|e| e.model == c.pack));
+                        card.and_then(|k| k.context_memory.iter().find(|e| e.model == *engine_id));
                     (
                         "not reported".to_string(),
                         mem.map(|e| e.n_ctx),
@@ -460,6 +477,7 @@ mod tests {
             box_id: box_id.into(),
             addr: format!("10.0.0.{}", box_id.len()),
             pack: pack.into(),
+            model_id: String::new(),
             title: key.into(),
             note: String::new(),
             via: "x.int.leighhack.org".into(),

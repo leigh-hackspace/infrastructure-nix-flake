@@ -54,6 +54,9 @@ let
   # Menu order, left to right. A scan order for a person, not a preference — nothing reads
   # this list to choose.
   order = [
+    # The default first: it is what boot starts (`machines/services2/magnitude.nix`), and a
+    # person scanning the menu should meet the row their agent is already on.
+    "services2/qwen4-35b-a3b-nvfp4"
     "services2/inkling-2-mini"
     "services2/qwen3.8-flash-next-coder-iq1m"
     "services2/qwen4-35b-a3b-balanced"
@@ -74,6 +77,38 @@ let
     # VRAM in ~1.8 s, trunk 1.87 GB, 1,814 MiB free afterwards, and decodes 56–79 tok/s
     # against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
     # want the whole iGPU and most of its 59 GiB of RAM (2026-12-05, `machines/aibox/STRATA.md`).
+
+    # **The box's inference default since 2026-12-08: Magnitude, not the strata engines.**
+    # A second engine that spreads the model across VRAM, RAM and SSD and predicts the experts
+    # it will need next; measured on this card (`machines/services2/STRATA.md`): prefill ~1,340
+    # at a 4.5K prompt and ~1,370 at 25K (against 305), decode 23-43 (a wash), a 150K prompt
+    # read in 216 s, and a growing conversation re-read in 0.8 s. The pack is the vendor's own
+    # NVFP4 build, so its quality table is not Balanced's — that comparison is the argument
+    # `STRATA.md` still owes, not something this table may claim.
+    #
+    # Switchable, and by the box's own controller: this is a pack *provided by* a unit
+    # (`machines/services2/llm-node.nix`), so `llm-node ensure qwen4-35b-a3b-nvfp4` starts
+    # `magnitude.service`, and the other three packs on this card each stop it before they
+    # take the GPU — one owner at a time, from either direction.
+    "services2/qwen4-35b-a3b-nvfp4" = {
+      box = "services2";
+      # The box's own name for the row, and the authority is its pack file
+      # (`machines/services2/llm-node-packs.nix`) — a pack id must not contain `/`, because
+      # the qualified menu id is `<box>/<pack>` and the router splits it once.
+      pack = "qwen4-35b-a3b-nvfp4";
+      # …and the engine's own name for the same model, because Magnitude calls it after the
+      # GGUF it read: `hf:<owner>/<repo>/<path>.gguf`. This is the second join key
+      # (`plan.rs::Combo::model_id`) and never a claim about what is loaded — a value that
+      # does not match shows as `absent` on the next pass.
+      modelId = "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf";
+      title = "Qwen4-35B-A3B (NVFP4) on the RTX 3060 — Magnitude, tiers across VRAM, RAM and SSD";
+      note = "Magnitude 0.3.20; ~10 GiB VRAM and ~22 GiB RAM at 150K; prefill ~1,370, decode 23-43; `/props` is 403, so the window is read from `context_length` and thinking from `reasoning.default_enabled` (`crates/common-rs/llm`)";
+      switchable = true;
+      via = "magnitude.int.leighhack.org";
+      # The unit's own start: ~45 GB read from SSD, kernels compiled and tuned on the first
+      # start after an update, then the model pinned. Measured 2026-12-08: ~2 min warm.
+      loadMs = 180000;
+    };
 
     "services2/inkling-2-mini" = {
       box = "services2";

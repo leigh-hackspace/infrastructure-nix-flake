@@ -105,6 +105,7 @@
     "jenkins"
     "llm"
     "login"
+    "magnitude"
     "mcp"
     "monster"
     "network-info"

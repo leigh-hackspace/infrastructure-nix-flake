@@ -387,7 +387,19 @@ pub fn models_from(body: &str) -> Vec<Model> {
             let Some(id) = item.get("id").and_then(|j| j.as_str()) else {
                 continue;
             };
-            let ctx = item.at(&["meta", "n_ctx"]).and_then(|j| j.as_u64());
+            // Two statements of the window, and which one is present is a property of the
+            // engine: llama.cpp (and Strata's reader) put it under `meta.n_ctx`, while an
+            // OpenAI-style server states it as a top-level `context_length` — Magnitude
+            // does, measured 2026-12-08 (`/props` is a 403 there, so this is the only
+            // place it says so). The source field names which, because a number a person
+            // reads is only as good as the field it came out of.
+            let (ctx, ctx_source) = match item.at(&["meta", "n_ctx"]).and_then(|j| j.as_u64()) {
+                Some(n) => (Some(n), "v1/models meta.n_ctx".to_string()),
+                None => match item.get("context_length").and_then(|j| j.as_u64()) {
+                    Some(n) => (Some(n), "v1/models context_length".to_string()),
+                    None => (None, "none".to_string()),
+                },
+            };
             let modalities = item
                 .at(&["architecture", "input_modalities"])
                 .and_then(|j| j.as_array())
@@ -414,23 +426,33 @@ pub fn models_from(body: &str) -> Vec<Model> {
             // which this socket refuses — see `docs/llm-hub.md`). A caller that answers it
             // writes the field with its source; a caller that does not leaves both out, and
             // `None` here is "nobody said", not "does not think".
-            let thinks = item.get("reasoning").and_then(|j| j.as_bool());
+            //
+            // Two shapes, because two engines mean two things by the name: a `bool` (ours,
+            // the template renders a thinking block) and an object carrying
+            // `default_enabled` (Magnitude's capability record — `{"default_enabled": true,
+            // "default_effort": "high", "supported_efforts": [...]}`). Reading the object's
+            // `default_enabled` is the same fact from the other side: the server is saying
+            // it turns thinking on unless asked otherwise. Anything else is `None`.
+            let (thinks, thinks_field) = match item.get("reasoning") {
+                Some(j) if j.as_bool().is_some() => (j.as_bool(), "v1/models reasoning"),
+                Some(j) => (
+                    j.get("default_enabled").and_then(|k| k.as_bool()),
+                    "v1/models reasoning.default_enabled",
+                ),
+                None => (None, "v1/models reasoning"),
+            };
             let thinks_source = match thinks {
                 Some(_) =>
                     item
                         .get("reasoning_source")
                         .and_then(|j| j.as_str().map(str::to_string))
-                        .unwrap_or("v1/models reasoning (source not stated)".to_string()),
+                        .unwrap_or_else(|| format!("{thinks_field} (source not stated)")),
                 None => "none".to_string(),
             };
             out.push(Model {
                 id: id.to_string(),
                 context_window: ctx,
-                ctx_source: if ctx.is_some() {
-                    "v1/models meta.n_ctx".into()
-                } else {
-                    "none".into()
-                },
+                ctx_source,
                 input,
                 input_source,
                 reasoning: thinks,
@@ -530,6 +552,27 @@ mod tests {
         assert_eq!(m[0].ctx_source, "v1/models meta.n_ctx");
         assert_eq!(m[0].input, vec!["text".to_string()]);
         assert_eq!(m[0].loaded, Some(true));
+    }
+
+    #[test]
+    fn reads_an_openai_style_context_length_and_reasoning_object() {
+        // Magnitude's real body, from 10.3.1.21:10100/inference/v1/models on 2026-12-08, cut
+        // to the fields this crate reads. It states the window as a top-level
+        // `context_length` (no `meta`) and thinking as a capability object rather than a
+        // bool, and it answers `/props` with 403 — so this list is the *only* place either
+        // fact exists, and a reader that knew one dialect would have left a row with no
+        // window and no thinking flag on a model that default-enables it.
+        let body = r#"{"object":"list","data":[{"id":"hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+            "object":"model","context_length":196608,
+            "architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},
+            "reasoning":{"supported_efforts":["none","low","high","xhigh"],"default_effort":"high","default_enabled":true,"mandatory":false}}]}"#;
+        let m = models_from(body);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].context_window, Some(196608));
+        assert_eq!(m[0].ctx_source, "v1/models context_length");
+        assert_eq!(m[0].input, vec!["text".to_string(), "image".to_string()]);
+        assert_eq!(m[0].reasoning, Some(true));
+        assert!(m[0].reasoning_source.starts_with("v1/models reasoning.default_enabled"), "{}", m[0].reasoning_source);
     }
 
     #[test]

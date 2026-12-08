@@ -369,6 +369,21 @@
     builtins.toJSON {
       packs = [
         {
+          # **Magnitude, and the one pack here that is a unit and not an argv.** The
+          # controller's `unit` field exists for exactly this ("a pack provided by a unit is
+          # handed back, not started: the unit keeps its own user, state dir, restart policy
+          # and conditions"), which is what `./magnitude.nix` is — a service with its own
+          # user and its own driver shim, not a process this controller owns. `argv` is
+          # empty on purpose; the id is the engine's own model id, which is also the join key
+          # `common/llm-plans.nix` carries.
+          id = "qwen4-35b-a3b-nvfp4";
+          unit = "magnitude.service";
+          # No `stopUnits`: this pack *is* the unit, so stopping it before starting it would
+          # be the one row that unloads itself.
+          log = P."qwen4-35b-a3b-nvfp4".log;
+          loadMs = P."qwen4-35b-a3b-nvfp4".loadMs;
+        }
+        {
           id = "qwen4-35b-a3b-balanced";
           argv = [
             "${strataPkg}/bin/strata-server"
@@ -381,7 +396,15 @@
             "--port"
             "8080"
           ];
-          stopUnits = ["strata.service"];
+          stopUnits = [
+            "strata.service"
+            # The other engine on this card (`./magnitude.nix`): one GPU cannot hold two
+            # models, and the failure of trying is a CUDA out-of-memory that reads as a bad
+            # pack. The controller stops a declared unit before it starts its own child, and
+            # Magnitude is the pack that is *provided by* a unit, so the two directions use
+            # the same mechanism from opposite sides.
+            "magnitude.service"
+          ];
           # The same two switches the Compact row carries, for the same reasons: the request line
           # is this row's permanent record (`cached` vs `read` is whether a turn paid a prefill),
           # and the debug line is what the model actually said, thinking included. The card-wins
@@ -421,7 +444,15 @@
           # The card has to be empty first, and `strata.service` is what occupies it for the
           # other pack. `Restart = always` is why stopping the *unit* is the only correct
           # move: killing the engine process would have systemd start it again mid-switch.
-          stopUnits = ["strata.service"];
+          stopUnits = [
+            "strata.service"
+            # The other engine on this card (`./magnitude.nix`): one GPU cannot hold two
+            # models, and the failure of trying is a CUDA out-of-memory that reads as a bad
+            # pack. The controller stops a declared unit before it starts its own child, and
+            # Magnitude is the pack that is *provided by* a unit, so the two directions use
+            # the same mechanism from opposite sides.
+            "magnitude.service"
+          ];
           log = ink.log;
           loadMs = ink.loadMs;
         }
@@ -447,7 +478,15 @@
             "8080"
           ];
           # Same card, same rule as the Inkling row: stop the unit, never the process.
-          stopUnits = ["strata.service"];
+          stopUnits = [
+            "strata.service"
+            # The other engine on this card (`./magnitude.nix`): one GPU cannot hold two
+            # models, and the failure of trying is a CUDA out-of-memory that reads as a bad
+            # pack. The controller stops a declared unit before it starts its own child, and
+            # Magnitude is the pack that is *provided by* a unit, so the two directions use
+            # the same mechanism from opposite sides.
+            "magnitude.service"
+          ];
           # The serve layer's own request log, as a fact about the row. `crates/llm-node`
           # passes this to the serve process (its config `env` reaches only the engine it
           # spawns), and the serve layer is what reads these:

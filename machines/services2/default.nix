@@ -30,6 +30,10 @@
     ./status.nix
     ./strata.nix
     ./llm-node.nix
+    # Magnitude, the second engine on this card and the box's inference default since
+    # 2026-12-08: `~/.magnitude` is state, so this module owns the unit, the driver shim and
+    # the network block and nothing else (its header says why that is the whole list).
+    ./magnitude.nix
 
     ./configuration.nix
     ./hardware-configuration.nix

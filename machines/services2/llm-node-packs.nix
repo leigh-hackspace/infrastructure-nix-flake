@@ -31,6 +31,10 @@
   # for 377 s and looped. It decodes 2.4x slower (measured below), and that is the trade that
   # was asked for: slow and correct over fast and brain-damaged.
   order = [
+    # The box's inference default since 2026-12-08: a different engine (Magnitude) with its
+    # own unit, not one of the three packs the node runs itself. It leads because it is what
+    # boot starts and what pi is on.
+    "qwen4-35b-a3b-nvfp4"
     "qwen4-35b-a3b-balanced"
     "qwen3.8-flash-next-coder-iq1m"
     "qwen4-35b-a3b-compact"
@@ -38,6 +42,28 @@
   ];
 
   packs = {
+    # **Magnitude, and the only pack here that is a unit.** `./llm-node.nix` renders it with
+    # `unit = "magnitude.service"` and no argv (the controller's own words for that field: "a
+    # pack provided by a unit is handed back, not started — the unit keeps its own user, state
+    # dir, restart policy and conditions"). `./magnitude.nix` owns the unit; this file owns
+    # what the menu says about it.
+    #
+    # The id is the box's name for the row — it is what `llm-node ensure` takes, what the
+    # router's qualified id carries, and what `llm-node packs` prints. **It is not the
+    # engine's model id**: Magnitude names the model after the GGUF it read
+    # (`hf:magnitudedev/…-00001-of-00002.gguf`), and that string is `common/llm-plans.nix`'s
+    # `modelId` for this row — the join key, kept beside the pack id for the reason
+    # `plan.rs::Combo::model_id` states.
+    "qwen4-35b-a3b-nvfp4" = {
+      title = "Qwen4-35B-A3B (NVFP4) — Magnitude, tiers across VRAM, RAM and SSD";
+      default = true;
+      # The unit's start, measured 2026-12-08 (`STRATA.md`): the engine reads ~45 GB from SSD,
+      # compiles/tunes its kernels on the first start after an update, then pins the model —
+      # ~2 min warm, ~4 min after `magnitude update`. A wait, not a promise.
+      loadMs = 180000;
+      log = "/home/leigh-admin/.magnitude/logs/inference.log";
+    };
+
     # The engine the box boots with, so that pi and the Slack bot — which dial
     # `strata.int.leighhack.org` directly and have no idea any of this exists — find a model
     # loaded. `machines/services2/strata.nix` owns its flags; 55 s is that module's measured

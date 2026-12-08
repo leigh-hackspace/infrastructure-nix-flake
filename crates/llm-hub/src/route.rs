@@ -714,6 +714,7 @@ mod tests {
                 box_id: box_id.into(),
                 addr: "10.0.0.9".into(),
                 pack: pack.into(),
+                model_id: String::new(),
                 title: key.into(),
                 note: String::new(),
                 via: "x.int.leighhack.org".into(),

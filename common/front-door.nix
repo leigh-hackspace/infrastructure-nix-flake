@@ -305,6 +305,35 @@ in {
     # would 401 every request rather than open anything.  The engine's own
     # `allowed_hosts` (machines/aibox/strata.nix) lists this name, because nginx
     # forwards the client's Host header upstream.
+    # Magnitude, the second engine on services2's one card (`machines/services2/magnitude.nix`),
+    # and the row this box's inference default is served under since 2026-12-08.
+    #
+    # The port is the app's own (`magnitude serve` listens on 10100; `/inference/v1` is the
+    # OpenAI dialect, `/inference/anthropic` the Anthropic one). The upstream is an address
+    # for the same reason as every other row here.
+    #
+    # `strataBearer` and not a key of its own: with `network.enabled` Magnitude requires a
+    # Bearer, and the key this row injects is the fleet's one engine key — the app's
+    # `~/.magnitude/config.json` is set to the same secret at start. A second key here would
+    # 401 every request through the door and read as a dead engine. The app's
+    # `network.allowedHosts` names this Host, because nginx forwards the client's Host header.
+    #
+    # Timeouts are the row: a 150K-token prompt is a 216 s read before the first token
+    # (measured), and SSE must not be buffered or the read never arrives.
+    "magnitude.int.leighhack.org" = {
+      upstream = "http://${hosts.services2}:10100";
+      bodySize = "1024M";
+      timeouts = "3600s";
+      proxyBuffering = false;
+      strataBearer = true;
+      note = ''
+        Magnitude 0.3.20 serving Qwen4-35B-A3B NVFP4; `/props` is a 403 on this engine, so the
+        window and the thinking flag come from `/v1/models` (`context_length`,
+        `reasoning.default_enabled`). Read `machines/services2/magnitude.nix` before touching
+        the unit: the driver shim in it is what keeps the engine on the GPU instead of
+        silently on the CPU.'';
+    };
+
     "strata2.int.leighhack.org" = {
       upstream = "http://${hosts.aibox}:8080";
       bodySize = "1024M";
