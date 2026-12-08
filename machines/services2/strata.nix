@@ -649,7 +649,16 @@ in {
       description = "Strata (Qwen3.8-Flash-Next Coder across the RTX 3060, RAM and NVMe)";
       after = ["network-online.target"];
       wants = ["network-online.target"];
-      wantedBy = ["multi-user.target"];
+      # **Not wanted by anything: the node starts this engine on request, and the card has
+      # a different default.** `machines/services2/llm-node.nix` runs the Coder pack as its
+      # own child (its argv is this unit's command line), and `machines/services2/magnitude.nix`
+      # holds the GPU at boot since 2026-12-08 — so a unit that starts at every boot could
+      # only ever fail, on port 8080 or on VRAM. Measured on the first Magnitude deploy:
+      # `strata.service` failed with `port 8080 is already in use` on every switch, which is
+      # what made `nixos-rebuild` return non-zero while the box was healthy. `llm-node
+      # ensure qwen3.8-flash-next-coder-iq1m` still starts the same engine, and the packs'
+      # `stopUnits` still stops this unit if a human starts it by hand.
+      wantedBy = [];
 
       # Don't crash-loop before the hand-run model prep has produced a pack.
       unitConfig.ConditionPathExists = "${packDir}/index.txt";
