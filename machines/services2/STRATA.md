@@ -849,3 +849,32 @@ A published benchmark put Qwen4-35B-A3B at **77 tok/s on an RTX 3060 with 12 GB 
 **There is no 4-bit tier to download.** The published packs are exactly three — Compact 11.49 GB, Balanced 22.64 GB, Ultra 28.08 GB — so a 4-bit Balanced would be our own quantization of the GGUF, with no upstream quality table behind it, for an estimated +10-15 % on a number the operator has already accepted at 27 tok/s for correctness. Decline it unless the box changes.
 
 **Re-verify with** (on services2): `nvidia-smi --query-gpu=pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current --format=csv`, then `sudo grep -a 'usage tracking\|q4lite tier:' /var/lib/llm-node/qwen4-balanced.log | tail -3`.
+
+## Magnitude on this card: 4.5× the prefill, the same decode, and a CPU fallback that looks like a slow engine (measured 2026-12-08)
+
+Upstream's Magnitude is a second engine on this box and, since 2026-12-08, what boot starts. Same model family as Balanced, different pack (the vendor's NVFP4 build, 44.8 GB on disk), different numbers:
+
+| Qwen4-35B-A3B, RTX 3060 12 GB + 32 GB RAM | Magnitude NVFP4 | Balanced (strata-q4-lite) |
+| --- | ---: | ---: |
+| prefill, 4.5K prompt | **~1,340 tok/s** (3.3 s) | 305 |
+| prefill, 25K prompt | **~1,370 tok/s** (18.9 s) | 305 (82 s) |
+| prefill, 150K prompt | ~695 tok/s (216 s) | ~305 (~500 s) |
+| decode, 4.5K / 25K / 150K | 23-36 / 43 / 25.3 | 27-35 |
+| turn 2 of a growing conversation | **0.80 s** | cheap only via the serve-layer patch |
+| VRAM / RAM | 9.9 GB / 22 GB | 11.3 GB / 24 GB |
+| served context | 192K pinned, 150K verified | 262144 |
+
+**Decode is a wash; prefill is the win**, and it is the half an agent turn pays for: an 82-second 25K read becomes 19. The article that prompted this quoted 77 tok/s on the same hardware class — on this box the vendor's own assessment says `Drafter: Off — not faster on this computer`, and the measured decode is 23-43. Prefill and recall hold up: the 25K needle answers correctly, and "the Limmat and the Sihl" is right at temperature 0.0, 0.7 and 1.0.
+
+**The trap is that a missing driver looks exactly like a slow engine.** First start, `magnitude hardware`:
+
+```
+GPU unavailable: cuda: device unavailable: CUDA driver unavailable:
+libcuda.so.1: cannot open shared object file: No such file or directory
+```
+
+and every request ran on the CPU — 1 MiB of VRAM in use, ~3 tok/s, nothing wrong in any response. The engine is an FHS binary whose RPATH is `$ORIGIN/../runtime`, and `magnitude serve` hands its worker an **empty** `LD_LIBRARY_PATH` (read out of `/proc/<worker>/environ`), so a NixOS box with its driver in `/run/opengl-driver/lib` is invisible to it. `machines/services2/magnitude.nix` symlinks the driver into that `runtime/` directory on every start; the same model then answered `NVIDIA GeForce RTX 3060 · 12 GB VRAM · CUDA acceleration · in use` and ran at 23-43 tok/s with a 1,370 prefill. **Check `magnitude hardware` after any update** — a package that self-updates can lose the shim's target, and the symptom is a box that "works" at a tenth of the speed.
+
+**One card, two engines, and the arbitration is declared on both sides.** Magnitude's pack is `unit = "magnitude.service"` in `./llm-node.nix` (the controller's "handed back, not started" form), the three strata packs carry `stopUnits = [ "magnitude.service" ]`, and `magnitude.service`'s `ExecStartPre` runs `llm-node stop` first — with the `+` prefix, because that verb is root's and a refused stop leaves both engines resident on one card (measured). The model load is its own unit (`magnitude-model.service`) because a start-post step is capped at 90 s and the load takes 2 minutes; the engine unit stays `active` throughout, which is what the controller reads to decide the card has an owner.
+
+**What this section still owes:** a quality comparison against Balanced's published table (96.788 % next-token agreement, 0.13 % "changes a sure word"). The NVFP4 pack has no such table, so the argument for the operator's original trade is unmeasured for Magnitude — the two probes above are the whole of the evidence so far.
