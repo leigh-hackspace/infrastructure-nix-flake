@@ -1,60 +1,45 @@
 --- a/terminal/serve/server_parts/base.py
 +++ b/terminal/serve/server_parts/base.py
-@@ -189,6 +189,40 @@
-     return len(covered) / (len(words) - start)
+@@ -190,21 +190,24 @@
  
  
-+_EFFORT_SENTENCE = re.compile(r"Reasoning effort is set to [a-z]+\.?")
-+
-+
-+def _effort_sentence_span(tok, head):
-+    """The (start, end) token span of the 'Reasoning effort is set to ...' sentence in `head`, or None.
-+
-+    SERVICES2 PATCH (#8669): `focused_recovery_prompt` searched for one fixed wording - the xhigh text
-+    in `HIGH_EFFORT` - while the Qwen4 template writes `'Reasoning effort is set to ' + effort + '.'`
-+    (chat_template.jinja:120), so at the default effort the search failed, the whole recovery returned
-+    None, and a looping think ran to its budget (coverage 1.0, recoveries 0, ~24,700 output tokens).
-+
-+    The sentence is located in the *decoded* head and then mapped back to token indices, because BPE
-+    is not prefix-stable: `encode("Reasoning effort is set to ")` ends in a trailing-space token that
-+    merges with the following word, so a token-level prefix search cannot match. Every token outside
-+    the sentence keeps its exact id."""
-+    text = tok.decode(head)
-+    m = _EFFORT_SENTENCE.search(text)
-+    if m is None:
-+        return None
-+    a, b = m.start(), m.end()
-+    pos, start, end = 0, None, None
-+    for k, tid in enumerate(head):
-+        piece = tok.decode([tid])
-+        if start is None and pos + len(piece) > a:
-+            start = k
-+        pos += len(piece)
-+        if start is not None and pos >= b:
-+            end = k + 1
-+            break
-+    if start is None or end is None:
-+        return None
-+    return start, end
-+
-+
  def focused_recovery_prompt(tok, ids, generated):
-     """The prompt's ids with the xhigh effort sentence of the first system message replaced by the low one, then
-     every token generated so far.  A splice of token ids: the prompt is never decoded and encoded again, so a literal
-@@ -200,7 +234,12 @@
-     head = ids[:ids.index(end[0])]
-     if not tok.decode(head).startswith("<|im_start|>system\n"):
-         return None
+-    """The prompt's ids with the xhigh effort sentence of the first system message replaced by the low one, then
+-    every token generated so far.  A splice of token ids: the prompt is never decoded and encoded again, so a literal
+-    `</think>` or vision marker in it (#537, #554) stays what it was.  None when the sentence is not there as whole
+-    tokens in the first system message (a user's text never counts).  No answer or end-of-thinking is inserted."""
+-    end = tok.encode(IM_END, parse_special=True)
+-    if len(end) != 1 or end[0] not in ids:
+-        return None
+-    head = ids[:ids.index(end[0])]
+-    if not tok.decode(head).startswith("<|im_start|>system\n"):
+-        return None
 -    old, new = tok.encode(HIGH_EFFORT, parse_special=False), tok.encode(LOW_EFFORT, parse_special=False)
-+    new = tok.encode(LOW_EFFORT, parse_special=False)
-+    span = _effort_sentence_span(tok, head)      # SERVICES2 PATCH (#8669): whatever effort word the template used
-+    if span is not None:
-+        i, j = span
-+        return ids[:i] + new + ids[j:] + list(generated)
-+    old = tok.encode(HIGH_EFFORT, parse_special=False)
-     for i in range(len(head) - len(old) + 1):
-         if head[i:i + len(old)] == old:
-             return ids[:i] + new + ids[i + len(old):] + list(generated)
+-    for i in range(len(head) - len(old) + 1):
+-        if head[i:i + len(old)] == old:
+-            return ids[:i] + new + ids[i + len(old):] + list(generated)
+-    return None
++    """The prompt's ids, then every token generated so far, then the low-effort instruction - and nothing else.
++
++    Upstream rewrote the xhigh effort sentence *inside the first system message* and re-sent that prompt. It is a
++    splice of token ids and never a decode/encode round trip (#537, #554), but it is a splice ~8 tokens into the
++    prompt, so the KV cache matches nothing past it: the engine re-reads the entire prompt. That is merely slow
++    at 20 K tokens and it is not survivable here - SERVICES2 measured it on 2026-12-08 at 136,759 prompt tokens on
++    a 12 GB card: the re-read grew the elastic KV by 4,096 cells every 5 s, evicted 20 expert chunks with each
++    growth ("0 chunks from free card memory"), and emitted **zero** tokens for the next 160 s while the decode
++    rate fell 49.9 -> 28.6 tok/s. The request never finished, and it was this path that did it: the same request
++    before the recovery was decoding at 61 tok/s.
++
++    Appending to the tail keeps every earlier id identical, so the reuse patch resumes the prompt and the tokens
++    just generated and reads only the instruction - ~20 tokens of prefill instead of the whole 136 K. It also
++    drops the search for an effort sentence, so a prompt that has none (but still thinks) can recover too.
++
++    The caller passes the tokens generated so far; with none this is the prompt plus the instruction."""
++    nudge = tok.encode("\n" + LOW_EFFORT + "\n", parse_special=False)
++    return list(ids) + list(generated) + nudge
+ 
+ 
+ LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
 --- a/terminal/serve/server.py
 +++ b/terminal/serve/server.py
 @@ -7001,6 +7001,12 @@
@@ -70,3 +55,80 @@
                              if want != tuple(float((sampling or {}).get(k) or 0)
                                               for k in ("temperature", "presence_penalty")):
                                  sampling = {**(sampling or {}), "temperature": want[0], "presence_penalty": want[1]}
+--- a/terminal/serve/test_reasoning_loop_recovery.py
++++ b/terminal/serve/test_reasoning_loop_recovery.py
+@@ -44,13 +44,16 @@
+         self.assertEqual(reasoning_repeat_coverage('58747693387' * 100), 0)   # a tail too short to judge
+ 
+     def test_user_instruction_is_never_rewritten(self):
++        # SERVICES2 PATCH: the recovery now adds an instruction instead of rewriting the prompt's own, so the
++        # question is no longer "is a user's sentence spliced" but "does anything before the tail change".
+         ids = self.tok.encode('<|im_start|>user\n' + HIGH_EFFORT, parse_special=True)
+-        self.assertIsNone(focused_recovery_prompt(self.tok, ids, []))
++        self.assertEqual(focused_recovery_prompt(self.tok, ids, [7])[:len(ids)], list(ids))
+ 
+     def test_preserves_task_and_exact_generated_tokens(self):
+         generated = self.tok.encode('中文 partially checked code', parse_special=False)
+         prompt = focused_recovery_prompt(self.tok, self.ids, generated)
+-        self.assertEqual(prompt[-len(generated):], generated)
++        # SERVICES2 PATCH: the instruction is the tail now, so the generated tokens are the ids just before it.
++        self.assertEqual(prompt[:len(self.ids) + len(generated)], list(self.ids) + generated)
+         self.assertIn('Solve this unchanged task', self.tok.decode(prompt))
+         self.assertNotIn('</think>', self.tok.decode(prompt))
+ 
+@@ -100,16 +103,19 @@
+         self.assertEqual((engine.sampling_calls[1]['top_p'], engine.sampling_calls[1]['top_k']), (.5, 5))
+         self.assertEqual((engine.sampling_calls[1]['temperature'], engine.sampling_calls[1]['presence_penalty']), (1.0, 1.5))
+ 
+-    def test_the_splice_keeps_a_literal_think_tag_as_text(self):
+-        """#537: the prompt is spliced as token ids, never decoded and encoded again."""
++    def test_the_prompt_is_never_re_encoded_by_the_recovery(self):
++        """#537: the recovery appends token ids, so the prompt is never decoded and encoded again.
++
++        SERVICES2 PATCH: upstream edited a sentence *inside* the prompt instead, which kept the ids but moved
++        every later one - on a long prompt that is a whole re-prefill (see the 2026-12-08 lock-up in
++        focused_recovery_prompt). Appending keeps the prefix byte-identical, which is what the reuse layer needs."""
+         from serve.frontend import THINK_TAGS
+-        head = '<|im_start|>system\n' + HIGH_EFFORT
+-        marked = self.tok.encode(head + '<|im_end|>\n<|im_start|>user\nquote ' + THINK_TAGS['</think>'] +
+-                                 ' please<|im_end|>\n<|im_start|>assistant\n<think>\n', parse_special=True)
+-        spliced = focused_recovery_prompt(self.tok, marked, [])
+-        tail = marked[len(self.tok.encode(head, parse_special=True)):]
+-        self.assertEqual(spliced[-len(tail):], tail)             # everything after the sentence is the same ids
+-        self.assertNotEqual(spliced, marked)
++        marked = self.tok.encode('<|im_start|>system\n' + HIGH_EFFORT + '<|im_end|>\n<|im_start|>user\nquote ' +
++                                 THINK_TAGS['</think>'] + ' please<|im_end|>\n<|im_start|>assistant\n<think>\n',
++                                 parse_special=True)
++        prompt = focused_recovery_prompt(self.tok, marked, [11, 12])
++        self.assertEqual(prompt[:len(marked) + 2], marked + [11, 12])   # prompt and output untouched, in order
++        self.assertGreater(len(prompt), len(marked) + 2)                # ... and the instruction after them
+ 
+     def test_stop_mode_ends_the_reply_at_the_loop(self):
+         engine = RecordingEngine(self.tok, [self.loop])
+@@ -176,8 +182,11 @@
+         service.reasoning_loop_recovery = True
+         ids = self.tok.encode('<|im_start|>user\nTask<|im_end|>\n', parse_special=True)
+         events = list(service.run(ids, True, [], 40000, {}, threading.Event()))
+-        self.assertEqual(len(engine.calls), 1)
+-        self.assertEqual(events[-1][1]['reasoning_recoveries'], 0)
++        # SERVICES2 PATCH: a prompt with no effort sentence now recovers too - the recovery adds an instruction
++        # rather than editing one, so it no longer needs the template's hook to exist. A user's own text is
++        # still never used: nothing is rewritten, the instruction is only appended.
++        self.assertEqual(len(engine.calls), 2)
++        self.assertEqual(events[-1][1]['reasoning_recoveries'], 1)
+ 
+     def test_cancel_during_reasoning_does_not_start_recovery(self):
+         engine = RecordingEngine(self.tok, [self.loop, 'Unused'])
+@@ -214,8 +223,10 @@
+         self.assertEqual(events[-1][1]['finish'], 'stop')
+         content = ''.join(e.text or '' for kind, e in events if kind == 'event' and e.kind == 'content')
+         self.assertEqual(content, 'Complete solution.')
+-        head_size = len(focused_recovery_prompt(self.tok, self.ids, []))
+-        retained = engine.calls[1][0][head_size:]
++        from serve.server import LOW_EFFORT
++        nudge = len(self.tok.encode('\n' + LOW_EFFORT + '\n', parse_special=False))
++        self.assertEqual(engine.calls[1][0][:len(self.ids)], list(self.ids))          # SERVICES2 PATCH: whole prefix kept
++        retained = engine.calls[1][0][len(self.ids):len(engine.calls[1][0]) - nudge]
+         self.assertEqual(retained, self.tok.encode(self.loop)[:len(retained)])
+         self.assertEqual(engine.calls[1][1], 40000 - len(retained))
+         self.assertNotIn('</think>', self.tok.decode(engine.calls[1][0]))
