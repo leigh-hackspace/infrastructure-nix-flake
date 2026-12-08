@@ -158,30 +158,54 @@ in {
       # Booted and ready are the same state: ask for the model once the service answers.
       # Bounded, and a failure here leaves the unit running and the journal holding why —
       # an unbounded wait would be a unit that looks healthy for ever.
-      # Booted and ready are the same state. Two failures this loop exists for, both
-      # measured on 2026-12-08: `magnitude status` answers before the service can accept a
-      # load (so a single call loses the race and the box sits with an unloaded model and a
-      # 200 on `/v1/models`), and `models load` is a *request* to a supervisor that may
-      # still be publishing its own — so the loop asks again and then checks the evidence,
-      # `models list` saying `Loaded`, rather than trusting the call's exit status.
-      ExecStartPost = pkgs.writeShellScript "magnitude-load" ''
-        for _ in $(seq 1 120); do
-          if ${cli} status >/dev/null 2>&1; then
-            ${cli} models load ${lib.escapeShellArg modelId} >/dev/null 2>&1 || true
-            if ${cli} models list 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "^Qwen4 35B-A3B.*Loaded"; then
-              exit 0
-            fi
-          fi
-          sleep 5
-        done
-        echo "magnitude-load: the model did not load in 10 minutes; the unit is up and the journal has the engine's own log" >&2
-      '';
       Restart = "always";
       RestartSec = 5;
       # ~10 GiB VRAM and ~22 GiB RAM at a 150K context. Naming the bound is what makes the
       # OOM killer pick this unit instead of the box.
       MemoryMax = "28G";
       MemorySwapMax = "0";
+    };
+  };
+
+  # **The model, in its own unit, because `ExecStartPost` cannot wait long enough.**
+  # systemd applies `TimeoutStartSec` (90 s by default) to a start-post step, and this load
+  # takes ~2 min — the first attempt was killed mid-start with `start-post operation timed
+  # out` and took the engine unit down with it, since a failed post step fails the unit.
+  # Raising the engine unit's timeout instead is worse: the unit stays `activating` for the
+  # whole load, and `machines/services2/llm-node.nix` reads `is-active` to decide whether the
+  # card has an owner — a switch would report a unit that is starting as a unit that is not.
+  #
+  # So the engine unit starts the service, and this one asks for the model with a timeout
+  # that fits, re-asking until `models list` says `Loaded` (a `models load` is a request to a
+  # supervisor that may still be publishing its own, so the exit status is not evidence).
+  # `wantedBy = [ "magnitude.service" ]` is what makes an `llm-node ensure` of the pack start
+  # the model too, and `partOf` is what re-runs it when the engine restarts underneath.
+  systemd.services.magnitude-model = {
+    description = "Magnitude: load Qwen4-35B-A3B (NVFP4) once the engine answers";
+    after = ["magnitude.service"];
+    partOf = ["magnitude.service"];
+    wantedBy = ["magnitude.service"];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "leigh-admin";
+      Group = "users";
+      WorkingDirectory = home;
+      Environment = ["HOME=${home}" "XDG_RUNTIME_DIR=/run/user/1234"];
+      TimeoutStartSec = "15min";
+      ExecStart = pkgs.writeShellScript "magnitude-model-load" ''
+        for _ in $(seq 1 120); do
+          if ${cli} status >/dev/null 2>&1; then
+            ${cli} models load ${lib.escapeShellArg modelId} >/dev/null 2>&1 || true
+            if ${cli} models list 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "Qwen4 35B-A3B.*Loaded"; then
+              echo "magnitude-model: loaded"
+              exit 0
+            fi
+          fi
+          sleep 5
+        done
+        echo "magnitude-model: the model did not load in 10 minutes; the engine is up and ~/.magnitude/logs/inference.log has the rest" >&2
+        exit 1
+      '';
     };
   };
 }
