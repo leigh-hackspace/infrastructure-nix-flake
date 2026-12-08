@@ -78,6 +78,20 @@ let
         (`strataBearer`, so the LAN gets the key injected).'';
     };
 
+    "magnitude" = {
+      name = "Magnitude (services2, RTX 3060)";
+      shortName = "services2 (Magnitude)";
+      baseUrl = "https://magnitude.int.leighhack.org/v1";
+      note = ''
+        The second engine on services2's card and the box's default since 2026-12-08:
+        `machines/services2/magnitude.nix`, door row `magnitude.int.leighhack.org`
+        (`strataBearer`, so the LAN gets the key injected). Same GPU, same model family as
+        the Strata rows on this box — Qwen4-35B-A3B — but a different engine and a different
+        pack (the vendor's NVFP4 build): prefill ~1,370 tok/s against Strata's ~305, decode
+        a wash. `/props` is a 403 here; the window and the thinking flag come from
+        `/v1/models` (`context_length`, `reasoning.default_enabled`).'';
+    };
+
     "strata" = {
       name = "Strata (aibox)";
       shortName = "aibox (iGPU)";

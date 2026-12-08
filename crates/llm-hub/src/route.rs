@@ -712,6 +712,7 @@ mod tests {
             combo: Combo {
                 key: key.into(),
                 box_id: box_id.into(),
+                card: String::new(),
                 addr: "10.0.0.9".into(),
                 pack: pack.into(),
                 model_id: String::new(),

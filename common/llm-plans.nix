@@ -96,6 +96,9 @@ let
       # (`machines/services2/llm-node-packs.nix`) — a pack id must not contain `/`, because
       # the qualified menu id is `<box>/<pack>` and the router splits it once.
       pack = "qwen4-35b-a3b-nvfp4";
+      # The card this row's facts come from (`common/llm-hub-endpoints.nix`): the box now
+      # answers twice, and this row's engine is not the strata controller's menu.
+      card = "services2-magnitude";
       # …and the engine's own name for the same model, because Magnitude calls it after the
       # GGUF it read: `hf:<owner>/<repo>/<path>.gguf`. This is the second join key
       # (`plan.rs::Combo::model_id`) and never a claim about what is loaded — a value that
@@ -257,6 +260,9 @@ in {
       map (key: {
         inherit key;
         box = combos.${key}.box;
+        # Empty for every row whose box answers on one endpoint; services2's Magnitude row
+        # names its own card because that box now has two engines.
+        card = combos.${key}.card or "";
         addr = HOSTS.${combos.${key}.box} or combos.${key}.box;
         pack = combos.${key}.pack;
         # The engine's own name for the same model, when it is not the pack id (Magnitude

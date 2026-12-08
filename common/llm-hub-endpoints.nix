@@ -29,6 +29,13 @@
 # no LLM credential at all (rule 31's other half).
 let
   hubOrder = [
+    # Two cards for one box, because services2 now runs two engines on its one card and
+    # they answer at different names: `services2` is the strata controller's menu (the
+    # pack list, switchable), and `services2-magnitude` is Magnitude's own model list.
+    # The card *id* is therefore no longer the box id — `common/llm-plans.nix`'s `card`
+    # field names which card a row joins, and `plan.rs` reads a missing one as the box,
+    # which is every row that predates this.
+    "services2-magnitude"
     "services2"
     "aibox"
     "services3"
@@ -40,6 +47,12 @@ let
       name = "services2 — RTX 3060";
       baseUrl = "https://strata.int.leighhack.org/v1";
       note = "CUDA 13 / sm_86, the tuned engine; `machines/services2/strata.nix`";
+    };
+
+    "services2-magnitude" = {
+      name = "services2 — Magnitude (RTX 3060)";
+      baseUrl = "https://magnitude.int.leighhack.org/v1";
+      note = "the second engine on the same card; `/props` is 403, so the window and the thinking flag are read from `/v1/models`; `machines/services2/magnitude.nix`";
     };
 
     "aibox" = {

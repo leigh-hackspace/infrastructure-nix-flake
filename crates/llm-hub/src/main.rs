@@ -572,6 +572,7 @@ mod tests {
                 plan::Combo {
                     key: "s2/inkling-2-mini".to_string(),
                     box_id: "s2".to_string(),
+                    card: String::new(),
                     addr: "10.0.0.9".to_string(),
                     pack: "inkling-2-mini".to_string(),
                     model_id: String::new(),
@@ -584,6 +585,7 @@ mod tests {
                 plan::Combo {
                     key: "s2/sole".to_string(),
                     box_id: "s2".to_string(),
+                    card: String::new(),
                     addr: "10.0.0.9".to_string(),
                     pack: "sole".to_string(),
                     model_id: String::new(),
@@ -596,6 +598,7 @@ mod tests {
                 plan::Combo {
                     key: "s3/sole".to_string(),
                     box_id: "s3".to_string(),
+                    card: String::new(),
                     addr: "10.0.0.8".to_string(),
                     pack: "sole".to_string(),
                     model_id: String::new(),

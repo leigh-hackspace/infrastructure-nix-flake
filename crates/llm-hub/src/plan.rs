@@ -63,6 +63,14 @@ pub struct Combo {
     /// and the only form this endpoint accepts as unambiguous.
     pub key: String,
     pub box_id: String,
+    /// Which card this row joins, when one box answers on more than one endpoint.
+    ///
+    /// Empty means "the card is the box", which is every row that predates the field: a
+    /// box ran one engine, so `common/llm-hub-endpoints.nix` keyed its cards by box id.
+    /// services2 broke that on 2026-12-08 by running Magnitude beside the strata
+    /// controller — two engines, one card, two names — so a row states which card its
+    /// facts live on, and the *switching* half (`addr`, `box_id`) still names the box.
+    pub card: String,
     /// The address to dial for this box. Shipped in the file rather than derived from
     /// `box_id`, because `box_id` is a *label* and the router must not be in the business of
     /// resolving labels: `common/hosts.nix` is the address table, and the recipe that deploys
@@ -150,6 +158,7 @@ fn combo_of(r: &Json) -> Combo {
     Combo {
         key: s(r, "key"),
         box_id: s(r, "box"),
+        card: s(r, "card"),
         // A row with no address falls back to its label rather than dialling an empty host:
         // the fallback is visible in the error text, and an empty address is a connection
         // attempt to nothing.
@@ -177,7 +186,8 @@ pub fn join(plans: &[Combo], cards: &[Card]) -> Vec<Row> {
     plans
         .iter()
         .map(|c| {
-            let card = cards.iter().find(|k| k.id == c.box_id);
+            let card_id = if c.card.is_empty() { &c.box_id } else { &c.card };
+            let card = cards.iter().find(|k| k.id == *card_id);
             // The join key against an engine's own name is the pack id: the module that
             // starts an engine names it with the pack id it serves, so the two tables meet
             // without either one holding a model id (`common/llm-plans.nix`'s header).
@@ -475,6 +485,7 @@ mod tests {
         Combo {
             key: key.into(),
             box_id: box_id.into(),
+            card: String::new(),
             addr: format!("10.0.0.{}", box_id.len()),
             pack: pack.into(),
             model_id: String::new(),
