@@ -1,0 +1,72 @@
+--- a/terminal/serve/server_parts/base.py
++++ b/terminal/serve/server_parts/base.py
+@@ -189,6 +189,40 @@
+     return len(covered) / (len(words) - start)
+ 
+ 
++_EFFORT_SENTENCE = re.compile(r"Reasoning effort is set to [a-z]+\.?")
++
++
++def _effort_sentence_span(tok, head):
++    """The (start, end) token span of the 'Reasoning effort is set to ...' sentence in `head`, or None.
++
++    SERVICES2 PATCH (#8669): `focused_recovery_prompt` searched for one fixed wording - the xhigh text
++    in `HIGH_EFFORT` - while the Qwen4 template writes `'Reasoning effort is set to ' + effort + '.'`
++    (chat_template.jinja:120), so at the default effort the search failed, the whole recovery returned
++    None, and a looping think ran to its budget (coverage 1.0, recoveries 0, ~24,700 output tokens).
++
++    The sentence is located in the *decoded* head and then mapped back to token indices, because BPE
++    is not prefix-stable: `encode("Reasoning effort is set to ")` ends in a trailing-space token that
++    merges with the following word, so a token-level prefix search cannot match. Every token outside
++    the sentence keeps its exact id."""
++    text = tok.decode(head)
++    m = _EFFORT_SENTENCE.search(text)
++    if m is None:
++        return None
++    a, b = m.start(), m.end()
++    pos, start, end = 0, None, None
++    for k, tid in enumerate(head):
++        piece = tok.decode([tid])
++        if start is None and pos + len(piece) > a:
++            start = k
++        pos += len(piece)
++        if start is not None and pos >= b:
++            end = k + 1
++            break
++    if start is None or end is None:
++        return None
++    return start, end
++
++
+ def focused_recovery_prompt(tok, ids, generated):
+     """The prompt's ids with the xhigh effort sentence of the first system message replaced by the low one, then
+     every token generated so far.  A splice of token ids: the prompt is never decoded and encoded again, so a literal
+@@ -200,7 +234,12 @@
+     head = ids[:ids.index(end[0])]
+     if not tok.decode(head).startswith("<|im_start|>system\n"):
+         return None
+-    old, new = tok.encode(HIGH_EFFORT, parse_special=False), tok.encode(LOW_EFFORT, parse_special=False)
++    new = tok.encode(LOW_EFFORT, parse_special=False)
++    span = _effort_sentence_span(tok, head)      # SERVICES2 PATCH (#8669): whatever effort word the template used
++    if span is not None:
++        i, j = span
++        return ids[:i] + new + ids[j:] + list(generated)
++    old = tok.encode(HIGH_EFFORT, parse_special=False)
+     for i in range(len(head) - len(old) + 1):
+         if head[i:i + len(old)] == old:
+             return ids[:i] + new + ids[i + len(old):] + list(generated)
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -7001,6 +7001,12 @@
+                             # touched, and its own request dict is copied, not changed.
+                             want = (max(1.0, float((sampling or {}).get("temperature") or 0)),
+                                     max(1.5, float((sampling or {}).get("presence_penalty") or 0)))
++                            if (os.environ.get("STRATA_CARD_WINS_GREEDY") == "1"
++                                    and self.model_arch in CARD_FORBIDS_GREEDY_THINKING):
++                                # SERVICES2 PATCH: the recovery's own 1.5 presence penalty is the one thing
++                                # the qwen4 card says not to use in thinking - it makes a stuck thought
++                                # restate itself in new words instead of stopping. Raise the temperature only.
++                                want = (want[0], float(model_card_sampling(self.model_arch, True).get("presence_penalty") or 0.0))
+                             if want != tuple(float((sampling or {}).get(k) or 0)
+                                              for k in ("temperature", "presence_penalty")):
+                                 sampling = {**(sampling or {}), "temperature": want[0], "presence_penalty": want[1]}

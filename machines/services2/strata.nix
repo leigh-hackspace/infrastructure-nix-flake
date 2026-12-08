@@ -90,6 +90,12 @@ let
       # (`qwen4exp_q4_lite`'s card forbids it; greedy replays the same plan and tool call
       # forever). Off unless STRATA_CARD_WINS_GREEDY=1, which ./llm-node.nix sets for this pack.
       ./patches/strata-qwen4-card-wins-greedy.patch
+      # `reasoning_loop_recovery: "recover"` looked for the *xhigh* effort sentence, so at the
+      # default effort (high) it found nothing and did nothing: coverage 1.0, recoveries 0, and
+      # every loop ran to the 24,576-token budget (upstream #8669). This finds the sentence the
+      # template actually wrote, and stops re-applying the presence penalty the card forbids in
+      # thinking. Both call sites name the same three patches so the package builds once.
+      ./patches/strata-qwen4-loop-recovery.patch
     ];
   };
 
