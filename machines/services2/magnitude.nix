@@ -95,58 +95,65 @@ in {
         # finds the user manager through it and through nothing else.
         "XDG_RUNTIME_DIR=/run/user/1234"
       ];
-      ExecStartPre = pkgs.writeShellScript "magnitude-pre" ''
-        set -eu
-        # 0. Free the card from the other engine first. `machines/services2/llm-node.nix`'s
-        #    `stopUnits` covers the direction where the controller starts a pack and finds
-        #    `magnitude.service`; this is the reverse, and it cannot be a `Conflicts=` line
-        #    because the controller's engine is not a unit — it is a child the controller
-        #    owns and records in `/var/lib/llm-node/state.json`. Measured 2026-12-08, without
-        #    this: both engines resident on one 12 GiB card, 11.1 GiB in use by whichever
-        #    allocated first. `llm-node stop` is the controller's own verb and keeps the
-        #    record of what ran.
-        /run/current-system/sw/bin/llm-node stop >/dev/null 2>&1 || true
-        # The controller's stop settles for a few milliseconds, not seconds; the engine's
-        # VRAM is only released when the process is gone, and a load that races it is the
-        # same out-of-memory as two models. Bounded on purpose.
-        for _ in $(seq 1 40); do
-          /run/current-system/sw/bin/llm-node status 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '"state":"idle"' && break
-          sleep 0.5
-        done
-        # 1. The driver, in the place the engine's RPATH looks (see the header).
-        for rt in ${home}/.magnitude/releases/artifacts/*/linux-x64-gnu/*/*/runtime; do
-          [ -d "$rt" ] || continue
-          ln -sf /run/opengl-driver/lib/*.so* "$rt"/
-        done
-        # 2. The network block: which address, which key, and the door's Host — asserted,
-        #    not templated, because the app owns this file and rewrites it on its own
-        #    updates. A wrong block is corrected here; a right one is left alone.
-        ${pkgs.python3}/bin/python3 - ${lib.escapeShellArg keyPath} <<'PY'
-        import json, pathlib, sys
-        key = pathlib.Path(sys.argv[1]).read_text().strip()
-        cfg = pathlib.Path("/home/leigh-admin/.magnitude/config.json")
-        d = json.loads(cfg.read_text()) if cfg.exists() else {}
-        want = {
-            "enabled": True,
-            "bind": "10.3.1.21",
-            "apiKey": key,
-            "allowedHosts": [
-                "magnitude.int.leighhack.org",
-                "10.3.1.21",
-                "services2",
-                "services2.int.leighhack.org",
-            ],
-        }
-        net = d.setdefault("network", {})
-        changed = {k: v for k, v in want.items() if net.get(k) != v}
-        if changed:
-            net.update(want)
-            cfg.write_text(json.dumps(d, indent=2))
-            print("magnitude-pre: network block updated:", ", ".join(sorted(changed)))
-        PY
-        chown leigh-admin:users /home/leigh-admin/.magnitude/config.json 2>/dev/null || true
-        chmod 600 /home/leigh-admin/.magnitude/config.json 2>/dev/null || true
-      '';
+      # `+` because step 0 is `llm-node stop`, which is root's: the controller's state file
+      # is root-owned and its engine is a root child. Measured without the prefix on
+      # 2026-12-08: the stop is refused, the refusal goes to a log nobody reads, and both
+      # engines stay resident on one card. The rest of the script is user-level and runs
+      # fine with the privileges it is given.
+      ExecStartPre = "+${
+        pkgs.writeShellScript "magnitude-pre" ''
+          set -eu
+          # 0. Free the card from the other engine first. `machines/services2/llm-node.nix`'s
+          #    `stopUnits` covers the direction where the controller starts a pack and finds
+          #    `magnitude.service`; this is the reverse, and it cannot be a `Conflicts=` line
+          #    because the controller's engine is not a unit — it is a child the controller
+          #    owns and records in `/var/lib/llm-node/state.json`. Measured 2026-12-08, without
+          #    this: both engines resident on one 12 GiB card, 11.1 GiB in use by whichever
+          #    allocated first. `llm-node stop` is the controller's own verb and keeps the
+          #    record of what ran.
+          /run/current-system/sw/bin/llm-node stop >/dev/null 2>&1 || true
+          # The controller's stop settles for a few milliseconds, not seconds; the engine's
+          # VRAM is only released when the process is gone, and a load that races it is the
+          # same out-of-memory as two models. Bounded on purpose.
+          for _ in $(seq 1 40); do
+            /run/current-system/sw/bin/llm-node status 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '"state":"idle"' && break
+            sleep 0.5
+          done
+          # 1. The driver, in the place the engine's RPATH looks (see the header).
+          for rt in ${home}/.magnitude/releases/artifacts/*/linux-x64-gnu/*/*/runtime; do
+            [ -d "$rt" ] || continue
+            ln -sf /run/opengl-driver/lib/*.so* "$rt"/
+          done
+          # 2. The network block: which address, which key, and the door's Host — asserted,
+          #    not templated, because the app owns this file and rewrites it on its own
+          #    updates. A wrong block is corrected here; a right one is left alone.
+          ${pkgs.python3}/bin/python3 - ${lib.escapeShellArg keyPath} <<'PY'
+          import json, pathlib, sys
+          key = pathlib.Path(sys.argv[1]).read_text().strip()
+          cfg = pathlib.Path("/home/leigh-admin/.magnitude/config.json")
+          d = json.loads(cfg.read_text()) if cfg.exists() else {}
+          want = {
+              "enabled": True,
+              "bind": "10.3.1.21",
+              "apiKey": key,
+              "allowedHosts": [
+                  "magnitude.int.leighhack.org",
+                  "10.3.1.21",
+                  "services2",
+                  "services2.int.leighhack.org",
+              ],
+          }
+          net = d.setdefault("network", {})
+          changed = {k: v for k, v in want.items() if net.get(k) != v}
+          if changed:
+              net.update(want)
+              cfg.write_text(json.dumps(d, indent=2))
+              print("magnitude-pre: network block updated:", ", ".join(sorted(changed)))
+          PY
+          chown leigh-admin:users /home/leigh-admin/.magnitude/config.json 2>/dev/null || true
+          chmod 600 /home/leigh-admin/.magnitude/config.json 2>/dev/null || true
+        ''
+      }";
       ExecStart = "${cli} serve";
       # Booted and ready are the same state: ask for the model once the service answers.
       # Bounded, and a failure here leaves the unit running and the journal holding why —
