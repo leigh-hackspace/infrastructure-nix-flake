@@ -158,15 +158,23 @@ in {
       # Booted and ready are the same state: ask for the model once the service answers.
       # Bounded, and a failure here leaves the unit running and the journal holding why —
       # an unbounded wait would be a unit that looks healthy for ever.
+      # Booted and ready are the same state. Two failures this loop exists for, both
+      # measured on 2026-12-08: `magnitude status` answers before the service can accept a
+      # load (so a single call loses the race and the box sits with an unloaded model and a
+      # 200 on `/v1/models`), and `models load` is a *request* to a supervisor that may
+      # still be publishing its own — so the loop asks again and then checks the evidence,
+      # `models list` saying `Loaded`, rather than trusting the call's exit status.
       ExecStartPost = pkgs.writeShellScript "magnitude-load" ''
-        for _ in $(seq 1 90); do
+        for _ in $(seq 1 120); do
           if ${cli} status >/dev/null 2>&1; then
-            ${cli} models load ${lib.escapeShellArg modelId} || true
-            exit 0
+            ${cli} models load ${lib.escapeShellArg modelId} >/dev/null 2>&1 || true
+            if ${cli} models list 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "^Qwen4 35B-A3B.*Loaded"; then
+              exit 0
+            fi
           fi
-          sleep 2
+          sleep 5
         done
-        echo "magnitude-load: the service never answered; the model was not asked for" >&2
+        echo "magnitude-load: the model did not load in 10 minutes; the unit is up and the journal has the engine's own log" >&2
       '';
       Restart = "always";
       RestartSec = 5;
