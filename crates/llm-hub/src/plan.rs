@@ -279,7 +279,16 @@ pub fn unplanned(plans: &[Combo], cards: &[Card]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for card in cards.iter() {
         for m in card.models.iter() {
-            if !plans.iter().any(|c| c.box_id == card.id && c.pack == m.id) {
+            // The same two resolutions `join` makes, or a planned row is also listed as
+            // unplanned: the card a row joins (not always its box) and the engine's name for
+            // the model (not always its pack id). Measured 2026-12-08, the first Magnitude
+            // deploy: `/v1/models` carried `services2/qwen4-35b-a3b-nvfp4` *and*
+            // `services2-magnitude/hf:magnitudedev/…`, and pi offered both.
+            if !plans.iter().any(|c| {
+                let card_id = if c.card.is_empty() { &c.box_id } else { &c.card };
+                let engine_id = if c.model_id.is_empty() { &c.pack } else { &c.model_id };
+                card_id == &card.id && engine_id == &m.id
+            }) {
                 out.push((card.id.clone(), m.id.clone()));
             }
         }
@@ -714,6 +723,23 @@ mod tests {
         assert!(warm.contains("\"reasoning_source\":\"/props chat_template <think>\""), "{warm}");
         assert!(!cold.contains("\"reasoning\""), "the cold row keeps the field out, not a no");
         assert!(cold.contains("\"state\":\"not reported\""), "{cold}");
+    }
+
+    #[test]
+    fn a_row_joined_by_its_card_and_engine_name_is_not_also_listed_as_unplanned() {
+        // The regression this exists for, measured 2026-12-08: services2 answers on two
+        // cards, and its Magnitude row is joined by `card` + `model_id` — the unplanned
+        // pass still compared `box_id`/`pack`, so the same model came back a second time as
+        // `<card>/<model id>` and pi offered a row that only 404s.
+        let mut c = combo("services2/qwen4-35b-a3b-nvfp4", "services2", "qwen4-35b-a3b-nvfp4");
+        c.card = "services2-magnitude".into();
+        c.model_id = "hf:owner/repo/model.gguf".into();
+        let joined = card("services2-magnitude", vec![model("hf:owner/repo/model.gguf", Some(196608), Some(true))]);
+        assert!(unplanned(&vec![c.clone()], &vec![joined]).is_empty());
+        // And the same card with a model no row names is still reported — under-reporting is
+        // the worse error.
+        let other = card("services2-magnitude", vec![model("hf:owner/repo/other.gguf", None, None)]);
+        assert_eq!(unplanned(&vec![c], &vec![other]).len(), 1);
     }
 
     #[test]
