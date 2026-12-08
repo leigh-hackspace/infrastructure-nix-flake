@@ -32,10 +32,21 @@ use common_json as json;
 
 /// The generic pass: resolver and client injected so the test suite runs without dialling anything
 /// (`FakeHttp`/`FakeLlm` in `evidence.rs`/`say.rs`). Production passes `SystemHttp`/`SystemLlm`.
-pub fn run<R: HttpResolver, C: LlmClient>(args: &Args, doc: &Config, resolver: &R, client: &C) -> Result<(), String> {
+pub fn run<R: HttpResolver, C: LlmClient>(
+    args: &Args,
+    doc: &Config,
+    resolver: &R,
+    client: &C,
+) -> Result<(), String> {
     let prev = State::load(args);
     let now = common_ctime::now_unix();
-    let ctx = Ctx { args, doc, prev: &prev, now, resolver };
+    let ctx = Ctx {
+        args,
+        doc,
+        prev: &prev,
+        now,
+        resolver,
+    };
     let reader = Reader::new(&ctx);
     let started = std::time::Instant::now();
 
@@ -61,7 +72,11 @@ pub fn run<R: HttpResolver, C: LlmClient>(args: &Args, doc: &Config, resolver: &
             (Some(v), Some(b)) => v != b,
             _ => false, // nothing to compare against is not a change
         };
-        let state_changed = ctx.prev.finding(&q.id).map(|p| p.state != f.state).unwrap_or(false);
+        let state_changed = ctx
+            .prev
+            .finding(&q.id)
+            .map(|p| p.state != f.state)
+            .unwrap_or(false);
         let changed_this = number_changed || state_changed;
         if q.gate && !changed_this {
             continue; // a change-only question that said the same thing as last night is not a finding
@@ -91,8 +106,18 @@ pub fn run<R: HttpResolver, C: LlmClient>(args: &Args, doc: &Config, resolver: &
 
     // Append tonight's lines *after* the baseline was computed, or tonight is compared with itself.
     for finding in &findings {
-        store::append_line(&args.history, store::HISTORY_PREFIX, now, &finding.to_json())?;
-        store::append_line(&args.journal, store::JOURNAL_PREFIX, now, &finding.to_json())?;
+        store::append_line(
+            &args.history,
+            store::HISTORY_PREFIX,
+            now,
+            &finding.to_json(),
+        )?;
+        store::append_line(
+            &args.journal,
+            store::JOURNAL_PREFIX,
+            now,
+            &finding.to_json(),
+        )?;
     }
 
     // The call counter is read *before* the call, not after it: the pass has one call because the
@@ -102,7 +127,11 @@ pub fn run<R: HttpResolver, C: LlmClient>(args: &Args, doc: &Config, resolver: &
     let reason = if args.no_llm {
         "no model was dialled: --no-llm, so the deterministic half only".to_string()
     } else if llm_calls >= say::calls_allowed(args, doc) {
-        format!("no model was dialled: the budget is {} call(s) and {} were spent", say::calls_allowed(args, doc), llm_calls)
+        format!(
+            "no model was dialled: the budget is {} call(s) and {} were spent",
+            say::calls_allowed(args, doc),
+            llm_calls
+        )
     } else {
         "no model was dialled: the change gate, nothing moved since last night".to_string()
     };
@@ -111,64 +140,85 @@ pub fn run<R: HttpResolver, C: LlmClient>(args: &Args, doc: &Config, resolver: &
         let prompt_str = say::prompt(doc, &prev, &findings, true);
         let called_unix = common_ctime::now_unix();
         let call_started = std::time::Instant::now();
-        // Discovery: the model is what `GET {base}/models` says at run time — no model id written here.
+        // The endpoint is asked whether it is up before the one call is spent, but the model the
+        // narrative records is the key the *flake declared* — see `Config::model`. `discover()`'s
+        // `first()` was the model on the old per-engine `agentOrder`, where each box answers one
+        // pack; on the hub it is whichever row `/v1/models` happens to list first, so recording it
+        // would credit a card nobody chose to the report the change gate compares night to night.
         let base = doc.bases.first().cloned().unwrap_or_default();
-        match client.discover(args, &base) {
-            Ok(model) => {
-                let body = json::emit(
-                    &json::object(vec![
-                        (
-                            "messages".into(),
-                            json::array(vec![
-                                json::object(vec![
+        // The key is checked here rather than at `load`: the deterministic half needs no model, so
+        // an empty key must not kill the pass — and the hub 404s a name it cannot route, so
+        // dialling with none would let *it* choose the card the report is attributed to.
+        if doc.model.is_empty() {
+            let mut no_model = say::deterministic(&findings, "no model key declared");
+            no_model.error = "model: empty — the hub needs a qualified <box>/<pack> key from common/llm-plans.nix to route".to_string();
+            no_model.prompt_version = doc.budget.prompt_version.clone();
+            no_model.route = doc.agent_order.first().cloned().unwrap_or_default();
+            no_model
+        } else {
+            match client.discover(args, &base) {
+                Ok(_) => {
+                    let body = json::emit(
+                        &json::object(vec![
+                            ("model".into(), json::string(doc.model.clone())),
+                            (
+                                "messages".into(),
+                                json::array(vec![json::object(vec![
                                     ("role".into(), json::string("user")),
                                     ("content".into(), json::string(json::quoted(&prompt_str))),
-                                ])
-                            ])
-                        ),
-                        ("max_tokens".into(), json::number_from_int(say::tokens_allowed(args, doc))),
-                    ]),
-                    0,
-                );
-                match client.chat(args, &base, &body) {
-                    Ok(text) => {
-                        llm_calls += 1; // spent, and the guard above is what makes the second round impossible
-                        let (fs, obs, props) = say::parse_reply(&text);
-                        let narrative_record = Narrative {
-                            summary: text.lines().next().unwrap_or("").to_string(),
-                            findings: fs,
-                            observations: obs,
-                            proposals: props,
-                            model: model.clone(), // the hub reported it, not a value the document declares
-                            route: doc.agent_order.first().cloned().unwrap_or_default(),
-                            prompt_version: doc.budget.prompt_version.clone(),
-                            called_unix,
-                            elapsed_ms: call_started.elapsed().as_millis(),
-                            tokens: 0, // no token count here: plain text contract, not JSON usage fields
-                            error: String::new(),
-                        };
-                        narrative_record
-                    }
-                    Err(e) => {
-                        let mut fallback = say::deterministic(&findings, "the model was called and failed");
-                        fallback.error = e;
-                        fallback.called_unix = called_unix;
-                        fallback.elapsed_ms = call_started.elapsed().as_millis();
-                        fallback.prompt_version = doc.budget.prompt_version.clone();
-                        // The failed call named no model: recorded as empty, never a guess at the route's id.
-                        fallback.model = String::new();
-                        fallback.route = doc.agent_order.first().cloned().unwrap_or_default();
-                        fallback
+                                ])]),
+                            ),
+                            (
+                                "max_tokens".into(),
+                                json::number_from_int(say::tokens_allowed(args, doc)),
+                            ),
+                        ]),
+                        0,
+                    );
+                    match client.chat(args, &base, &body) {
+                        Ok(text) => {
+                            llm_calls += 1; // spent, and the guard above is what makes the second round impossible
+                            let (fs, obs, props) = say::parse_reply(&text);
+                            let narrative_record = Narrative {
+                                summary: text.lines().next().unwrap_or("").to_string(),
+                                findings: fs,
+                                observations: obs,
+                                proposals: props,
+                                // The declared key, not `discover()`'s `first()`: this is the model the
+                                // pass *asked for*, and provenance naming a card the hub happened to
+                                // list first would attribute a narrative to a decision nobody made.
+                                model: doc.model.clone(),
+                                route: doc.agent_order.first().cloned().unwrap_or_default(),
+                                prompt_version: doc.budget.prompt_version.clone(),
+                                called_unix,
+                                elapsed_ms: call_started.elapsed().as_millis(),
+                                tokens: 0, // no token count here: plain text contract, not JSON usage fields
+                                error: String::new(),
+                            };
+                            narrative_record
+                        }
+                        Err(e) => {
+                            let mut fallback =
+                                say::deterministic(&findings, "the model was called and failed");
+                            fallback.error = e;
+                            fallback.called_unix = called_unix;
+                            fallback.elapsed_ms = call_started.elapsed().as_millis();
+                            fallback.prompt_version = doc.budget.prompt_version.clone();
+                            // The failed call named no model: recorded as empty, never a guess at the route's id.
+                            fallback.model = String::new();
+                            fallback.route = doc.agent_order.first().cloned().unwrap_or_default();
+                            fallback
+                        }
                     }
                 }
-            }
-            Err(e) => {
-                let mut discovery_fail = say::deterministic(&findings, "discovery failed");
-                discovery_fail.error = e;
-                discovery_fail.prompt_version = doc.budget.prompt_version.clone();
-                discovery_fail.model = String::new();
-                discovery_fail.route = doc.agent_order.first().cloned().unwrap_or_default();
-                discovery_fail
+                Err(e) => {
+                    let mut discovery_fail = say::deterministic(&findings, "discovery failed");
+                    discovery_fail.error = e;
+                    discovery_fail.prompt_version = doc.budget.prompt_version.clone();
+                    discovery_fail.model = String::new();
+                    discovery_fail.route = doc.agent_order.first().cloned().unwrap_or_default();
+                    discovery_fail
+                }
             }
         }
     } else {
@@ -178,7 +228,12 @@ pub fn run<R: HttpResolver, C: LlmClient>(args: &Args, doc: &Config, resolver: &
     // The narrative is a record, not only prose: the page reads the journal line, so the model's
     // findings, observations and proposals survive the night. A report alone would be the only place
     // they exist, and a report is the first line of a file a person chose to open.
-    store::append_line(&args.journal, store::JOURNAL_PREFIX, now, &narrative.to_json())?;
+    store::append_line(
+        &args.journal,
+        store::JOURNAL_PREFIX,
+        now,
+        &narrative.to_json(),
+    )?;
 
     progress.phase = "write".to_string();
     progress.findings = findings.len() as u64;
@@ -229,7 +284,12 @@ mod tests {
     fn run_dir(name: &str, force_llm: bool) -> Args {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = format!("/tmp/audit-{}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed), name);
+        let dir = format!(
+            "/tmp/audit-{}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed),
+            name
+        );
         for sub in ["", "/history", "/journal", "/reports"] {
             std::fs::create_dir_all(format!("{}{}", dir, sub)).unwrap();
         }
@@ -263,7 +323,7 @@ mod tests {
         let args = run_dir("pass", true);
         std::fs::write(
             &args.config,
-            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"strata\"],\"bases\":[\"https://fake.int/v1\"],\"questions\":[{\"id\":\"disk\",\"scheme\":\"http\",\"url\":\"http://localhost:9633/metrics\",\"severity\":\"warn\",\"gate\":false,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
+            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"llm-hub\"],\"bases\":[\"https://llm.int.leighhack.org/v1\"],\"model\":\"services2/qwen4-35b-a3b-compact\",\"questions\":[{\"id\":\"disk\",\"scheme\":\"http\",\"url\":\"http://localhost:9633/metrics\",\"severity\":\"warn\",\"gate\":false,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
         )
         .unwrap();
         // The gate would keep the model out on a first night (nothing to compare with), so the test
@@ -272,18 +332,38 @@ mod tests {
         let resolver = FakeHttp;
         let client = FakeLlm;
         let result = run::<FakeHttp, FakeLlm>(&args, &doc, &resolver, &client);
-        assert!(result.is_ok(), "the deterministic half plus fake narrative wrote its files cleanly");
+        assert!(
+            result.is_ok(),
+            "the deterministic half plus fake narrative wrote its files cleanly"
+        );
 
         // Read the pass back through the same files the page reads, not through the return value.
         let state = State::load(&args);
         assert_eq!(state.findings.len(), 1, "the question was reported");
         assert_eq!(state.pass.llm_calls, 1);
-        assert!(state.pass.llm_calls <= say::calls_allowed(&args, &doc), "the cap is one call and the pass spent one");
+        assert!(
+            state.pass.llm_calls <= say::calls_allowed(&args, &doc),
+            "the cap is one call and the pass spent one"
+        );
         let narrative = Narrative::read(&args);
-        assert_eq!(narrative.model, "fake-model");
-        assert_eq!(narrative.observations.len(), 1, "the journal line is what the page reads");
-        assert_eq!(narrative.proposals.len(), 1, "a proposal is recorded, never obeyed");
-        assert!(std::fs::metadata(store::report_path(&args.reports, &common_ctime::epoch_date(common_ctime::now_unix()))).is_ok());
+        // The declared key, not `FakeLlm::discover`'s "fake-model": the recorded model is the one
+        // the pass asked the hub for, so provenance names a decision rather than a list position.
+        assert_eq!(narrative.model, "services2/qwen4-35b-a3b-compact");
+        assert_eq!(
+            narrative.observations.len(),
+            1,
+            "the journal line is what the page reads"
+        );
+        assert_eq!(
+            narrative.proposals.len(),
+            1,
+            "a proposal is recorded, never obeyed"
+        );
+        assert!(std::fs::metadata(store::report_path(
+            &args.reports,
+            &common_ctime::epoch_date(common_ctime::now_unix())
+        ))
+        .is_ok());
     }
 
     #[test]
@@ -293,7 +373,7 @@ mod tests {
         let args = run_dir("gate", false);
         std::fs::write(
             &args.config,
-            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[],\"bases\":[],\"questions\":[{\"id\":\"q\",\"scheme\":\"http\",\"url\":\"http://localhost:9100/metrics\",\"severity\":\"info\",\"gate\":true,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
+            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[],\"bases\":[],\"model\":\"\",\"questions\":[{\"id\":\"q\",\"scheme\":\"http\",\"url\":\"http://localhost:9100/metrics\",\"severity\":\"info\",\"gate\":true,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
         )
         .unwrap();
         let doc = Config::load(&args).unwrap();
@@ -304,8 +384,14 @@ mod tests {
         let result = run::<FakeHttp, FakeLlm>(&args, &doc, &resolver, &client);
         assert!(result.is_ok());
         let state = State::load(&args);
-        assert!(state.findings.is_empty(), "an unchanged gate question is not a finding");
-        assert_eq!(state.pass.llm_calls, 0, "the gate, not the budget, kept the model out");
+        assert!(
+            state.findings.is_empty(),
+            "an unchanged gate question is not a finding"
+        );
+        assert_eq!(
+            state.pass.llm_calls, 0,
+            "the gate, not the budget, kept the model out"
+        );
     }
 
     #[test]
@@ -317,7 +403,7 @@ mod tests {
         let args = run_dir("state-word", false);
         std::fs::write(
             &args.config,
-            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[],\"bases\":[],\"questions\":[{\"id\":\"pin\",\"scheme\":\"file\",\"url\":\"file:///etc/ssh/night-audit-missing-pin\",\"severity\":\"error\",\"gate\":true,\"cmp\":\"eq\",\"threshold\":0.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
+            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"llm-hub\"],\"bases\":[\"https://llm.int.leighhack.org/v1\"],\"model\":\"services2/qwen4-35b-a3b-compact\",\"questions\":[{\"id\":\"pin\",\"scheme\":\"file\",\"url\":\"file:///etc/ssh/night-audit-missing-pin\",\"severity\":\"error\",\"gate\":true,\"cmp\":\"eq\",\"threshold\":0.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
         )
         .unwrap();
         std::fs::write(
@@ -331,9 +417,22 @@ mod tests {
         let result = run::<FakeHttp, FakeLlm>(&args, &doc, &resolver, &client);
         assert!(result.is_ok());
         let state = State::load(&args);
-        assert_eq!(state.findings.len(), 1, "the state word moved, so it is a finding");
-        assert_eq!(state.findings[0].state, "unknown", "a missing file is `unknown`, not `quiet`");
-        assert!(state.findings[0].changed, "and the record says which kind of change it was");
-        assert_eq!(state.pass.llm_calls, 1, "a change the gate can see dials the model");
+        assert_eq!(
+            state.findings.len(),
+            1,
+            "the state word moved, so it is a finding"
+        );
+        assert_eq!(
+            state.findings[0].state, "unknown",
+            "a missing file is `unknown`, not `quiet`"
+        );
+        assert!(
+            state.findings[0].changed,
+            "and the record says which kind of change it was"
+        );
+        assert_eq!(
+            state.pass.llm_calls, 1,
+            "a change the gate can see dials the model"
+        );
     }
 }

@@ -31,9 +31,12 @@
 #   * `labels` — the label the series is keyed by. Matching is a subset test in
 #     `crates/common-rs/prom`, so a row that names `device` still reads the series when the exporter
 #     arrives with labels the row did not name.
-#   * `agentOrder` / `bases` — `common/llm-endpoints.nix` verbatim. No model id appears here:
-#     `docs/pi-agent-models.md`'s rule is that models are discovered, so the pass asks
-#     `GET {base}/models` and records what it was told.
+#   * `agentOrder` / `bases` — one row, `llm-hub`, whose `baseUrl` is `common/llm-endpoints.nix`
+#     verbatim. The pass dials the hub rather than walking the per-engine `agentOrder`, because a
+#     harness that picks the model for the task needs one address to name it at; see `model`.
+#   * `model` — a qualified `<box>/<pack>` **menu key** from `common/llm-plans.nix`, never a model
+#     id: the guard proves the pack is in that box's own pack file, and the engine still owns what
+#     it reports on `/v1/models` (`docs/pi-agent-models.md`).
 #   * `severities` / `cmps` / `budget` — the pass's bounds, decided here because a bound the crate
 #     invented is a bound nobody decided, and `crates/night-audit/src/config.rs` refuses a row outside
 #     them at load.
@@ -51,6 +54,7 @@
   hosts,
   vlans,
   endpoints,
+  plans,
   sshKeys,
   hostname,
 }: let
@@ -142,13 +146,57 @@
   ];
 
   questionUrls = map (q: q.url) questions;
+
+  # The model, as a **menu key** — `services2/qwen4-35b-a3b-compact`, the fast qwen4: services2's
+  # CUDA/sm_86 engine answers `qwen4-35b-a3b-compact` at 262,144 context (`https://llm.int…/v1/models`
+  # → 200 unkeyed on the LAN; its public twin `llm.leighhack.org` answers 401 without the key, so the
+  # `*.int` row is the only one this pass can dial at all), while the same family on
+  # services4 is `iq1s` at 8,192 and ~3.8 tok/s, and the same string on aibox is the `ultra` pack.
+  # So the box half is the whole of the choice, and it is the reason this is not a model id:
+  # `common/llm-plans.nix`'s header says “**Never a model id** … The one exception is `pack` … it
+  # is the *join key* the box's own pack file uses”, and `common/check-llm-plans.nix` refuses a
+  # row whose pack is not in that file — the assertion `machines/gw/llm-hub.nix` already carries
+  # as its own module assertion. Naming the row is therefore a guarded decision, not the
+  # hand-copied id `docs/pi-agent-models.md` records as deleted; the id itself stays the engine's
+  # to state, and the hub translates the key into a card switch before it forwards.
+  #
+  # Bound in the `let` (not the result attrset) so the `assert` below can name it — a sibling
+  # attribute is not in scope inside its own attrset — and the key is checked against `plans.order`
+  # rather than trusted: a rename in `common/llm-plans.nix` fails the evaluation here, not the
+  # 03:19 pass, where the change gate would report a narrative that never happened as "nothing
+  # moved".
+  modelKey = "services2/qwen4-35b-a3b-compact";
+
+  hubId = "llm-hub";
 in {
   inherit severities cmps budget questions questionUrls pinPath pinCount;
   hostname = hostname;
   networks = TABLES.localPrefixes vlans;
-  # `agentOrder` and the per-row `baseUrl`, verbatim from `common/llm-endpoints.nix`: the helper is
-  # the only place both consumers read them, and no model id is spelled here (rule: models are
-  # discovered at run time, `docs/pi-agent-models.md`).
-  bases = map (id: endpoints.endpoints.${id}.baseUrl) endpoints.agentOrder;
-  agentOrder = endpoints.agentOrder;
+
+  # One endpoint, and it is the hub: `common/llm-endpoints.nix`'s `llm-hub` row is `crates/llm-hub`
+  # on `gw`, whose menu rows *are* the engines, so one OpenAI-shaped URL reaches every in-network
+  # card. This is a deliberate departure from `agentOrder` — the pass no longer walks a failover
+  # list, it dials one address — and the `agent = false` flag on that row is the argument against
+  # it, written for `slack-agent`: the hub refuses a **bare** name that two boxes answer (“a 404
+  # naming both”, `docs/llm-hub.md` §8), which matters to a consumer whose whole design is taking
+  # the first answer. The pass is not such a consumer any more: it sends the *qualified* id below,
+  # which `crates/llm-hub/src/plan.rs` calls “the only form this endpoint accepts as unambiguous”,
+  # so nothing is chosen for it and the row's objection does not apply. A second base would be a
+  # failover arm with no ordering decision behind it, so the list has exactly one entry and
+  # `./check-audit-questions.nix` refuses more.
+  # One endpoint, and it is the hub: `common/llm-endpoints.nix`'s `llm-hub` row is `crates/llm-hub`
+  # on `gw`, whose menu rows *are* the engines, so one OpenAI-shaped URL reaches every in-network
+  # card. This is a deliberate departure from `agentOrder` — the pass no longer walks a failover
+  # list, it dials one address — and the `agent = false` flag on that row is the argument against
+  # it, written for `slack-agent`: the hub refuses a **bare** name that two boxes answer (“a 404
+  # naming both”, `docs/llm-hub.md` §8), which matters to a consumer whose whole design is taking
+  # the first answer. The pass is not such a consumer any more: it sends the *qualified* id below,
+  # which `crates/llm-hub/src/plan.rs` calls “the only form this endpoint accepts as unambiguous”,
+  # so nothing is chosen for it and the row's objection does not apply. A second base would be a
+  # failover arm with no ordering decision behind it, so the list has exactly one entry and
+  # `./check-audit-questions.nix` refuses more.
+  model = assert builtins.elem modelKey plans.order; modelKey;
+
+  bases = [endpoints.endpoints.${hubId}.baseUrl];
+  agentOrder = [hubId];
 }

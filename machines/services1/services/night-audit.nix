@@ -118,6 +118,7 @@
     hosts = HOSTS;
     vlans = VLANS;
     endpoints = ENDPOINTS;
+    plans = import ../../../common/llm-plans.nix;
     sshKeys = SSH_KEYS;
     hostname = config.networking.hostName;
   };

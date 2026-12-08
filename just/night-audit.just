@@ -38,6 +38,7 @@ audit-plan machine="services1":
         hosts = h;
         vlans = import ./common/vlans.nix;
         endpoints = import ./common/llm-endpoints.nix;
+        plans = import ./common/llm-plans.nix;
         sshKeys = import ./common/ssh-known-hosts.nix;
         hostname = "services1";
       }

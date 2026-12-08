@@ -6,9 +6,12 @@
 //!     saving; it is the reason the report stays readable. A nightly agent that narrates an unchanged
 //!     box produces a page nobody reads, and a page nobody reads is the same as no page. `--force-llm`
 //!     overrides it when you want to see the prompt.
-//!   * **capability-matched selection.** The route order comes from `common/llm-endpoints.nix` verbatim
-//!     (`config.rs` holds it), and no model id is written in this crate — the model is the one the hub
-//!     reports, discovered on the pass via `GET {base}/models` (`docs/pi-agent-models.md`).
+//!   * **a declared model, asked for by name.** The base URL comes from `common/llm-endpoints.nix`
+//!     verbatim and the model from `common/llm-plans.nix`'s menu (`config.rs` holds both), so the
+//!     pass sends `{"model": "<box>/<pack>"}` to the hub rather than accepting whichever row its
+//!     `/v1/models` lists first. The key is a guarded row, not a copied id: `check-llm-plans.nix`
+//!     proves the pack is in that box's own pack file, and the engine still owns what it reports
+//!     (`docs/pi-agent-models.md`).
 //!   * **the prompt version rides on the output.** Every narrative records model, route, prompt
 //!     version, call time and elapsed milliseconds, so a change in wording can be compared with the
 //!     reports it produced. `parse_reply` can only produce a *finding* line; there is no action table
@@ -45,7 +48,10 @@ impl LlmClient for SystemLlm {
             Some(e) => Err(e),
             None => {
                 let models = llm::models_from(&f.body);
-                models.first().map(|m| m.id.clone()).ok_or_else(|| "no model reported".to_string())
+                models
+                    .first()
+                    .map(|m| m.id.clone())
+                    .ok_or_else(|| "no model reported".to_string())
             }
         }
     }
@@ -58,7 +64,8 @@ impl LlmClient for SystemLlm {
             None => {
                 // Parse the reply text out of the JSON body via the shared Json methods, without
                 // touching enum variants: choices → first element → message → content → string.
-                let doc = json::parse(&f.body).map_err(|e| format!("reply body is not JSON: {}", e))?;
+                let doc =
+                    json::parse(&f.body).map_err(|e| format!("reply body is not JSON: {}", e))?;
                 doc.get("choices")
                     .and_then(|j| j.as_array())
                     .and_then(|a| a.first())
@@ -183,9 +190,19 @@ pub fn parse_reply(text: &str) -> (Findings, Observations, Proposals) {
         // Split on the first colon: a prefix names the kind, the rest is the detail.
         if let Some((kind, detail)) = trimmed.split_once(':') {
             match kind.trim() {
-                "finding" => findings.push((detail.trim().to_string(), util::one_line(detail, 120))),
-                "observation" => observations.push((detail.trim().to_string(), util::one_line(detail, 120), String::new())),
-                "proposal" => proposals.push((detail.trim().to_string(), util::one_line(detail, 120), String::new())),
+                "finding" => {
+                    findings.push((detail.trim().to_string(), util::one_line(detail, 120)))
+                }
+                "observation" => observations.push((
+                    detail.trim().to_string(),
+                    util::one_line(detail, 120),
+                    String::new(),
+                )),
+                "proposal" => proposals.push((
+                    detail.trim().to_string(),
+                    util::one_line(detail, 120),
+                    String::new(),
+                )),
                 _ => {} // a line with no recognised kind is not parsed; it stays in the raw text
             }
         }
@@ -256,7 +273,16 @@ mod tests {
     #[test]
     fn change_gate_refuses_a_model_when_nothing_moved() {
         let args = default_args();
-        let doc = Config { budget: Budget { max_llm_calls: 1, max_tokens: 3000, prompt_version: String::new(), llm_timeout_s: 15, http_timeout_s: 3 }, ..Config::default() };
+        let doc = Config {
+            budget: Budget {
+                max_llm_calls: 1,
+                max_tokens: 3000,
+                prompt_version: String::new(),
+                llm_timeout_s: 15,
+                http_timeout_s: 3,
+            },
+            ..Config::default()
+        };
         assert!(!should_call(&args, &doc, false, 0)); // nothing changed, so no model is dialled
         assert!(should_call(&args, &doc, true, 0)); // something moved
     }
@@ -266,7 +292,16 @@ mod tests {
         // The cap is checked before the call, so a pass that has already spent its call answers with
         // the deterministic half and says which of the two it is.
         let args = default_args();
-        let doc = Config { budget: Budget { max_llm_calls: 1, max_tokens: 3000, prompt_version: String::new(), llm_timeout_s: 15, http_timeout_s: 3 }, ..Config::default() };
+        let doc = Config {
+            budget: Budget {
+                max_llm_calls: 1,
+                max_tokens: 3000,
+                prompt_version: String::new(),
+                llm_timeout_s: 15,
+                http_timeout_s: 3,
+            },
+            ..Config::default()
+        };
         assert!(should_call(&args, &doc, true, 0));
         assert!(!should_call(&args, &doc, true, 1)); // the one call is spent
         assert_eq!(calls_allowed(&args, &doc), 1);
@@ -284,7 +319,16 @@ mod tests {
         let mut args = default_args();
         // `--force-llm` overrides the gate, not the budget: a document that declares no calls is not
         // made dialable by a flag, so the document here has to carry the one call the flag spends.
-        let doc = Config { budget: Budget { max_llm_calls: 1, max_tokens: 3000, prompt_version: String::new(), llm_timeout_s: 15, http_timeout_s: 3 }, ..Config::default() };
+        let doc = Config {
+            budget: Budget {
+                max_llm_calls: 1,
+                max_tokens: 3000,
+                prompt_version: String::new(),
+                llm_timeout_s: 15,
+                http_timeout_s: 3,
+            },
+            ..Config::default()
+        };
         args.force_llm = true; // overrides the gate so a prompt can be read
         assert!(should_call(&args, &doc, false, 0));
 
@@ -309,12 +353,23 @@ mod tests {
         // evidence for it, so the prompt carries last night's answer rather than only tonight's.
         let doc = Config {
             hostname: "services1".to_string(),
-            budget: Budget { prompt_version: "night-audit/1".to_string(), ..Budget::default() },
+            budget: Budget {
+                prompt_version: "night-audit/1".to_string(),
+                ..Budget::default()
+            },
             ..Config::default()
         };
         let mut prev = State::default();
-        prev.findings.push(Finding { question: "disk".to_string(), state: "quiet".to_string(), ..Finding::default() });
-        let finding = Finding { question: "disk".to_string(), state: "unknown".to_string(), ..Finding::default() };
+        prev.findings.push(Finding {
+            question: "disk".to_string(),
+            state: "quiet".to_string(),
+            ..Finding::default()
+        });
+        let finding = Finding {
+            question: "disk".to_string(),
+            state: "unknown".to_string(),
+            ..Finding::default()
+        };
         let p = prompt(&doc, &prev, &[finding], true);
         assert!(p.contains("last night quiet"), "{p}");
     }

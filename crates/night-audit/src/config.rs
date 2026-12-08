@@ -61,6 +61,19 @@ pub struct Config {
     pub agent_order: Vec<String>,
     /// One base URL per row in `agent_order`, also verbatim.
     pub bases: Vec<String>,
+    /// The qualified `<box>/<pack>` **menu key** the pass asks the hub for, from
+    /// `common/llm-plans.nix`'s `order` — a guarded row, never a copied model id
+    /// (`common/night-audit-questions.nix`'s `model` states why, and
+    /// `common/check-audit-questions.nix` refuses a key the menu does not have).
+    ///
+    /// Absent is an empty string and **not** a load finding: the deterministic half — gather,
+    /// compare, baseline, gate — needs no model, and `load` refusing the whole document over a
+    /// field only the call path reads would make the two halves inseparable (`README.md`: "the
+    /// contract is what makes the two halves separable"). The call path is where an empty key is
+    /// refused, as an error on the narrative rather than a dead pass: `pass.rs` will not send a
+    /// body the hub cannot route, because dialling the hub with no `model` lets *it* pick the card
+    /// — the lottery this field exists to end.
+    pub model: String,
     pub questions: Vec<Question>,
     pub budget: Budget,
 }
@@ -68,135 +81,195 @@ pub struct Config {
 impl Config {
     /// Load the config document from a path, refusing malformed fields rather than guessing defaults.
     pub fn load(args: &Args) -> Result<Config, String> {
-    let text = std::fs::read_to_string(&args.config)
-        .map_err(|e| format!("cannot read {} : {}", args.config, e))?;
-    let doc = json::parse(&text).map_err(|e| format!("{} is not JSON: {}", args.config, e))?;
-    let mut findings = Vec::new();
+        let text = std::fs::read_to_string(&args.config)
+            .map_err(|e| format!("cannot read {} : {}", args.config, e))?;
+        let doc = json::parse(&text).map_err(|e| format!("{} is not JSON: {}", args.config, e))?;
+        let mut findings = Vec::new();
 
-    let version = match doc.get("version").and_then(|j| j.as_u64()) {
-        Some(v) => v,
-        None => {
-            findings.push("version: absent".to_string());
-            1
-        }
-    };
-    let hostname = match doc.get("hostname").and_then(|j| j.as_str()) {
-        Some(s) => s.to_string(),
-        None => {
-            findings.push("hostname: absent".to_string());
-            String::new()
-        }
-    };
-    let agent_order = match doc.get("agentOrder").and_then(|j| j.as_array()) {
-        Some(a) => a.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect(),
-        None => {
-            findings.push("agentOrder: absent".to_string());
-            Vec::new()
-        }
-    };
-    let bases = match doc.get("bases").and_then(|j| j.as_array()) {
-        Some(a) => a.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect(),
-        None => {
-            findings.push("bases: absent".to_string());
-            Vec::new()
-        }
-    };
-    let questions = match doc.get("questions").and_then(|j| j.as_array()) {
-        Some(a) => {
-            let mut rows = Vec::new();
-            for (i, v) in a.iter().enumerate() {
-                let q = Question {
-                    id: v.get("id").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-                    scheme: v.get("scheme").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-                    url: v.get("url").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-                    metric: v.get("metric").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-                    labels: match v.get("labels").and_then(|j| j.as_object()) {
-                        Some(o) => o.iter().map(|(k, val)| (k.clone(), val.as_str().unwrap_or("").to_string())).collect(),
-                        None => std::collections::BTreeMap::new(),
-                    },
-                    severity: v.get("severity").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-                    gate: v.get("gate").and_then(|j| j.as_bool()).unwrap_or(false),
-                    cmp: v.get("cmp").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-                    threshold: v.get("threshold").and_then(|j| j.as_f64()).unwrap_or(0.0),
-                    note: v.get("note").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-                };
-                // Every finding names the row by position: a table with forty rows and a complaint that
-                // says only "cmp" cannot be fixed by the person reading the error.
-                if q.id.is_empty() {
-                    findings.push(format!("questions[{i}].id: empty"));
-                } else if rows.iter().any(|p: &Question| p.id == q.id) {
-                    // `store.rs`'s `State::finding` answers a question by id, so a repeated id makes the
-                    // change rule read the wrong night.
-                    findings.push(format!("questions[{i}].id: {} is already a row", q.id));
-                }
-                // A label with no series is a label nothing can match, and a `metric` on a row the
-                // reader reads as a file or as itself is a field that can never be applied.
-                if !q.labels.is_empty() && q.metric.is_empty() {
-                    findings.push(format!("questions[{i}].labels: declared with no metric, so nothing can match them"));
-                }
-                if !q.metric.is_empty() && q.scheme != "http" {
-                    findings.push(format!("questions[{i}].metric: a {scheme} row is read as a body, not as an exposition", scheme = q.scheme));
-                }
-                if !SCHEMES.contains(&q.scheme.as_str()) {
-                    findings.push(format!("questions[{i}].scheme: {} has no case in `evidence.rs`", q.scheme));
-                }
-                if !CMPS.contains(&q.cmp.as_str()) {
-                    findings.push(format!("questions[{i}].cmp: {} is not one of lt/eq/gt", q.cmp));
-                }
-                if !SEVERITIES.contains(&q.severity.as_str()) {
-                    findings.push(format!("questions[{i}].severity: {} is not in the table's list", q.severity));
-                }
-                // A row with no source can only answer about itself, and only one scheme is about the
-                // crate: every other row has to name where the fact lives.
-                if q.url.is_empty() && q.scheme != "self" {
-                    findings.push(format!("questions[{i}].url: empty, so this row can only answer `unknown`"));
-                }
-                rows.push(q);
+        let version = match doc.get("version").and_then(|j| j.as_u64()) {
+            Some(v) => v,
+            None => {
+                findings.push("version: absent".to_string());
+                1
             }
-            rows
-        }
-        None => {
-            findings.push("questions: absent".to_string());
-            Vec::new()
-        }
-    };
-    let budget = match doc.get("budget").and_then(|j| j.as_object()) {
-        Some(o) => Budget {
-            max_llm_calls: o.get("maxLlmCalls").and_then(|j| j.as_u64()).unwrap_or(1),
-            max_tokens: o.get("maxTokens").and_then(|j| j.as_u64()).unwrap_or(3000),
-            prompt_version: o.get("promptVersion").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-            llm_timeout_s: o.get("llmTimeoutS").and_then(|j| j.as_u64()).unwrap_or(15),
-            http_timeout_s: o.get("httpTimeoutS").and_then(|j| j.as_u64()).unwrap_or(3),
-        },
-        None => {
-            findings.push("budget: absent".to_string());
-            Budget {
-                max_llm_calls: 1,
-                max_tokens: 3000,
-                prompt_version: String::new(),
-                llm_timeout_s: 15,
-                http_timeout_s: 3,
+        };
+        let hostname = match doc.get("hostname").and_then(|j| j.as_str()) {
+            Some(s) => s.to_string(),
+            None => {
+                findings.push("hostname: absent".to_string());
+                String::new()
             }
-        }
-    };
+        };
+        let agent_order = match doc.get("agentOrder").and_then(|j| j.as_array()) {
+            Some(a) => a
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.to_string())
+                .collect(),
+            None => {
+                findings.push("agentOrder: absent".to_string());
+                Vec::new()
+            }
+        };
+        let bases = match doc.get("bases").and_then(|j| j.as_array()) {
+            Some(a) => a
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.to_string())
+                .collect(),
+            None => {
+                findings.push("bases: absent".to_string());
+                Vec::new()
+            }
+        };
+        let model = doc
+            .get("model")
+            .and_then(|j| j.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let questions = match doc.get("questions").and_then(|j| j.as_array()) {
+            Some(a) => {
+                let mut rows = Vec::new();
+                for (i, v) in a.iter().enumerate() {
+                    let q = Question {
+                        id: v
+                            .get("id")
+                            .and_then(|j| j.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_default(),
+                        scheme: v
+                            .get("scheme")
+                            .and_then(|j| j.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_default(),
+                        url: v
+                            .get("url")
+                            .and_then(|j| j.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_default(),
+                        metric: v
+                            .get("metric")
+                            .and_then(|j| j.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_default(),
+                        labels: match v.get("labels").and_then(|j| j.as_object()) {
+                            Some(o) => o
+                                .iter()
+                                .map(|(k, val)| (k.clone(), val.as_str().unwrap_or("").to_string()))
+                                .collect(),
+                            None => std::collections::BTreeMap::new(),
+                        },
+                        severity: v
+                            .get("severity")
+                            .and_then(|j| j.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_default(),
+                        gate: v.get("gate").and_then(|j| j.as_bool()).unwrap_or(false),
+                        cmp: v
+                            .get("cmp")
+                            .and_then(|j| j.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_default(),
+                        threshold: v.get("threshold").and_then(|j| j.as_f64()).unwrap_or(0.0),
+                        note: v
+                            .get("note")
+                            .and_then(|j| j.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_default(),
+                    };
+                    // Every finding names the row by position: a table with forty rows and a complaint that
+                    // says only "cmp" cannot be fixed by the person reading the error.
+                    if q.id.is_empty() {
+                        findings.push(format!("questions[{i}].id: empty"));
+                    } else if rows.iter().any(|p: &Question| p.id == q.id) {
+                        // `store.rs`'s `State::finding` answers a question by id, so a repeated id makes the
+                        // change rule read the wrong night.
+                        findings.push(format!("questions[{i}].id: {} is already a row", q.id));
+                    }
+                    // A label with no series is a label nothing can match, and a `metric` on a row the
+                    // reader reads as a file or as itself is a field that can never be applied.
+                    if !q.labels.is_empty() && q.metric.is_empty() {
+                        findings.push(format!("questions[{i}].labels: declared with no metric, so nothing can match them"));
+                    }
+                    if !q.metric.is_empty() && q.scheme != "http" {
+                        findings.push(format!("questions[{i}].metric: a {scheme} row is read as a body, not as an exposition", scheme = q.scheme));
+                    }
+                    if !SCHEMES.contains(&q.scheme.as_str()) {
+                        findings.push(format!(
+                            "questions[{i}].scheme: {} has no case in `evidence.rs`",
+                            q.scheme
+                        ));
+                    }
+                    if !CMPS.contains(&q.cmp.as_str()) {
+                        findings.push(format!(
+                            "questions[{i}].cmp: {} is not one of lt/eq/gt",
+                            q.cmp
+                        ));
+                    }
+                    if !SEVERITIES.contains(&q.severity.as_str()) {
+                        findings.push(format!(
+                            "questions[{i}].severity: {} is not in the table's list",
+                            q.severity
+                        ));
+                    }
+                    // A row with no source can only answer about itself, and only one scheme is about the
+                    // crate: every other row has to name where the fact lives.
+                    if q.url.is_empty() && q.scheme != "self" {
+                        findings.push(format!(
+                            "questions[{i}].url: empty, so this row can only answer `unknown`"
+                        ));
+                    }
+                    rows.push(q);
+                }
+                rows
+            }
+            None => {
+                findings.push("questions: absent".to_string());
+                Vec::new()
+            }
+        };
+        let budget = match doc.get("budget").and_then(|j| j.as_object()) {
+            Some(o) => Budget {
+                max_llm_calls: o.get("maxLlmCalls").and_then(|j| j.as_u64()).unwrap_or(1),
+                max_tokens: o.get("maxTokens").and_then(|j| j.as_u64()).unwrap_or(3000),
+                prompt_version: o
+                    .get("promptVersion")
+                    .and_then(|j| j.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
+                llm_timeout_s: o.get("llmTimeoutS").and_then(|j| j.as_u64()).unwrap_or(15),
+                http_timeout_s: o.get("httpTimeoutS").and_then(|j| j.as_u64()).unwrap_or(3),
+            },
+            None => {
+                findings.push("budget: absent".to_string());
+                Budget {
+                    max_llm_calls: 1,
+                    max_tokens: 3000,
+                    prompt_version: String::new(),
+                    llm_timeout_s: 15,
+                    http_timeout_s: 3,
+                }
+            }
+        };
 
-    if !findings.is_empty() {
-        return Err(format!(
-            "{} is malformed, refusing the document:\n{}",
-            args.config,
-            findings.join("\n  ")
-        ));
+        if !findings.is_empty() {
+            return Err(format!(
+                "{} is malformed, refusing the document:\n{}",
+                args.config,
+                findings.join("\n  ")
+            ));
+        }
+
+        Ok(Config {
+            version,
+            hostname,
+            agent_order,
+            bases,
+            model,
+            questions,
+            budget,
+        })
     }
-
-    Ok(Config {
-        version,
-        hostname,
-        agent_order,
-        bases,
-        questions,
-        budget,
-    })
-}
 }
 
 impl Config {
@@ -216,37 +289,58 @@ impl Config {
                 "agentOrder".into(),
                 json::string_array(self.agent_order.iter().cloned()),
             ),
-            ("bases".into(), json::string_array(self.bases.iter().cloned())),
+            (
+                "bases".into(),
+                json::string_array(self.bases.iter().cloned()),
+            ),
+            ("model".into(), json::string(self.model.clone())),
             (
                 "questions".into(),
-                json::array(
-                    self.questions.iter().map(|q| {
-                        json::object(vec![
-                            ("id".into(), json::string(q.id.clone())),
-                            ("scheme".into(), json::string(q.scheme.clone())),
-                            ("url".into(), json::string(q.url.clone())),
-                            ("metric".into(), json::string(q.metric.clone())),
-                            (
-                "labels".into(),
-                json::object(q.labels.iter().map(|(k, v)| (k.clone(), json::string(v.clone())))),
-            ),
-                            ("severity".into(), json::string(q.severity.clone())),
-                            ("gate".into(), json::boolean(q.gate)),
-                            ("cmp".into(), json::string(q.cmp.clone())),
-                            ("threshold".into(), json::number_from_f64(q.threshold)),
-                            ("note".into(), json::string(q.note.clone())),
-                        ])
-                    }),
-                ),
+                json::array(self.questions.iter().map(|q| {
+                    json::object(vec![
+                        ("id".into(), json::string(q.id.clone())),
+                        ("scheme".into(), json::string(q.scheme.clone())),
+                        ("url".into(), json::string(q.url.clone())),
+                        ("metric".into(), json::string(q.metric.clone())),
+                        (
+                            "labels".into(),
+                            json::object(
+                                q.labels
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), json::string(v.clone()))),
+                            ),
+                        ),
+                        ("severity".into(), json::string(q.severity.clone())),
+                        ("gate".into(), json::boolean(q.gate)),
+                        ("cmp".into(), json::string(q.cmp.clone())),
+                        ("threshold".into(), json::number_from_f64(q.threshold)),
+                        ("note".into(), json::string(q.note.clone())),
+                    ])
+                })),
             ),
             (
                 "budget".into(),
                 json::object(vec![
-                    ("maxLlmCalls".into(), json::number_from_int(self.budget.max_llm_calls)),
-                    ("maxTokens".into(), json::number_from_int(self.budget.max_tokens)),
-                    ("promptVersion".into(), json::string(self.budget.prompt_version.clone())),
-                    ("llmTimeoutS".into(), json::number_from_int(self.budget.llm_timeout_s)),
-                    ("httpTimeoutS".into(), json::number_from_int(self.budget.http_timeout_s)),
+                    (
+                        "maxLlmCalls".into(),
+                        json::number_from_int(self.budget.max_llm_calls),
+                    ),
+                    (
+                        "maxTokens".into(),
+                        json::number_from_int(self.budget.max_tokens),
+                    ),
+                    (
+                        "promptVersion".into(),
+                        json::string(self.budget.prompt_version.clone()),
+                    ),
+                    (
+                        "llmTimeoutS".into(),
+                        json::number_from_int(self.budget.llm_timeout_s),
+                    ),
+                    (
+                        "httpTimeoutS".into(),
+                        json::number_from_int(self.budget.http_timeout_s),
+                    ),
                 ]),
             ),
         ])
@@ -265,7 +359,11 @@ mod tests {
     fn fixture() -> String {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        format!("/tmp/audit-config-{}-{}.json", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed))
+        format!(
+            "/tmp/audit-config-{}-{}.json",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        )
     }
 
     fn default_args(path: &str) -> Args {
@@ -309,12 +407,14 @@ mod tests {
 
     #[test]
     fn a_complete_document_loads_with_defaults_for_absent_fields() {
-        let text = "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"strata\"],\"bases\":[\"https://x.int/v1\"],\"questions\":[{\"id\":\"q\",\"scheme\":\"http\",\"url\":\"http://localhost:9100/metrics\",\"severity\":\"warn\",\"gate\":true,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}\n".to_string();
+        let text = "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"llm-hub\"],\"bases\":[\"https://llm.int.leighhack.org/v1\"],\"model\":\"services2/qwen4-35b-a3b-compact\",\"questions\":[{\"id\":\"q\",\"scheme\":\"http\",\"url\":\"http://localhost:9100/metrics\",\"severity\":\"warn\",\"gate\":true,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}\n".to_string();
         let path = fixture();
         std::fs::write(&path, text.as_str()).unwrap();
         let args = default_args(&path);
         let doc = Config::load(&args).unwrap();
-        assert_eq!(doc.agent_order, vec!["strata".to_string()]);
+        assert_eq!(doc.agent_order, vec!["llm-hub".to_string()]);
+        // The declared menu key round-trips: the pass asks the hub for exactly this.
+        assert_eq!(doc.model, "services2/qwen4-35b-a3b-compact");
         assert_eq!(doc.budget.prompt_version, "night-audit/1");
     }
 
@@ -323,7 +423,7 @@ mod tests {
         // Not defaults and not a guess: a `cmp` the reader has no case for, a scheme with no arm, a row
         // with no source, a severity the table never declared and a repeated id are each refused, and
         // each finding names the row by position.
-        let text = "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[],\"bases\":[],\"questions\":[{\"id\":\"q\",\"scheme\":\"gopher\",\"url\":\"\",\"severity\":\"warn\",\"gate\":true,\"cmp\":\"ne\",\"threshold\":1.0,\"note\":\"\"},{\"id\":\"q\",\"scheme\":\"http\",\"url\":\"http://localhost:9100/metrics\",\"severity\":\"purple\",\"gate\":true,\"cmp\":\"lt\",\"threshold\":1.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}";
+        let text = "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[],\"bases\":[],\"model\":\"\",\"questions\":[{\"id\":\"q\",\"scheme\":\"gopher\",\"url\":\"\",\"severity\":\"warn\",\"gate\":true,\"cmp\":\"ne\",\"threshold\":1.0,\"note\":\"\"},{\"id\":\"q\",\"scheme\":\"http\",\"url\":\"http://localhost:9100/metrics\",\"severity\":\"purple\",\"gate\":true,\"cmp\":\"lt\",\"threshold\":1.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}";
         let path = fixture();
         std::fs::write(&path, text).unwrap();
         let args = default_args(&path);
@@ -342,6 +442,7 @@ mod tests {
             hostname: String::new(),
             agent_order: Vec::new(),
             bases: Vec::new(),
+            model: String::new(),
             questions: vec![Question {
                 id: "disk".to_string(),
                 scheme: "http".to_string(),

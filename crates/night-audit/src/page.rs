@@ -33,7 +33,9 @@ pub fn page(args: &Args) -> String {
     let now = common_ctime::now_unix();
 
     let mut out = String::new();
-    out.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Night Audit</title>");
+    out.push_str(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Night Audit</title>",
+    );
 
     // Panel 1: now — the phase and how old the answer is.
     let age = now.saturating_sub(progress.updated_unix);
@@ -45,9 +47,15 @@ pub fn page(args: &Args) -> String {
 
     // Panel 2: the headline — model's first line, or deterministic summary labelled which.
     let headline = if !narrative.model.is_empty() {
-        format!("{} (model)", util::esc(&util::one_line(&narrative.summary, 160)))
+        format!(
+            "{} (model)",
+            util::esc(&util::one_line(&narrative.summary, 160))
+        )
     } else {
-        format!("{} (no model)", util::esc(&util::one_line(&narrative.summary, 160)))
+        format!(
+            "{} (no model)",
+            util::esc(&util::one_line(&narrative.summary, 160))
+        )
     };
     out.push_str(&format!("<h2>headline</h2><p>{}</p>", headline));
 
@@ -85,7 +93,10 @@ pub fn page(args: &Args) -> String {
     // reasons for emptiness are different facts and a blank list cannot tell a reader which it is.
     out.push_str("<h2>what it saw that no question asked for</h2><ul>");
     if narrative.observations.is_empty() {
-        out.push_str(&format!("<li>{}</li>", util::esc(&nothing_said(&narrative))));
+        out.push_str(&format!(
+            "<li>{}</li>",
+            util::esc(&nothing_said(&narrative))
+        ));
     }
     for observation in narrative.observations.iter().take(50) {
         out.push_str(&format!(
@@ -175,7 +186,10 @@ mod tests {
         let args = default_args();
         let html = page(&args);
         assert!(html.contains("what it found"), "{html}");
-        assert!(html.contains("no baseline yet") || html.contains("nothing: the model was not dialled"), "an empty panel says why it is empty: {html}");
+        assert!(
+            html.contains("no baseline yet") || html.contains("nothing: the model was not dialled"),
+            "an empty panel says why it is empty: {html}"
+        );
     }
 
     #[test]
@@ -200,8 +214,14 @@ mod tests {
         .unwrap();
         let html = page(&args);
         assert!(html.contains("crossed the threshold"), "{html}");
-        assert!(html.contains("spiked"), "the observations panel is what an investigator has: {html}");
-        assert!(html.contains("fake-model"), "provenance rides on the page too: {html}");
+        assert!(
+            html.contains("spiked"),
+            "the observations panel is what an investigator has: {html}"
+        );
+        assert!(
+            html.contains("fake-model"),
+            "provenance rides on the page too: {html}"
+        );
     }
 
     #[test]

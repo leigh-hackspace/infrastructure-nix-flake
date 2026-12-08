@@ -97,16 +97,42 @@ impl Finding {
 
     pub fn from_json(doc: &Json) -> Option<Finding> {
         Some(Finding {
-            question: doc.get("question").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-            state: doc.get("state").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-            severity: doc.get("severity").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-            model_severity: doc.get("modelSeverity").and_then(|j| j.as_str()).map(|v| v.to_string()),
+            question: doc
+                .get("question")
+                .and_then(|j| j.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+            state: doc
+                .get("state")
+                .and_then(|j| j.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+            severity: doc
+                .get("severity")
+                .and_then(|j| j.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+            model_severity: doc
+                .get("modelSeverity")
+                .and_then(|j| j.as_str())
+                .map(|v| v.to_string()),
             gate: doc.get("gate").and_then(|j| j.as_bool()).unwrap_or(false),
             value: doc.get("value").and_then(|j| j.as_f64()),
             baseline: doc.get("baseline").and_then(|j| j.as_f64()),
-            changed: doc.get("changed").and_then(|j| j.as_bool()).unwrap_or(false),
-            detail: doc.get("detail").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-            source: doc.get("source").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
+            changed: doc
+                .get("changed")
+                .and_then(|j| j.as_bool())
+                .unwrap_or(false),
+            detail: doc
+                .get("detail")
+                .and_then(|j| j.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+            source: doc
+                .get("source")
+                .and_then(|j| j.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
             unix: doc.get("unix").and_then(|j| j.as_u64()).unwrap_or(0),
         })
     }
@@ -137,38 +163,44 @@ impl Narrative {
             ("summary".into(), json::string(self.summary.clone())),
             (
                 "findings".into(),
-                json::array(
-                    self.findings.iter().map(|(q, why)| json::object(vec![
+                json::array(self.findings.iter().map(|(q, why)| {
+                    json::object(vec![
                         ("question".into(), json::string(q.clone())),
                         ("why".into(), json::string(why.clone())),
-                    ])),
-                ),
+                    ])
+                })),
             ),
             (
                 "observations".into(),
-                json::array(
-                    self.observations.iter().map(|(name, detail, source)| json::object(vec![
+                json::array(self.observations.iter().map(|(name, detail, source)| {
+                    json::object(vec![
                         ("name".into(), json::string(name.clone())),
                         ("detail".into(), json::string(detail.clone())),
                         ("source".into(), json::string(source.clone())),
-                    ])),
-                ),
+                    ])
+                })),
             ),
             (
                 "proposals".into(),
-                json::array(
-                    self.proposals.iter().map(|(word, detail, source)| json::object(vec![
+                json::array(self.proposals.iter().map(|(word, detail, source)| {
+                    json::object(vec![
                         ("word".into(), json::string(word.clone())),
                         ("detail".into(), json::string(detail.clone())),
                         ("source".into(), json::string(source.clone())),
-                    ])),
-                ),
+                    ])
+                })),
             ),
             ("model".into(), json::string(self.model.clone())),
             ("route".into(), json::string(self.route.clone())),
-            ("promptVersion".into(), json::string(self.prompt_version.clone())),
+            (
+                "promptVersion".into(),
+                json::string(self.prompt_version.clone()),
+            ),
             ("calledUnix".into(), json::number_from_int(self.called_unix)),
-            ("elapsedMs".into(), json::number_from_f64(self.elapsed_ms as f64)),
+            (
+                "elapsedMs".into(),
+                json::number_from_f64(self.elapsed_ms as f64),
+            ),
             ("tokens".into(), json::number_from_int(self.tokens)),
             ("error".into(), json::string(self.error.clone())),
         ])
@@ -178,18 +210,29 @@ impl Narrative {
     /// a narrative read as only its first line loses the findings, observations and proposals, which
     /// is the half a person comes to the page for.
     pub fn from_json(doc: &Json) -> Option<Narrative> {
-        let text = |j: Option<&Json>| -> String { j.and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_default() };
-        let number = |j: Option<&Json>| -> u64 { j.and_then(|v| v.as_u64()).unwrap_or(0) };
-        let triple = |key: &str, first: &str, second: &str, third: &str| -> Vec<(String, String, String)> {
-            match doc.get(key).and_then(|j| j.as_array()) {
-                Some(a) => a.iter().map(|o| (text(o.get(first)), text(o.get(second)), text(o.get(third)))).collect(),
-                None => Vec::new(),
-            }
+        let text = |j: Option<&Json>| -> String {
+            j.and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default()
         };
+        let number = |j: Option<&Json>| -> u64 { j.and_then(|v| v.as_u64()).unwrap_or(0) };
+        let triple =
+            |key: &str, first: &str, second: &str, third: &str| -> Vec<(String, String, String)> {
+                match doc.get(key).and_then(|j| j.as_array()) {
+                    Some(a) => a
+                        .iter()
+                        .map(|o| (text(o.get(first)), text(o.get(second)), text(o.get(third))))
+                        .collect(),
+                    None => Vec::new(),
+                }
+            };
         Some(Narrative {
             summary: text(doc.get("summary")),
             findings: match doc.get("findings").and_then(|j| j.as_array()) {
-                Some(a) => a.iter().map(|o| (text(o.get("question")), text(o.get("why")))).collect(),
+                Some(a) => a
+                    .iter()
+                    .map(|o| (text(o.get("question")), text(o.get("why"))))
+                    .collect(),
                 None => Vec::new(),
             },
             observations: triple("observations", "name", "detail", "source"),
@@ -213,10 +256,7 @@ impl Finding {
     pub fn describe(&self) -> String {
         format!(
             "{} | {} ({}) | {}",
-            self.question,
-            self.state,
-            self.severity,
-            self.source
+            self.question, self.state, self.severity, self.source
         )
     }
 }
@@ -277,20 +317,41 @@ impl State {
     pub fn to_json(&self) -> Json {
         json::object(vec![
             ("version".into(), json::number_from_int(self.version)),
-            ("generatedUnix".into(), json::number_from_int(self.generated_unix)),
+            (
+                "generatedUnix".into(),
+                json::number_from_int(self.generated_unix),
+            ),
             ("hostname".into(), json::string(self.hostname.clone())),
             ("configPath".into(), json::string(self.config_path.clone())),
             (
                 "pass".into(),
                 json::object(vec![
-                    ("askedUnix".into(), json::number_from_int(self.pass.asked_unix)),
-                    ("durationMs".into(), json::number_from_int(self.pass.duration_ms)),
-                    ("questionsGathered".into(), json::number_from_int(self.pass.questions_gathered)),
-                    ("sourcesFetched".into(), json::number_from_int(self.pass.sources_fetched)),
+                    (
+                        "askedUnix".into(),
+                        json::number_from_int(self.pass.asked_unix),
+                    ),
+                    (
+                        "durationMs".into(),
+                        json::number_from_int(self.pass.duration_ms),
+                    ),
+                    (
+                        "questionsGathered".into(),
+                        json::number_from_int(self.pass.questions_gathered),
+                    ),
+                    (
+                        "sourcesFetched".into(),
+                        json::number_from_int(self.pass.sources_fetched),
+                    ),
                     ("llmCalled".into(), json::boolean(self.pass.llm_called)),
-                    ("llmCalls".into(), json::number_from_int(self.pass.llm_calls)),
+                    (
+                        "llmCalls".into(),
+                        json::number_from_int(self.pass.llm_calls),
+                    ),
                     ("model".into(), json::string(self.pass.model.clone())),
-                    ("promptVersion".into(), json::string(self.pass.prompt_version.clone())),
+                    (
+                        "promptVersion".into(),
+                        json::string(self.pass.prompt_version.clone()),
+                    ),
                 ]),
             ),
             (
@@ -302,19 +363,59 @@ impl State {
 
     pub fn from_json(doc: &Json) -> Option<State> {
         Some(State {
-            version: doc.get("version").and_then(|j| j.as_u64()).unwrap_or(STATE_VERSION),
-            generated_unix: doc.get("generatedUnix").and_then(|j| j.as_u64()).unwrap_or(0),
-            hostname: doc.get("hostname").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-            config_path: doc.get("configPath").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
+            version: doc
+                .get("version")
+                .and_then(|j| j.as_u64())
+                .unwrap_or(STATE_VERSION),
+            generated_unix: doc
+                .get("generatedUnix")
+                .and_then(|j| j.as_u64())
+                .unwrap_or(0),
+            hostname: doc
+                .get("hostname")
+                .and_then(|j| j.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+            config_path: doc
+                .get("configPath")
+                .and_then(|j| j.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
             pass: Pass {
-                asked_unix: doc.at(&["pass", "askedUnix"]).and_then(|j| j.as_u64()).unwrap_or(0),
-                duration_ms: doc.at(&["pass", "durationMs"]).and_then(|j| j.as_u64()).unwrap_or(0),
-                questions_gathered: doc.at(&["pass", "questionsGathered"]).and_then(|j| j.as_u64()).unwrap_or(0),
-                sources_fetched: doc.at(&["pass", "sourcesFetched"]).and_then(|j| j.as_u64()).unwrap_or(0),
-                llm_called: doc.at(&["pass", "llmCalled"]).and_then(|j| j.as_bool()).unwrap_or(false),
-                llm_calls: doc.at(&["pass", "llmCalls"]).and_then(|j| j.as_u64()).unwrap_or(0),
-                model: doc.at(&["pass", "model"]).and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
-                prompt_version: doc.at(&["pass", "promptVersion"]).and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
+                asked_unix: doc
+                    .at(&["pass", "askedUnix"])
+                    .and_then(|j| j.as_u64())
+                    .unwrap_or(0),
+                duration_ms: doc
+                    .at(&["pass", "durationMs"])
+                    .and_then(|j| j.as_u64())
+                    .unwrap_or(0),
+                questions_gathered: doc
+                    .at(&["pass", "questionsGathered"])
+                    .and_then(|j| j.as_u64())
+                    .unwrap_or(0),
+                sources_fetched: doc
+                    .at(&["pass", "sourcesFetched"])
+                    .and_then(|j| j.as_u64())
+                    .unwrap_or(0),
+                llm_called: doc
+                    .at(&["pass", "llmCalled"])
+                    .and_then(|j| j.as_bool())
+                    .unwrap_or(false),
+                llm_calls: doc
+                    .at(&["pass", "llmCalls"])
+                    .and_then(|j| j.as_u64())
+                    .unwrap_or(0),
+                model: doc
+                    .at(&["pass", "model"])
+                    .and_then(|j| j.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
+                prompt_version: doc
+                    .at(&["pass", "promptVersion"])
+                    .and_then(|j| j.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
             },
             findings: match doc.get("findings").and_then(|j| j.as_array()) {
                 Some(a) => a.iter().filter_map(Finding::from_json).collect(),
@@ -370,10 +471,22 @@ impl Progress {
     pub fn to_json(&self) -> Json {
         json::object(vec![
             ("phase".into(), json::string(self.phase.clone())),
-            ("startedUnix".into(), json::number_from_int(self.started_unix)),
-            ("updatedUnix".into(), json::number_from_int(self.updated_unix)),
-            ("questionsDone".into(), json::number_from_int(self.questions_done)),
-            ("questionsTotal".into(), json::number_from_int(self.questions_total)),
+            (
+                "startedUnix".into(),
+                json::number_from_int(self.started_unix),
+            ),
+            (
+                "updatedUnix".into(),
+                json::number_from_int(self.updated_unix),
+            ),
+            (
+                "questionsDone".into(),
+                json::number_from_int(self.questions_done),
+            ),
+            (
+                "questionsTotal".into(),
+                json::number_from_int(self.questions_total),
+            ),
             ("findings".into(), json::number_from_int(self.findings)),
             ("question".into(), json::string(self.question.clone())),
             ("pid".into(), json::number_from_int(self.pid)),
@@ -396,13 +509,27 @@ impl Progress {
     pub fn read(args: &Args) -> Option<Progress> {
         let doc = read_json(&args.progress);
         Some(Progress {
-            phase: doc.get("phase").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
+            phase: doc
+                .get("phase")
+                .and_then(|j| j.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
             started_unix: doc.get("startedUnix").and_then(|j| j.as_u64()).unwrap_or(0),
             updated_unix: doc.get("updatedUnix").and_then(|j| j.as_u64()).unwrap_or(0),
-            questions_done: doc.get("questionsDone").and_then(|j| j.as_u64()).unwrap_or(0),
-            questions_total: doc.get("questionsTotal").and_then(|j| j.as_u64()).unwrap_or(0),
+            questions_done: doc
+                .get("questionsDone")
+                .and_then(|j| j.as_u64())
+                .unwrap_or(0),
+            questions_total: doc
+                .get("questionsTotal")
+                .and_then(|j| j.as_u64())
+                .unwrap_or(0),
             findings: doc.get("findings").and_then(|j| j.as_u64()).unwrap_or(0),
-            question: doc.get("question").and_then(|j| j.as_str()).map(|s| s.to_string()).unwrap_or_default(),
+            question: doc
+                .get("question")
+                .and_then(|j| j.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
             pid: doc.get("pid").and_then(|j| j.as_u64()).unwrap_or(0),
         })
     }
@@ -436,7 +563,11 @@ pub fn day_file(dir: &str, prefix: &str, unix: u64) -> String {
 pub fn append_line(dir: &str, prefix: &str, unix: u64, line: &Json) -> Result<(), String> {
     use std::io::Write;
     let path = day_file(dir, prefix, unix);
-    let mut f = match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    let mut f = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         Ok(f) => f,
         Err(e) => return Err(format!("{}: {}", path, e)),
     };
@@ -459,7 +590,12 @@ pub fn history_values(args: &Args, question: &str, days: u64) -> Vec<f64> {
             Ok(d) => d,
             Err(_) => continue,
         };
-        if doc.get("question").and_then(|j| j.as_str()).map(|s| s == question).unwrap_or(false) {
+        if doc
+            .get("question")
+            .and_then(|j| j.as_str())
+            .map(|s| s == question)
+            .unwrap_or(false)
+        {
             if let Some(v) = doc.get("value").and_then(|j| j.as_f64()) {
                 values.push(v);
             }
@@ -479,7 +615,11 @@ pub fn read_lines(dir: &str, prefix: &str, day: &str, limit: usize) -> Vec<Json>
     path.push_str(day);
     path.push_str(".jsonl");
     match std::fs::read_to_string(&path) {
-        Ok(text) => text.lines().take(limit).map(|l| json::parse(l).unwrap_or(Json::Null)).collect(),
+        Ok(text) => text
+            .lines()
+            .take(limit)
+            .map(|l| json::parse(l).unwrap_or(Json::Null))
+            .collect(),
         Err(_) => Vec::new(),
     }
 }
@@ -498,7 +638,12 @@ pub fn report_path(reports_dir: &str, day: &str) -> String {
 
 /// Write the day's report file: the narrative as prose, with the provenance lines the house style
 /// insists on (which model, which prompt version, which night). Provenance rides on the record.
-pub fn write_report(args: &Args, doc: &Config, narrative: &Narrative, findings: &[Finding]) -> Result<(), String> {
+pub fn write_report(
+    args: &Args,
+    doc: &Config,
+    narrative: &Narrative,
+    findings: &[Finding],
+) -> Result<(), String> {
     let day = ctime::epoch_date(ctime::now_unix());
     let path = report_path(&args.reports, &day);
     use std::io::Write;
@@ -508,26 +653,42 @@ pub fn write_report(args: &Args, doc: &Config, narrative: &Narrative, findings: 
         .truncate(true)
         .open(&path)
         .map_err(|e| format!("{}: {}", path, e))?;
-    writeln!(f, "# night-audit {} {}", doc.hostname, day).map_err(|e| format!("{}: {}", path, e))?;
+    writeln!(f, "# night-audit {} {}", doc.hostname, day)
+        .map_err(|e| format!("{}: {}", path, e))?;
     writeln!(f, "{}", narrative.summary).map_err(|e| format!("{}: {}", path, e))?;
     for finding in findings {
-        writeln!(f, "{}", util::one_line(&finding.describe(), 200)).map_err(|e| format!("{}: {}", path, e))?;
+        writeln!(f, "{}", util::one_line(&finding.describe(), 200))
+            .map_err(|e| format!("{}: {}", path, e))?;
     }
-    writeln!(f, "model: {} route: {} prompt: {}", narrative.model, narrative.route, narrative.prompt_version)
-        .map_err(|e| format!("{}: {}", path, e))?;
-    writeln!(f, "elapsed ms: {} tokens: {}", narrative.elapsed_ms, narrative.tokens)
-        .map_err(|e| format!("{}: {}", path, e))?;
+    writeln!(
+        f,
+        "model: {} route: {} prompt: {}",
+        narrative.model, narrative.route, narrative.prompt_version
+    )
+    .map_err(|e| format!("{}: {}", path, e))?;
+    writeln!(
+        f,
+        "elapsed ms: {} tokens: {}",
+        narrative.elapsed_ms, narrative.tokens
+    )
+    .map_err(|e| format!("{}: {}", path, e))?;
     // What the model said about each finding, and what it saw that no question asked for. A report
     // that carried only the summary would lose both, and the page would be the only place they exist.
     if !narrative.findings.is_empty() {
         writeln!(f, "\n## what it said").map_err(|e| format!("{}: {}", path, e))?;
         for (question, why) in &narrative.findings {
-            writeln!(f, "- {} — {}", util::one_line(question, 80), util::one_line(why, 200))
-                .map_err(|e| format!("{}: {}", path, e))?;
+            writeln!(
+                f,
+                "- {} — {}",
+                util::one_line(question, 80),
+                util::one_line(why, 200)
+            )
+            .map_err(|e| format!("{}: {}", path, e))?;
         }
     }
     if !narrative.observations.is_empty() {
-        writeln!(f, "\n## what it saw that no question asked for").map_err(|e| format!("{}: {}", path, e))?;
+        writeln!(f, "\n## what it saw that no question asked for")
+            .map_err(|e| format!("{}: {}", path, e))?;
         for (name, detail, source) in &narrative.observations {
             writeln!(
                 f,
@@ -540,10 +701,15 @@ pub fn write_report(args: &Args, doc: &Config, narrative: &Narrative, findings: 
         }
     }
     if !narrative.proposals.is_empty() {
-        writeln!(f, "\n## what it suggested, recorded not obeyed").map_err(|e| format!("{}: {}", path, e))?;
+        writeln!(f, "\n## what it suggested, recorded not obeyed")
+            .map_err(|e| format!("{}: {}", path, e))?;
         for (word, detail, source) in &narrative.proposals {
             let line = if source.is_empty() {
-                format!("- {} — {}", util::one_line(word, 80), util::one_line(detail, 200))
+                format!(
+                    "- {} — {}",
+                    util::one_line(word, 80),
+                    util::one_line(detail, 200)
+                )
             } else {
                 format!(
                     "- {} — {} ({})",
@@ -574,7 +740,12 @@ mod tests {
     fn tmp_dir(name: &str) -> String {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let path = format!("/tmp/audit-{}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed), name);
+        let path = format!(
+            "/tmp/audit-{}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed),
+            name
+        );
         std::fs::create_dir_all(&path).unwrap();
         path
     }
@@ -652,9 +823,20 @@ mod tests {
         args.journal = tmp_dir("journal");
         let n = Narrative {
             summary: "finding: disk".to_string(),
-            findings: vec![("disk".to_string(), "the value crossed the threshold".to_string())],
-            observations: vec![("load".to_string(), "spiked after the backup".to_string(), "http://localhost:9633/metrics".to_string())],
-            proposals: vec![("check smartctl".to_string(), "the drive is 6 years old".to_string(), String::new())],
+            findings: vec![(
+                "disk".to_string(),
+                "the value crossed the threshold".to_string(),
+            )],
+            observations: vec![(
+                "load".to_string(),
+                "spiked after the backup".to_string(),
+                "http://localhost:9633/metrics".to_string(),
+            )],
+            proposals: vec![(
+                "check smartctl".to_string(),
+                "the drive is 6 years old".to_string(),
+                String::new(),
+            )],
             model: "fake-model".to_string(),
             route: "fake".to_string(),
             prompt_version: "night-audit/1".to_string(),
@@ -663,7 +845,13 @@ mod tests {
             tokens: 0,
             error: String::new(),
         };
-        append_line(&args.journal, JOURNAL_PREFIX, ctime::now_unix(), &n.to_json()).unwrap();
+        append_line(
+            &args.journal,
+            JOURNAL_PREFIX,
+            ctime::now_unix(),
+            &n.to_json(),
+        )
+        .unwrap();
         let back = Narrative::read(&args);
         assert_eq!(back.model, "fake-model");
         assert_eq!(back.findings.len(), 1);

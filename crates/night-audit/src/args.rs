@@ -123,7 +123,9 @@ impl Args {
         } else if flag(argv, "--config") {
             Mode::Config
         } else {
-            return Err("one mode is required: --config, --ask, --pass, --serve or --status".to_string());
+            return Err(
+                "one mode is required: --config, --ask, --pass, --serve or --status".to_string(),
+            );
         }; // the if/else chain closes here; `let` follows it
 
         let a = Args {
@@ -134,15 +136,25 @@ impl Args {
             history: arg(argv, "--history", Some("/var/lib/night-audit/history")),
             journal: arg(argv, "--journal", Some("/var/lib/night-audit/journal")),
             reports: arg(argv, "--reports", Some("/var/lib/night-audit/reports")),
-            progress: arg(argv, "--progress", Some("/var/lib/night-audit/progress.json")),
-            token_file: arg(argv, "--token-file", Some("/run/secrets/status_dashboard_lan_token")),
+            progress: arg(
+                argv,
+                "--progress",
+                Some("/var/lib/night-audit/progress.json"),
+            ),
+            token_file: arg(
+                argv,
+                "--token-file",
+                Some("/run/secrets/status_dashboard_lan_token"),
+            ),
             bind: arg(argv, "--bind", Some("0.0.0.0")),
             port: arg(argv, "--port", Some("8099")).parse().unwrap_or(8099),
             no_llm: flag(argv, "--no-llm"),
             force_llm: flag(argv, "--force-llm"),
             max_days: arg(argv, "--max-days", Some("14")).parse().unwrap_or(14),
             max_llm_calls: arg(argv, "--max-llm-calls", Some("1")).parse().unwrap_or(1),
-            max_tokens: arg(argv, "--max-tokens", Some("3000")).parse().unwrap_or(3000),
+            max_tokens: arg(argv, "--max-tokens", Some("3000"))
+                .parse()
+                .unwrap_or(3000),
             llm_timeout_s: arg(argv, "--llm-timeout", Some("15")).parse().unwrap_or(15),
             http_timeout_s: arg(argv, "--http-timeout", Some("3")).parse().unwrap_or(3),
             curl: arg(argv, "--curl", Some("curl")),

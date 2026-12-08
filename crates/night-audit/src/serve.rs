@@ -58,24 +58,58 @@ pub fn route(args: &Args, req: &Request, token: &str) -> (u16, String, String) {
     }
     let who = identity(req, token);
     if who.is_none() {
-        return (401, "text/plain; charset=utf-8".into(), "night-audit needs X-WEBAUTH-User from the front door, or X-Audit-Token\n".into());
+        return (
+            401,
+            "text/plain; charset=utf-8".into(),
+            "night-audit needs X-WEBAUTH-User from the front door, or X-Audit-Token\n".into(),
+        );
     }
-    let day = query_on_string(req.path(), "day", &common_ctime::epoch_date(common_ctime::now_unix()));
+    let day = query_on_string(
+        req.path(),
+        "day",
+        &common_ctime::epoch_date(common_ctime::now_unix()),
+    );
     match path.as_str() {
         "/" | "/index.html" => (200, "text/html; charset=utf-8".into(), page::page(args)),
-        "/api/status" => (200, "application/json".into(), json::emit(&store::State::load(args).to_json(), 0)),
+        "/api/status" => (
+            200,
+            "application/json".into(),
+            json::emit(&store::State::load(args).to_json(), 0),
+        ),
         "/api/journal" => {
-            let limit = query_on_string(req.path(), "limit", "200").parse::<usize>().unwrap_or(200);
-            (200, "application/json".into(), json::emit(&json::array(store::read_lines(&args.journal, store::JOURNAL_PREFIX, &day, limit)), 0))
+            let limit = query_on_string(req.path(), "limit", "200")
+                .parse::<usize>()
+                .unwrap_or(200);
+            (
+                200,
+                "application/json".into(),
+                json::emit(
+                    &json::array(store::read_lines(
+                        &args.journal,
+                        store::JOURNAL_PREFIX,
+                        &day,
+                        limit,
+                    )),
+                    0,
+                ),
+            )
         }
         "/api/report" => {
             let p = format!("{}/report-{}.md", args.reports, day);
             match std::fs::read_to_string(&p) {
                 Ok(t) => (200, "text/markdown; charset=utf-8".into(), t),
-                Err(_) => (404, "text/plain; charset=utf-8".into(), format!("no report for {} yet\n", day)), // the first night has no narrative
+                Err(_) => (
+                    404,
+                    "text/plain; charset=utf-8".into(),
+                    format!("no report for {} yet\n", day),
+                ), // the first night has no narrative
             }
         }
-        _ => (404, "text/plain; charset=utf-8".into(), format!("not found: {}\n", path)),
+        _ => (
+            404,
+            "text/plain; charset=utf-8".into(),
+            format!("not found: {}\n", path),
+        ),
     }
 }
 
@@ -158,7 +192,12 @@ mod tests {
         for (k, v) in headers {
             h.insert(k.to_string(), v.to_string());
         }
-        Request { method: "GET".to_string(), raw_path: path.to_string(), headers: h, body: Vec::new() }
+        Request {
+            method: "GET".to_string(),
+            raw_path: path.to_string(),
+            headers: h,
+            body: Vec::new(),
+        }
     }
 
     #[test]

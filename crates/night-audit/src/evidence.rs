@@ -44,7 +44,10 @@ pub struct FakeHttp;
 #[cfg(test)]
 impl HttpResolver for FakeHttp {
     fn get(&self, _url: &str) -> Result<Response, String> {
-        Ok(Response { status: 200, body: "12.0".to_string() })
+        Ok(Response {
+            status: 200,
+            body: "12.0".to_string(),
+        })
     }
 }
 
@@ -98,10 +101,7 @@ impl<'a> Reader<'a> {
     pub fn describe(&self, question: &Question) -> String {
         format!(
             "{} from {} ({} on {})",
-            question.id,
-            question.url,
-            self.ctx.doc.hostname,
-            self.ctx.args.http_timeout_s
+            question.id, question.url, self.ctx.doc.hostname, self.ctx.args.http_timeout_s
         )
     }
 }
@@ -172,7 +172,10 @@ fn read(ctx: &Ctx, reader: &Reader, question: &Question) -> (String, Option<f64>
                         None => (
                             "quiet".to_string(),
                             None,
-                            format!("{}: the exporter never published {}; absent is not zero", question.id, question.metric),
+                            format!(
+                                "{}: the exporter never published {}; absent is not zero",
+                                question.id, question.metric
+                            ),
                         ),
                     }
                 }
@@ -182,18 +185,29 @@ fn read(ctx: &Ctx, reader: &Reader, question: &Question) -> (String, Option<f64>
             Ok(r) => ("fail".to_string(), None, format!("HTTP {}", r.status)),
             // Nobody answered. This is `quiet`, not `fail`: the difference is whether a device chose
             // not to speak or spoke and was wrong, and a page that collapses them cannot say which.
-            Err(e) => ("quiet".to_string(), None, format!("{}: {}", reader.describe(question), e)),
+            Err(e) => (
+                "quiet".to_string(),
+                None,
+                format!("{}: {}", reader.describe(question), e),
+            ),
         },
         "file" => {
             // A file this box's own module renders. Not a network call, so a missing file is
             // `unknown`, not `quiet`: the failure is this box's, not a device that chose not to answer.
-            let path = question.url.strip_prefix("file://").unwrap_or(&question.url);
+            let path = question
+                .url
+                .strip_prefix("file://")
+                .unwrap_or(&question.url);
             match std::fs::read_to_string(path) {
                 Ok(text) => {
                     // The fact a file row declares is its lines — a pin file with nine pinned hosts, a
                     // lease file with none — so the value is the count, not the byte length.
                     let value = text.lines().filter(|l| !l.trim().is_empty()).count() as f64;
-                    (judged(question, Some(value)), Some(value), util::one_line(path, 200))
+                    (
+                        judged(question, Some(value)),
+                        Some(value),
+                        util::one_line(path, 200),
+                    )
                 }
                 Err(_) => ("unknown".to_string(), None, format!("{} missing", path)),
             }
@@ -201,7 +215,11 @@ fn read(ctx: &Ctx, reader: &Reader, question: &Question) -> (String, Option<f64>
         "https" => {
             // A front-door `*.int` name: the only TLS in this crate, through curl via `common_llm`.
             // The fact is the answer code, so the value is the code and the row compares against it.
-            let f = common_llm::fetch(ctx.args.curl.as_str(), &question.url, ctx.args.http_timeout_s);
+            let f = common_llm::fetch(
+                ctx.args.curl.as_str(),
+                &question.url,
+                ctx.args.http_timeout_s,
+            );
             let code = f.code.parse::<f64>().ok();
             (judged(question, code), code, util::one_line(&f.body, 200))
         }
@@ -213,7 +231,11 @@ fn read(ctx: &Ctx, reader: &Reader, question: &Question) -> (String, Option<f64>
                 ("unknown".to_string(), None, "no previous pass".to_string())
             } else {
                 let age = ctx.now.saturating_sub(ctx.prev.generated_unix) as f64;
-                (judged(question, Some(age)), Some(age), format!("last pass {} s ago", ctx.prev.generated_unix))
+                (
+                    judged(question, Some(age)),
+                    Some(age),
+                    format!("last pass {} s ago", ctx.prev.generated_unix),
+                )
             }
         }
         _ => (
@@ -275,8 +297,15 @@ mod tests {
             hostname: "services1".to_string(),
             agent_order: Vec::new(),
             bases: Vec::new(),
+            model: String::new(),
             questions,
-            budget: Budget { max_llm_calls: 1, max_tokens: 3000, prompt_version: String::new(), llm_timeout_s: 15, http_timeout_s: 3 },
+            budget: Budget {
+                max_llm_calls: 1,
+                max_tokens: 3000,
+                prompt_version: String::new(),
+                llm_timeout_s: 15,
+                http_timeout_s: 3,
+            },
         }
     }
 
@@ -284,9 +313,21 @@ mod tests {
     fn a_row_answers_ok_when_the_value_it_read_satisfies_the_comparison_it_declared() {
         // The comparison is not decoration. `FakeHttp` answers 12.0: below 24.0 for `lt`, so `ok`.
         let args = default_args();
-        let d = doc(vec![question("q", "http", "http://localhost:9100/metrics", "lt", 24.0)]);
+        let d = doc(vec![question(
+            "q",
+            "http",
+            "http://localhost:9100/metrics",
+            "lt",
+            24.0,
+        )]);
         let prev = State::default();
-        let ctx = Ctx { args: &args, doc: &d, prev: &prev, now: 0, resolver: &FakeHttp };
+        let ctx = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &prev,
+            now: 0,
+            resolver: &FakeHttp,
+        };
         let reader = Reader::new(&ctx);
         let f = ask(&ctx, &reader, d.find_question("q").unwrap());
         assert_eq!(f.state, "ok");
@@ -297,9 +338,21 @@ mod tests {
     fn the_same_answer_above_its_threshold_is_fail_not_ok() {
         // One read, one comparison: the state word is the comparison's verdict, not the source's health.
         let args = default_args();
-        let d = doc(vec![question("q", "http", "http://localhost:9100/metrics", "lt", 10.0)]);
+        let d = doc(vec![question(
+            "q",
+            "http",
+            "http://localhost:9100/metrics",
+            "lt",
+            10.0,
+        )]);
         let prev = State::default();
-        let ctx = Ctx { args: &args, doc: &d, prev: &prev, now: 0, resolver: &FakeHttp };
+        let ctx = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &prev,
+            now: 0,
+            resolver: &FakeHttp,
+        };
         let reader = Reader::new(&ctx);
         let f = ask(&ctx, &reader, d.find_question("q").unwrap());
         assert_eq!(f.state, "fail", "12.0 is not below 10.0");
@@ -310,14 +363,30 @@ mod tests {
         // "Nobody answered" and "answered and was wrong" are different facts, and only the state word
         // can keep them apart. A connection failure is never stored as a measured zero.
         let args = default_args();
-        let d = doc(vec![question("q", "http", "http://localhost:9100/metrics", "lt", 24.0)]);
+        let d = doc(vec![question(
+            "q",
+            "http",
+            "http://localhost:9100/metrics",
+            "lt",
+            24.0,
+        )]);
         let prev = State::default();
-        let ctx = Ctx { args: &args, doc: &d, prev: &prev, now: 0, resolver: &QuietHttp };
+        let ctx = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &prev,
+            now: 0,
+            resolver: &QuietHttp,
+        };
         let reader = Reader::new(&ctx);
         let f = ask(&ctx, &reader, d.find_question("q").unwrap());
         assert_eq!(f.state, "quiet");
         assert_eq!(f.value, None, "a failure to answer is not a zero");
-        assert!(f.detail.contains("q from"), "the finding names what it asked: {}", f.detail);
+        assert!(
+            f.detail.contains("q from"),
+            "the finding names what it asked: {}",
+            f.detail
+        );
     }
 
     #[test]
@@ -325,17 +394,33 @@ mod tests {
         // The body of a `/metrics` page is not one number, so a row names a series and the labels the
         // table declared. `node_load1` is 4.2 here; the row is about the disk.
         let args = default_args();
-        let mut q = question("disk/temp", "http", "http://localhost:9633/metrics", "lt", 50.0);
+        let mut q = question(
+            "disk/temp",
+            "http",
+            "http://localhost:9633/metrics",
+            "lt",
+            50.0,
+        );
         q.metric = "smartctl_device_temperature".to_string();
-        q.labels.insert("device".to_string(), "/dev/sda".to_string());
+        q.labels
+            .insert("device".to_string(), "/dev/sda".to_string());
         let d = doc(vec![q]);
         let prev = State::default();
-        let ctx = Ctx { args: &args, doc: &d, prev: &prev, now: 0, resolver: &ExportHttp };
+        let ctx = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &prev,
+            now: 0,
+            resolver: &ExportHttp,
+        };
         let reader = Reader::new(&ctx);
         let f = ask(&ctx, &reader, d.find_question("disk/temp").unwrap());
         assert_eq!(f.state, "ok");
         assert_eq!(f.value, Some(33.0));
-        assert!(f.detail.contains("smartctl_device_temperature = 33"), "{f:?}");
+        assert!(
+            f.detail.contains("smartctl_device_temperature = 33"),
+            "{f:?}"
+        );
     }
 
     #[test]
@@ -343,12 +428,25 @@ mod tests {
         // Absent is not zero. A row that read a missing series as 0 would answer `ok` against a
         // `lt` threshold forever, on the one box whose disk stopped reporting.
         let args = default_args();
-        let mut q = question("disk/temp", "http", "http://localhost:9633/metrics", "lt", 50.0);
+        let mut q = question(
+            "disk/temp",
+            "http",
+            "http://localhost:9633/metrics",
+            "lt",
+            50.0,
+        );
         q.metric = "smartctl_device_temperature".to_string();
-        q.labels.insert("device".to_string(), "/dev/sdb".to_string());
+        q.labels
+            .insert("device".to_string(), "/dev/sdb".to_string());
         let d = doc(vec![q]);
         let prev = State::default();
-        let ctx = Ctx { args: &args, doc: &d, prev: &prev, now: 0, resolver: &ExportHttp };
+        let ctx = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &prev,
+            now: 0,
+            resolver: &ExportHttp,
+        };
         let reader = Reader::new(&ctx);
         let f = ask(&ctx, &reader, d.find_question("disk/temp").unwrap());
         assert_eq!(f.state, "quiet");
@@ -360,9 +458,21 @@ mod tests {
     fn a_missing_file_is_unknown_not_quiet() {
         // A missing file is this box's failure, not a device that chose not to answer.
         let args = default_args();
-        let d = doc(vec![question("pin", "file", "file:///etc/ssh/missing_known_hosts", "eq", 9.0)]);
+        let d = doc(vec![question(
+            "pin",
+            "file",
+            "file:///etc/ssh/missing_known_hosts",
+            "eq",
+            9.0,
+        )]);
         let prev = State::default();
-        let ctx = Ctx { args: &args, doc: &d, prev: &prev, now: 0, resolver: &FakeHttp };
+        let ctx = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &prev,
+            now: 0,
+            resolver: &FakeHttp,
+        };
         let reader = Reader::new(&ctx);
         let f = ask(&ctx, &reader, d.find_question("pin").unwrap());
         assert_eq!(f.state, "unknown");
@@ -374,9 +484,21 @@ mod tests {
         let path = format!("/tmp/audit-file-{}", std::process::id());
         std::fs::write(&path, "a\nb\n\n").unwrap();
         // `read` takes the path out of the row's `url`, so the row names the file in the `file://` form.
-        let d = doc(vec![question("pin", "file", &format!("file://{path}"), "eq", 2.0)]);
+        let d = doc(vec![question(
+            "pin",
+            "file",
+            &format!("file://{path}"),
+            "eq",
+            2.0,
+        )]);
         let prev = State::default();
-        let ctx = Ctx { args: &args, doc: &d, prev: &prev, now: 0, resolver: &FakeHttp };
+        let ctx = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &prev,
+            now: 0,
+            resolver: &FakeHttp,
+        };
         let reader = Reader::new(&ctx);
         let f = ask(&ctx, &reader, d.find_question("pin").unwrap());
         assert_eq!(f.state, "ok", "three lines written, two of them counted");
@@ -388,7 +510,13 @@ mod tests {
         let args = default_args();
         let d = doc(vec![question("odd", "gopher", "", "eq", 0.0)]);
         let prev = State::default();
-        let ctx = Ctx { args: &args, doc: &d, prev: &prev, now: 0, resolver: &FakeHttp };
+        let ctx = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &prev,
+            now: 0,
+            resolver: &FakeHttp,
+        };
         let reader = Reader::new(&ctx);
         let f = ask(&ctx, &reader, d.find_question("odd").unwrap());
         assert_eq!(f.state, "unknown");
@@ -402,7 +530,13 @@ mod tests {
         let args = default_args();
         let d = doc(vec![question("self/passAgeS", "self", "", "lt", 90000.0)]);
         let prev = State::default();
-        let ctx = Ctx { args: &args, doc: &d, prev: &prev, now: 1796472000, resolver: &FakeHttp };
+        let ctx = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &prev,
+            now: 1796472000,
+            resolver: &FakeHttp,
+        };
         let reader = Reader::new(&ctx);
         let f = ask(&ctx, &reader, d.find_question("self/passAgeS").unwrap());
         assert_eq!(f.state, "unknown");
@@ -411,7 +545,13 @@ mod tests {
         // With a previous pass it is a measurement, and the comparison applies to it.
         let mut remembered = State::default();
         remembered.generated_unix = 1796472000 - 3600;
-        let ctx2 = Ctx { args: &args, doc: &d, prev: &remembered, now: 1796472000, resolver: &FakeHttp };
+        let ctx2 = Ctx {
+            args: &args,
+            doc: &d,
+            prev: &remembered,
+            now: 1796472000,
+            resolver: &FakeHttp,
+        };
         let reader2 = Reader::new(&ctx2);
         let f2 = ask(&ctx2, &reader2, d.find_question("self/passAgeS").unwrap());
         assert_eq!(f2.state, "ok");

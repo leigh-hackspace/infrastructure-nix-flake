@@ -42,12 +42,13 @@ let
   hosts = import ./hosts.nix;
   vlans = import ./vlans.nix;
   endpoints = import ./llm-endpoints.nix;
+  plans = import ./llm-plans.nix;
   sshKeys = import ./ssh-known-hosts.nix;
   health = import ./health-thresholds.nix;
   hostname = "services1";
 
   R = import ./night-audit-questions.nix {
-    inherit hosts vlans endpoints sshKeys hostname;
+    inherit hosts vlans endpoints plans sshKeys hostname;
   };
 
   # The arms `crates/night-audit/src/evidence.rs::read` has, read out of the source so the guard and
@@ -137,6 +138,24 @@ let
     ++ (
       if builtins.length (builtins.filter (q: q.scheme == "self") R.questions) != 1
       then ["the table has ${builtins.toString (builtins.length (builtins.filter (q: q.scheme == "self") R.questions))} `self` rows; exactly one fact is measurable about the crate"]
+      else []
+    )
+    ++ (
+      # The model row is a menu key, and the hub 404s a name no row answers — loudly, at 03:19,
+      # where the change gate would then report "nothing moved" because a narrative that never
+      # happened changes no number. So the key must be in `common/llm-plans.nix`'s own `order`,
+      # which `check-llm-plans.nix` proves is backed by that box's `/etc/llm-node/packs.json`.
+      if !builtins.elem R.model plans.order
+      then ["the model key `${R.model}` is not a row in common/llm-plans.nix's `order`: the hub would refuse it, and the pass has no second base to fall back to"]
+      else []
+    )
+    ++ (
+      # One base, because there is no failover order any more. `agentOrder` and `bases` must stay
+      # the same one row, or the pass dials `bases.head` while `route` records a different id.
+      if R.bases == []
+      then ["no base: the pass has no address to dial, so the model half can only answer `unknown`"]
+      else if builtins.length R.bases != 1 || builtins.length R.agentOrder != 1 || builtins.head R.bases != endpoints.endpoints.${(builtins.head R.agentOrder)}.baseUrl
+      then ["bases (${builtins.toJSON R.bases}) and agentOrder (${builtins.toJSON R.agentOrder}) are not one matching row: the pass dials bases.head and records agentOrder.head, so a second entry makes the provenance line a lie"]
       else []
     )
     ++ (
