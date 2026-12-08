@@ -244,42 +244,23 @@
         "--kv"
         "int8"
       ];
-      # **The model card's thinking sampling, stated, because the serve layer's table misses this
-      # `arch`.** `serve/server_parts/http_api.py:634` keys `MODEL_CARD_SAMPLING` by the *family*
-      # word `qwen4exp`, and `serve/server.py:9761` sets `svc.model_arch = cfg.get("arch")` with no
-      # normalization — so this row's `arch = "qwen4exp_q4_lite"` (the `qwen4_kind` routing word,
-      # `qwen4_family.ARCH`, not a family word) looks up nothing, `model_card_sampling()` returns
-      # `{}`, a request that names no sampling sends no `temperature=`, and `StrataEngine`'s own
-      # docstring says what follows: "an absent temperature keeps the engine's default, which is
-      # greedy". Greedy is the regime Qwen4's card forbids in thinking mode (`temperature=1.0,
-      # top_p=0.95, top_k=20`, copied verbatim below), the class upstream `Niko1221/Strata#75`
-      # closed as "Frequent thinking loops", and what a stalled `<think>` on this row looked like.
-      # The greedy exception does not apply either: `GREEDY_FOR_DRAFTS = {"qwen35moe"}` names only
-      # the Qwen3.6 family, and `mtp_greedy_default()` therefore never overrides this row.
-      # It goes in the run config because `serve/runconfig.py:22-26` documents these exact keys as
-      # "for requests that send none" — so it covers pi, `slack-agent` and a hand `curl` alike,
-      # and states the value instead of relying on a table this row's arch string does not hit.
-      sampling = {
-        temperature = 1.0;
-        top_p = 0.95;
-        top_k = 20;
-        # Presence, not a length limit. `"hmm hmm hmm"` is the same tokens re-emitted, and
-        # presence_penalty raises the cost of each re-emission -- the Qwen team's own answer
-        # (r/unsloth: "Raise the presence penalty, that's the solution from the Qwen team"), with
-        # field reports at 1.5. Nothing here truncates or bounds the thinking: the 24,576-token
-        # reasoning budget is untouched, so no reasoning is given up to stop the loop. The usual
-        # objection -- `GREEDY_FOR_DRAFTS`'s comment records that a 1.5 penalty makes MTP report
-        # "drafts accepted 0 of 0" -- is moot on this row, which runs `qwen4_mtp_mode = "off"`
-        # anyway, so there is no drafter acceptance to lose. The pinned card table does say
-        # `qwen4exp.thinking = presence 0.0` (`serve/server_parts/http_api.py`, quoted in
-        # `docs/follow-ups.md`) -- but that is the same table this row's `arch` string already
-        # proved we do not hit (`qwen4exp_q4_lite` vs the `qwen4exp` key), so "the card says 0.0"
-        # is a claim about a lookup that misses, not about this box. Verified by reading the
-        # engine's own `GEN` line back: it prints `presence=<value>`, so `presence=1.5` there is
-        # the proof the key took effect -- and if it still reads `presence=0.0`, the key name is
-        # wrong and this reverts.
-        presence_penalty = 1.5;
-      };
+      # **No `sampling` block, and that is the fix: the model card's table now has a key for
+      # this row's `arch`, and it is per thinking state — which a static block cannot be.** The
+      # block that used to sit here (77be0d4) was written when `MODEL_CARD_SAMPLING` had no entry
+      # for `qwen4exp_q4_lite`; at pin `7f7dda38` it does (`serve/server_parts/http_api.py:672`),
+      # and what it says is `qwen4_dialect.SAMPLING_THINKING` = temperature 1.0, top_p 0.95,
+      # top_k 20, **presence_penalty 0.0**, against `SAMPLING_NON_THINKING` = 0.7 / 0.8 / 20 with
+      # presence 1.5. The card's 1.5 belongs to the *non-thinking* half only, and a `sampling`
+      # block applies to every request, so the old block pushed a penalty into thinking that the
+      # card does not want and withheld it from the instruct half that does. Precedence is why
+      # deleting it is the fix (`asks_greedy(*layers)`: the request, the Chat settings, then this
+      # block, and only then the table) — a config block **beats** the card.
+      # What a presence penalty does to a stuck thinking turn is not "stop it": it raises the cost
+      # of the exact tokens, so the model says the same thing again in other words and the cycle
+      # gets *longer* — the live report this answers ("looping, but the loops are bigger now").
+      # Read back with no `sampling defaults from the config:` banner line, the `GEN` line
+      # carrying `temperature=1.0` (sampled, not greedy), and two identical requests answering
+      # differently — the determinism test that a log line cannot fake.
       # The fuse, and which way it points. `serve/server.py:9941` reads `reasoning_loop_recovery`
       # (#728) as `false` (the default: run the loop to `max_tokens`, `finish_reason: "length"`) |
       # `"stop"` | `"recover"`. `"recover"` over `"stop"` is a measured choice, not a preference: the
@@ -391,6 +372,24 @@
           ];
           # Same card, same rule as the Inkling row: stop the unit, never the process.
           stopUnits = ["strata.service"];
+          # The serve layer's own request log, as a fact about the row. `crates/llm-node`
+          # passes this to the serve process (its config `env` reaches only the engine it
+          # spawns), and the serve layer is what reads these:
+          #   STRATA_REQUEST_LINES=1  one line per finished request: `request prompt P cached C
+          #                           output O prompt_read R ms total S ms prefill X decode Y`
+          #                           from the engine's own summary (`server.py:606`). This is
+          #                           the row's permanent record: cached vs read is what says
+          #                           whether a turn paid a prefill, without reading a transcript.
+          #   STRATA_DEBUG=1          the request line (`_debug_req`) plus the reply's raw text
+          #                           and ids (`server.py:7232`) — what the model actually said,
+          #                           thinking included, which is the only way to see a loop as it
+          #                           happens rather than from a client's transcript.
+          # Both write to the pack's own log (stdout and stderr both go there), and both are
+          # bounded by the request: no prompt is echoed, only the reply.
+          env = {
+            STRATA_REQUEST_LINES = "1";
+            STRATA_DEBUG = "1";
+          };
           log = q4.log;
           loadMs = q4.loadMs;
         }

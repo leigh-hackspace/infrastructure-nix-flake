@@ -107,6 +107,13 @@ struct Pack {
     unit: String,
     /// Units to stop before starting this pack's child — the inverse half of `unit`.
     stop_units: Vec<String>,
+    /// Environment for the pack's **serve** process (not the engine it spawns: the serve
+    /// layer inherits `env` from its config itself). Needed because the serve layer is what
+    /// reads `STRATA_REQUEST_LINES` / `STRATA_DEBUG` / `STRATA_Q4S_DUMP`, and a row this
+    /// controller starts has no unit to put them in — so without this the only way to turn a
+    /// request log on was to export the variable in whatever shell typed `ensure`, which is
+    /// not a fact about the box and does not survive the next `ensure` from anywhere else.
+    env: Vec<(String, String)>,
 }
 
 /// The controller's state: which pack, which process, since when, and what it has done.
@@ -222,6 +229,11 @@ fn load_packs(path: &str) -> Result<Vec<Pack>, String> {
                 .get("stopUnits")
                 .and_then(|j| j.as_array())
                 .map(|a| a.iter().filter_map(|j| j.as_str().map(String::from)).collect())
+                .unwrap_or_default(),
+            env: row
+                .get("env")
+                .and_then(|j| j.as_object())
+                .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
                 .unwrap_or_default(),
             id,
             argv,
@@ -376,6 +388,10 @@ fn start_pack(p: &Pack) -> Result<u64, String> {
     if let Some(dir) = Path::new(&p.argv[0]).parent() {
         let before = std::env::var("PATH").unwrap_or_default();
         cmd.env("PATH", format!("{}:{}", dir.display(), before));
+    }
+    // The pack's own environment, for the serve layer's own switches (request logging).
+    for (k, v) in &p.env {
+        cmd.env(k, v);
     }
     // Own group, so `kill -- -PID` is exactly "this model and everything it started".
     cmd.process_group(0);
