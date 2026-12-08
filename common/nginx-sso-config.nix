@@ -26,18 +26,34 @@
 
   readSecret = name: lib.strings.trim (builtins.readFile (sopsSecretText name));
 
-  # The one `*.int` name that must see a real `X-WEBAUTH-User`, not the door's LAN/tailnet
-  # anonymous pass. `night-warden` records *who* ran an action, so an empty username would
-  # be a finding rather than an identity; this host is therefore excluded from every
-  # `@_anonymous` rule_set below and falls through to the `@_authenticated` rule, which
-  # yields nginx-sso's 401 -> `@error401` -> the login redirect. Every other name keeps
-  # its existing LAN/tailnet-anonymous behaviour byte-for-byte, because for any host that
-  # is not this one the inverted `x-host` rule matches, so each rule_set still matches.
-  wardenHost = "night-warden.int.${CONFIG.PUBLIC_DOMAIN}";
-  wardenRules = [
+  # The `*.int` names that must see a real `X-WEBAUTH-User`, not the door's LAN/tailnet/home
+  # anonymous pass. `night-warden` records *who* ran an action, so an empty username would be a
+  # finding rather than an identity; `night-audit` is here for a second reason, and it is the
+  # reason this stopped being one string: its own server answers 401 with a body when it gets
+  # neither `X-WEBAUTH-User` nor `X-Audit-Token`, and **`proxy_intercept_errors` is not set
+  # anywhere in `common/nginx/int-vhost.nix`, so nginx forwards an *upstream* 401 verbatim** —
+  # `grep -c proxy_intercept_errors /etc/nginx/nginx.conf` on `gw` is `0`. So an `sso` row's
+  # `error_page 401 = @error401` only catches the 401 that `auth_request` itself raises, and a
+  # source the gate passes anonymously (a LAN `^10.3.`, a tailnet `^100.64.`/`^fd7a:`, or the
+  # home-side `^2a02:801[01]:` rows) reaches the app and is served the origin's 401 page instead
+  # of the login redirect. Excluding the host from every `@_anonymous` rule_set makes the *gate*
+  # raise the 401, which is the 401 `@error401` intercepts, so every network gets the same 302 to
+  # `login.leighhack.org`. Every other name keeps its existing LAN/tailnet-anonymous behaviour
+  # byte-for-byte, because for any host not named here the inverted `x-host` rule matches, so each
+  # rule_set still matches.
+  #
+  # A list, not one string, and one `x-host` rule with an anchored alternation: Go's RE2 has no
+  # negative lookahead, so `^(a|b)$` + `invert = true` is the only way to say "not any of these".
+  # `escapeRegex` each label because the dot in `night-audit.int` would otherwise be any
+  # character, and `^`/`$` keep `night-auditXint` from matching.
+  gateHosts = [
+    "night-warden.int.${CONFIG.PUBLIC_DOMAIN}"
+    "night-audit.int.${CONFIG.PUBLIC_DOMAIN}"
+  ];
+  gateHostRules = [
     {
       field = "x-host";
-      regexp = "^${lib.strings.escapeRegex wardenHost}$";
+      regexp = "^(${lib.concatStringsSep "|" (map lib.strings.escapeRegex gateHosts)})$";
       invert = true;
     }
   ];
@@ -103,7 +119,7 @@ in
               regexp = "^100.64.";
             }
           ]
-          ++ wardenRules;
+          ++ gateHostRules;
         allow = ["@_anonymous"];
       }
       # Grant Tailscale (IPv6)
@@ -115,7 +131,7 @@ in
               regexp = "^fd7a:115c:a1e0";
             }
           ]
-          ++ wardenRules;
+          ++ gateHostRules;
         allow = ["@_anonymous"];
       }
       # Grant Hackspace LAN (IPv4)
@@ -127,7 +143,7 @@ in
               regexp = "^10.3.";
             }
           ]
-          ++ wardenRules;
+          ++ gateHostRules;
         allow = ["@_anonymous"];
       }
       # Grant Hackspace LAN (IPv6)
@@ -139,7 +155,7 @@ in
               regexp = "^2001:8b0:1d14";
             }
           ]
-          ++ wardenRules;
+          ++ gateHostRules;
         allow = ["@_anonymous"];
       }
       # Grant Chris (IPv6) — **the same stopgap as the two `Chris Zen (IPv6)` rows in
@@ -161,7 +177,7 @@ in
               regexp = "^2a02:801[01]:";
             }
           ]
-          ++ wardenRules;
+          ++ gateHostRules;
         allow = ["@_anonymous"];
       }
     ];
