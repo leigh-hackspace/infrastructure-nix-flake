@@ -275,8 +275,14 @@ fn parse(body: &str, cfg: &HealthCfg) -> HealthRow {
             "node_load1" => load1 = value.parse().ok(),
             "node_load5" => load5 = value.parse().ok(),
             "node_load15" => load15 = value.parse().ok(),
-            "node_memory_MemAvailable_bytes" => mem_avail = value.parse().ok(),
-            "node_memory_MemTotal_bytes" => mem_total = value.parse().ok(),
+            "node_memory_MemAvailable_bytes" =>
+                // The fleet's exporter prints some values in Go's %g form
+                // (`8.201834496e+09`, measured on services1 2026-12-08), which
+                // `u64::from_str` rejects: parse as a float, then truncate. A
+                // byte count has no fractional part worth keeping.
+                mem_avail = value.parse::<f64>().ok().map(|v| v as u64),
+            "node_memory_MemTotal_bytes" =>
+                mem_total = value.parse::<f64>().ok().map(|v| v as u64),
             // The count, and the mode is matched with its **closing quote**:
             // aarch64's `mode="idle_nick"` is not an idle line for this
             // purpose, and `mode="idle"` cannot match inside it.
@@ -377,15 +383,15 @@ mod tests {
             "node_cpu_seconds_total{cpu=\"3\",mode=\"idle\"} 12301.2\n",
             "node_cpu_seconds_total{cpu=\"0\",mode=\"user\"} 999.9\n",
             "node_cpu_seconds_total{cpu=\"1\",mode=\"idle_nick\"} 42.0\n",
-            "node_memory_MemAvailable_bytes 7700000000\n",
-            "node_memory_MemTotal_bytes 16600000000\n",
+            "node_memory_MemAvailable_bytes 7.7e9\n",
+            "node_memory_MemTotal_bytes 1.66e10\n",
         );
         let row = parse(body, &cfg());
         assert_eq!(row.load1, Some(2.83), "node_load1, not node_load15");
         assert_eq!(row.load5, Some(2.96));
         assert_eq!(row.load15, Some(3.10));
         assert_eq!(row.ncpu, Some(4), "idle_nick is not an idle line, and there are four idle CPUs");
-        assert_eq!(row.mem_avail, Some(7_700_000_000));
+        assert_eq!(row.mem_avail, Some(7_700_000_000), "Go's %g form parses: the fleet's exporter prints it");
         assert_eq!(row.mem_total, Some(16_600_000_000));
         assert!((row.avail_pct.unwrap() - 46.38).abs() < 0.1);
         assert_eq!(row.tone, "ok", "services1's measured day: healthy on the fleet's own rules");
