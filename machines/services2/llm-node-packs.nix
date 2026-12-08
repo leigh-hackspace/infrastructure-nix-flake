@@ -26,7 +26,12 @@
 # `./llm-node.nix` supplies the commands.
 {
   # Menu order is the order a person reads the page in; the join is by id, never by order.
+  # `qwen4-35b-a3b-balanced` leads because it is the boot pack since 2026-12-08: the quality
+  # row, taken after Compact's 3.69 % "changes a sure word" produced agent turns that thought
+  # for 377 s and looped. It decodes 2.4x slower (measured below), and that is the trade that
+  # was asked for: slow and correct over fast and brain-damaged.
   order = [
+    "qwen4-35b-a3b-balanced"
     "qwen3.8-flash-next-coder-iq1m"
     "qwen4-35b-a3b-compact"
     "inkling-2-mini"
@@ -39,10 +44,58 @@
     # time to `ready:`.
     "qwen3.8-flash-next-coder-iq1m" = {
       title = "Qwen3.8-Flash-Next Coder (IQ1_M)";
-      # Default pack of the box: `llm-node-warm.service` ensures exactly this at boot.
-      default = true;
+      # No longer the boot pack as of 2026-12-08 (see `qwen4-35b-a3b-balanced` below); still one
+      # `llm-node ensure` away, and still the long-document row.
+      default = false;
       loadMs = 55000;
       log = "/var/lib/llm-node/qwen-coder.log";
+    };
+
+    # **Qwen4-35B-A3B Balanced — the quality row, and the boot pack since 2026-12-08.**
+    #
+    # Upstream names this the 24 GB pack, and this is a 12 GB card: it runs anyway, because the
+    # engine tiers the experts it cannot hold into *pinned host RAM* instead of refusing. Measured
+    # on this box 2026-12-08 (`STRATA.md`), the engine's own load lines:
+    #
+    #     q4lite tier: 8304 of 18640 MiB of experts on the card (38.5 %), the rest in pinned RAM
+    #     experts: 3939 in VRAM (8.11 GiB), 6301 in pinned host memory (10.09 GiB)
+    #     PLE table: locked in RAM (10.7 GiB; RAM budget 28.7 GiB, experts pinned 10.3 GiB)
+    #
+    # so it costs ~21 GiB of this box's 30.7 GiB of RAM (6 GiB left), while VRAM is unchanged at
+    # 11.3 of 12.3 GiB. **The price is speed, and it is measured, not estimated**: decode
+    # 26.5-28.5 tok/s against Compact's 63-68, prefill 305-310 tok/s against ~1,100, and a
+    # 25,012-token prompt read in 82 s against ~23 s.
+    #
+    # What it buys, from the pack's own published table: next-token agreement **96.788 %** against
+    # Compact's 89.288 %, and — the number that predicts an agent re-deriving a wrong belief — it
+    # "changes a sure word" in **0.13 %** of cases against Compact's **3.69 %**, a 28x difference.
+    # That is the whole reason this row exists, and the operator's stated trade: slow and correct
+    # over fast and brain-damaged.
+    #
+    # The counterpart, from the same day: a 3060 owner on the tracker measured Balanced passing
+    # their 13 golden cases and 3/3 needle retrieval at 32.7k, where Compact failed a factual
+    # case — and measured its prefill at 255 tok/s, which is this box's 305-310.
+    "qwen4-35b-a3b-balanced" = {
+      title = "Qwen4-35B-A3B (Balanced) — quality row, experts tiered into RAM";
+      default = true;
+      # Cold start measured 2026-12-08: engine spawn, 18.20 GiB of experts read and tiered
+      # (16.8 s of placement), then the 10.7 GiB PLE table locked. `/health` answered at ~2.5
+      # min. The bound is a wait, not a promise: it is what `llm-node ensure` allows before it
+      # calls the row failed.
+      loadMs = 240000;
+      log = "/var/lib/llm-node/qwen4-balanced.log";
+      packDir = "/home/leigh-admin/Models/Qwen4-35B-A3B-Strata";
+      packFile = "Qwen4-35B-A3B-Balanced.strata";
+      # The same two files Compact uses: the n-gram lookup table is a property of the model, not
+      # of the tier, and the drafter is pinned because it is part of the published pack on disk.
+      pleFile = "Qwen4-35B-A3B-PLE-Q4.gguf";
+      mtpFile = "Qwen4-35B-A3B-MTP.strata";
+      tokenizerDir = "tokenizer";
+      # `SHA256SUMS.txt` on the pack's repo, read 2026-12-08; `sha256sum -c` verified the 22.64 GB
+      # download before it was ever loaded against this row.
+      sha256 = "sha256-jy7lX+eLQmU5CeLSHKqKEg5+nPBVtK8wUGsr7KE0C+c=";
+      sha256Ple = "sha256-LZj+HDB/qASX38XhCsR6/d7gFUohD0IEMf5RgxzaLGA=";
+      sha256Mtp = "sha256-qIwV0nsnG7N5/wN1XEm+p2HVwX7FXdsLPvNuGj7ry8I=";
     };
 
     # Strata's Qwen4-35B-A3B **Compact** tier on the standalone `strata-q4-lite` CUDA engine —

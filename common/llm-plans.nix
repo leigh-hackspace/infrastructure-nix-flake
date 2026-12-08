@@ -56,6 +56,7 @@ let
   order = [
     "services2/inkling-2-mini"
     "services2/qwen3.8-flash-next-coder-iq1m"
+    "services2/qwen4-35b-a3b-balanced"
     "services2/qwen4-35b-a3b-compact"
     "services3/qwen3.8-flash-next-coder-iq1m"
     "aibox/qwen4-35b-a3b-ultra"
@@ -99,6 +100,24 @@ let
       # Not the "~3 minutes" in `strata-package.nix`'s prose, which is the full pack
       # preparation path rather than a service start.
       loadMs = 55000;
+    };
+
+    # The quality row on the same card, and the box's boot pack since 2026-12-08. Upstream names
+    # Balanced the 24 GB pack and this is a 12 GB card: the engine pins 10.09 GiB of the experts
+    # in RAM and keeps 8.11 GiB in VRAM, so it runs, at a measured cost — decode 26.5-28.5 tok/s
+    # against Compact's 63-68, prefill 305-310 against ~1,100 (`machines/services2/STRATA.md`).
+    # What it buys is the number that predicts a re-derived belief: it "changes a sure word" in
+    # 0.13 % of cases against Compact's 3.69 %.
+    "services2/qwen4-35b-a3b-balanced" = {
+      box = "services2";
+      pack = "qwen4-35b-a3b-balanced";
+      title = "Qwen4-35B-A3B (Balanced) on the RTX 3060 — quality row, experts tiered into RAM";
+      note = "CUDA 13 / sm_86, strata-q4-lite; 18.20 GiB of experts, 8.11 GiB on the card and 10.09 GiB pinned in RAM, PLE 10.7 GiB locked — ~21 GiB of this box's 30.7 GiB. Decode 26.5-28.5 tok/s, prefill 305-310 tok/s, **65536** context (Compact reaches 262144 by keeping its experts on the card; this row cannot). 96.788 % next-token agreement, 0.13 % sure-word changes.";
+      switchable = true;
+      via = "strata.int.leighhack.org";
+      # Cold start measured 2026-12-08: 18.20 GiB of experts read and tiered, then the 10.7 GiB
+      # PLE table locked; `/health` answered at ~2.5 min. A wait, not a promise.
+      loadMs = 240000;
     };
 
     "services2/qwen4-35b-a3b-compact" = {

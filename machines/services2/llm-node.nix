@@ -89,6 +89,7 @@
   P = PACKS.packs;
   ink = P."inkling-2-mini";
   q4 = P."qwen4-35b-a3b-compact";
+  q4b = P."qwen4-35b-a3b-balanced";
 
   # The standalone Qwen4 host, on the CUDA backend — the build shape that makes
   # `STRATA_Q4_OPT` real (see ./strata-q4lite-package.nix's header for the gate and the 1-vs-0
@@ -235,98 +236,131 @@
   # `gdn_run(conv): out of memory`; with it off the 640 MiB floor leaves room for the int8 KV, and
   # 216,826 prompt tokens answer with a 4,000-token completion (./llm-node-packs.nix, and
   # `machines/services2/STRATA.md` for the bisect).
-  qwen4Config = pkgs.writeText "llm-node-qwen4.json" (
-    builtins.toJSON {
-      arch = "qwen4exp_q4_lite";
-      exe = "${q4Pkg}/bin/strata-q4-lite";
-      args = [
-        "--model"
-        "${q4.packDir}/${q4.packFile}"
-        "--ple-gguf"
-        "${q4.packDir}/${q4.pleFile}"
-        "--max-ctx"
-        "262144"
-        # **`int8`, not `q4_0` — `q4_0` corrupts memory on this engine build.** It was put here on
-        # the theory that halving the KV mapping (1.29 -> 0.70 GiB) was the second half of what
-        # bought 262144; it was not, and it faults. With `q4_0` at 131072 or 262144 a ~108k-token
-        # prompt prefills and then dies mid-generation at `forward: logits D2H: an illegal memory
-        # access was encountered` -> HTTP 400 (3/3 reproducible, 123 s in), while `int8` answers the
-        # same request. A prefill-only probe cannot see it: `q4_0` clears admission for 235,748
-        # tokens when the answer asked for is 48 long, because the fault is in the decode path.
-        "--kv"
-        "int8"
-      ];
-      # **No `sampling` block, and that is the fix: the model card's table now has a key for
-      # this row's `arch`, and it is per thinking state — which a static block cannot be.** The
-      # block that used to sit here (77be0d4) was written when `MODEL_CARD_SAMPLING` had no entry
-      # for `qwen4exp_q4_lite`; at pin `7f7dda38` it does (`serve/server_parts/http_api.py:672`),
-      # and what it says is `qwen4_dialect.SAMPLING_THINKING` = temperature 1.0, top_p 0.95,
-      # top_k 20, **presence_penalty 0.0**, against `SAMPLING_NON_THINKING` = 0.7 / 0.8 / 20 with
-      # presence 1.5. The card's 1.5 belongs to the *non-thinking* half only, and a `sampling`
-      # block applies to every request, so the old block pushed a penalty into thinking that the
-      # card does not want and withheld it from the instruct half that does. Precedence is why
-      # deleting it is the fix (`asks_greedy(*layers)`: the request, the Chat settings, then this
-      # block, and only then the table) — a config block **beats** the card.
-      # What a presence penalty does to a stuck thinking turn is not "stop it": it raises the cost
-      # of the exact tokens, so the model says the same thing again in other words and the cycle
-      # gets *longer* — the live report this answers ("looping, but the loops are bigger now").
-      # Read back with no `sampling defaults from the config:` banner line, the `GEN` line
-      # carrying `temperature=1.0` (sampled, not greedy), and two identical requests answering
-      # differently — the determinism test that a log line cannot fake.
-      # The fuse, and which way it points. `serve/server.py:9941` reads `reasoning_loop_recovery`
-      # (#728) as `false` (the default: run the loop to `max_tokens`, `finish_reason: "length"`) |
-      # `"stop"` | `"recover"`. `"recover"` over `"stop"` is a measured choice, not a preference: the
-      # live session on this row logged `think=7377 hmm=639 stop=length` while `"stop"` was armed --
-      # the guard missed a long-period cycle (`Niko1221/Strata-xeno#199`, `#216`: a 1,466-char-period
-      # thinking loop "neither loop-guard rule sees") and the reasoning was discarded anyway, which is
-      # the worst of both outcomes: no answer *and* the thinking lost. The two paths differ in the
-      # source: `:6413` branches on `== "stop"`, while the `:6502` log names the other one
-      # "instruction (reasoning_loop_recovery)" -- so `"recover"` injects an instruction and leaves
-      # the request's thinking budget whole, which is the requirement here: **nothing caps or
-      # truncates the reasoning, so no intelligence is traded for a faster failure.** What this
-      # deploy *is* the measurement of is that injected instruction's quality, read off the session
-      # transcript -- filler count per turn, `stopReason` (`toolUse`/`stop` rather than `length`),
-      # and `thinking` length -- rather than from a cap's arithmetic. Re-verify with:
-      #   sudo grep -oE 'reasoning_loop_recovery[^ ]*' /var/lib/llm-node/qwen4.log | tail
-      # and the per-turn `thinking` lengths in ~/.pi/agent/sessions/<this cwd>/*.jsonl.
-      reasoning_loop_recovery = "recover";
-      cwd = "${q4.packDir}";
-      # The CONVERTED directory, which serve regenerates into — writable, and outside the
-      # store (machines/aibox/STRATA.md's tokenizer trap).
-      tokenizer = "${q4.packDir}/${q4.tokenizerDir}";
-      # The pack id from ./llm-node-packs.nix: the menu's join key, not a display name.
-      model_name = "qwen4-35b-a3b-compact";
-      log = q4.log;
-      # The same names as the other two packs: all three answer one front-door name on one
-      # port, so the door's `strata.int` row serves whichever holds the card.
-      allowed_hosts = [
-        "10.3.1.21"
-        "services2"
-        "services2.int.leighhack.org"
-        "strata.int.leighhack.org"
-      ];
-      api_key = apiKey;
-      lib_dirs = ["/run/opengl-driver/lib"];
-      # **The drafter is off, deliberately, and it is the whole reason the row reaches 262144.**
-      # `MTP: weights 203 MiB, experts 254 MiB, scratch + KV 309 MiB` is ~0.75 GiB the drafter
-      # claims, and the reserve floor is `1000 MiB` with it versus `640 MiB` without -- ~1.4 GiB,
-      # which is the difference between a 65536 cap and a 262144 one. What it bought, measured
-      # through the serve layer's own `timings` on the two arms of the same day:
-      #   MTP on  (65536, int8): draft_n 0, draft_n_accepted 0, decode 68.2 / 67.6 t/s
-      #   MTP off (262144, int8):                                     decode ~63-68 t/s
-      # The drafter accepted **zero drafts**, so it was paying 0.75 GiB of a 11.7 GiB card for no
-      # measurable decode gain -- and `"off"` is written out rather than leaving `qwen4_mtp`
-      # unset, so a serve-layer default change cannot silently re-arm it.
-      #
-      # `q4.mtpFile` stays pinned and sha256-verified in ./llm-node-packs.nix because it is part
-      # of the published pack on disk; nothing starts it.
-      qwen4_mtp_mode = "off";
-      env.CUDA_VISIBLE_DEVICES = "0";
-      # `--parallel` is NOT passed: `STRATA_BUILD_FLAG_READY["parallel"]` is False at this pin,
-      # so the engine would reject it with exit 2, and upstream's own rule puts this card at
-      # "Compact 12 GB: 1-3" slots anyway.
-    }
-  );
+  # One builder, two tiers. `pack`, `maxCtx`, `modelName` and `log` are the only things that
+  # differ between Compact and Balanced; everything else below is the measured argument for the
+  # *engine and the card*, and a second copy of it would be two engines with the same name and
+  # different behaviour (`docs/pi-agent-models.md` is the drift this avoids).
+  qwen4ConfigFor = {
+    pack,
+    maxCtx,
+    modelName,
+    log,
+  }:
+    pkgs.writeText "llm-node-${modelName}.json" (
+      builtins.toJSON {
+        arch = "qwen4exp_q4_lite";
+        exe = "${q4Pkg}/bin/strata-q4-lite";
+        args = [
+          "--model"
+          "${pack.packDir}/${pack.packFile}"
+          "--ple-gguf"
+          "${pack.packDir}/${pack.pleFile}"
+          "--max-ctx"
+          maxCtx
+          # **`int8`, not `q4_0` — `q4_0` corrupts memory on this engine build.** It was put here on
+          # the theory that halving the KV mapping (1.29 -> 0.70 GiB) was the second half of what
+          # bought 262144; it was not, and it faults. With `q4_0` at 131072 or 262144 a ~108k-token
+          # prompt prefills and then dies mid-generation at `forward: logits D2H: an illegal memory
+          # access was encountered` -> HTTP 400 (3/3 reproducible, 123 s in), while `int8` answers the
+          # same request. A prefill-only probe cannot see it: `q4_0` clears admission for 235,748
+          # tokens when the answer asked for is 48 long, because the fault is in the decode path.
+          "--kv"
+          "int8"
+        ];
+        # **No `sampling` block, and that is the fix: the model card's table now has a key for
+        # this row's `arch`, and it is per thinking state — which a static block cannot be.** The
+        # block that used to sit here (77be0d4) was written when `MODEL_CARD_SAMPLING` had no entry
+        # for `qwen4exp_q4_lite`; at pin `7f7dda38` it does (`serve/server_parts/http_api.py:672`),
+        # and what it says is `qwen4_dialect.SAMPLING_THINKING` = temperature 1.0, top_p 0.95,
+        # top_k 20, **presence_penalty 0.0**, against `SAMPLING_NON_THINKING` = 0.7 / 0.8 / 20 with
+        # presence 1.5. The card's 1.5 belongs to the *non-thinking* half only, and a `sampling`
+        # block applies to every request, so the old block pushed a penalty into thinking that the
+        # card does not want and withheld it from the instruct half that does. Precedence is why
+        # deleting it is the fix (`asks_greedy(*layers)`: the request, the Chat settings, then this
+        # block, and only then the table) — a config block **beats** the card.
+        # What a presence penalty does to a stuck thinking turn is not "stop it": it raises the cost
+        # of the exact tokens, so the model says the same thing again in other words and the cycle
+        # gets *longer* — the live report this answers ("looping, but the loops are bigger now").
+        # Read back with no `sampling defaults from the config:` banner line, the `GEN` line
+        # carrying `temperature=1.0` (sampled, not greedy), and two identical requests answering
+        # differently — the determinism test that a log line cannot fake.
+        # The fuse, and which way it points. `serve/server.py:9941` reads `reasoning_loop_recovery`
+        # (#728) as `false` (the default: run the loop to `max_tokens`, `finish_reason: "length"`) |
+        # `"stop"` | `"recover"`. `"recover"` over `"stop"` is a measured choice, not a preference: the
+        # live session on this row logged `think=7377 hmm=639 stop=length` while `"stop"` was armed --
+        # the guard missed a long-period cycle (`Niko1221/Strata-xeno#199`, `#216`: a 1,466-char-period
+        # thinking loop "neither loop-guard rule sees") and the reasoning was discarded anyway, which is
+        # the worst of both outcomes: no answer *and* the thinking lost. The two paths differ in the
+        # source: `:6413` branches on `== "stop"`, while the `:6502` log names the other one
+        # "instruction (reasoning_loop_recovery)" -- so `"recover"` injects an instruction and leaves
+        # the request's thinking budget whole, which is the requirement here: **nothing caps or
+        # truncates the reasoning, so no intelligence is traded for a faster failure.** What this
+        # deploy *is* the measurement of is that injected instruction's quality, read off the session
+        # transcript -- filler count per turn, `stopReason` (`toolUse`/`stop` rather than `length`),
+        # and `thinking` length -- rather than from a cap's arithmetic. Re-verify with:
+        #   sudo grep -oE 'reasoning_loop_recovery[^ ]*' /var/lib/llm-node/qwen4.log | tail
+        # and the per-turn `thinking` lengths in ~/.pi/agent/sessions/<this cwd>/*.jsonl.
+        reasoning_loop_recovery = "recover";
+        cwd = "${pack.packDir}";
+        # The CONVERTED directory, which serve regenerates into — writable, and outside the
+        # store (machines/aibox/STRATA.md's tokenizer trap).
+        tokenizer = "${pack.packDir}/${pack.tokenizerDir}";
+        # The pack id from ./llm-node-packs.nix: the menu's join key, not a display name.
+        model_name = modelName;
+        log = log;
+        # The same names as the other two packs: all three answer one front-door name on one
+        # port, so the door's `strata.int` row serves whichever holds the card.
+        allowed_hosts = [
+          "10.3.1.21"
+          "services2"
+          "services2.int.leighhack.org"
+          "strata.int.leighhack.org"
+        ];
+        api_key = apiKey;
+        lib_dirs = ["/run/opengl-driver/lib"];
+        # **The drafter is off, deliberately, and it is the whole reason the row reaches 262144.**
+        # `MTP: weights 203 MiB, experts 254 MiB, scratch + KV 309 MiB` is ~0.75 GiB the drafter
+        # claims, and the reserve floor is `1000 MiB` with it versus `640 MiB` without -- ~1.4 GiB,
+        # which is the difference between a 65536 cap and a 262144 one. What it bought, measured
+        # through the serve layer's own `timings` on the two arms of the same day:
+        #   MTP on  (65536, int8): draft_n 0, draft_n_accepted 0, decode 68.2 / 67.6 t/s
+        #   MTP off (262144, int8):                                     decode ~63-68 t/s
+        # The drafter accepted **zero drafts**, so it was paying 0.75 GiB of a 11.7 GiB card for no
+        # measurable decode gain -- and `"off"` is written out rather than leaving `qwen4_mtp`
+        # unset, so a serve-layer default change cannot silently re-arm it.
+        #
+        # `q4.mtpFile` stays pinned and sha256-verified in ./llm-node-packs.nix because it is part
+        # of the published pack on disk; nothing starts it.
+        qwen4_mtp_mode = "off";
+        env.CUDA_VISIBLE_DEVICES = "0";
+        # `--parallel` is NOT passed: `STRATA_BUILD_FLAG_READY["parallel"]` is False at this pin,
+        # so the engine would reject it with exit 2, and upstream's own rule puts this card at
+        # "Compact 12 GB: 1-3" slots anyway.
+      }
+    );
+
+  qwen4Config = qwen4ConfigFor {
+    pack = q4;
+    maxCtx = "262144";
+    modelName = "qwen4-35b-a3b-compact";
+    log = q4.log;
+  };
+
+  # **Balanced: the quality row, and the boot pack since 2026-12-08.** Its experts do not fit the
+  # card — the engine pins 10.15 GiB of them in RAM and keeps 8.05 GiB in VRAM — so the elastic KV
+  # takes its cells out of those 8.05 GiB instead of free card memory: `0 chunks from free card
+  # memory, 20 taken from the experts` on every growth, measured from 12 K prompt tokens up. The
+  # window is 262144 for the same reason Compact's is: **this box's agent sessions run at 136-153 K
+  # prompt tokens**, and a row that answers only to 65536 refuses exactly the turns it exists for
+  # (measured: `prompt (71295 tokens) leaves no room to answer in the context (65536)`).
+  # `--kv int8` for the same reason as Compact's: `q4_0` faults in decode on this engine build,
+  # and `--max-ctx` does not change that.
+  balancedConfig = qwen4ConfigFor {
+    pack = q4b;
+    maxCtx = "262144";
+    modelName = "qwen4-35b-a3b-balanced";
+    log = q4b.log;
+  };
 
   # The three packs, in the one form `crates/llm-node` reads. The Coder pack names a **unit**;
   # the other two name a command the node owns. `loadMs` is the measured cold cost, shown to
@@ -334,6 +368,36 @@
   packsJson = pkgs.writeText "llm-node-packs.json" (
     builtins.toJSON {
       packs = [
+        {
+          id = "qwen4-35b-a3b-balanced";
+          argv = [
+            "${strataPkg}/bin/strata-server"
+            "--engine"
+            "strata"
+            "--config"
+            "${balancedConfig}"
+            "--host"
+            "${HOSTS.services2}"
+            "--port"
+            "8080"
+          ];
+          stopUnits = ["strata.service"];
+          # The same two switches the Compact row carries, for the same reasons: the request line
+          # is this row's permanent record (`cached` vs `read` is whether a turn paid a prefill),
+          # and the debug line is what the model actually said, thinking included. The card-wins
+          # switch matters *more* here, not less: this row is the one an agent runs on, and greedy
+          # decoding in thinking is what replays the same plan and tool call turn after turn.
+          env = {
+            STRATA_REQUEST_LINES = "1";
+            STRATA_DEBUG = "1";
+            STRATA_CARD_WINS_GREEDY = "1";
+            # Two engines on one card are not a thing, so the tier that answers here must not be
+            # asked for `--parallel`; the serve layer reads this as the row's slot count.
+            CUDA_VISIBLE_DEVICES = "0";
+          };
+          log = q4b.log;
+          loadMs = q4b.loadMs;
+        }
         {
           id = "qwen3.8-flash-next-coder-iq1m";
           argv = [];

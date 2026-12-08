@@ -801,3 +801,37 @@ Two upstream tests in `serve/test_reasoning_loop_recovery.py` encode the old mec
 **One more thing the patch changes, from the sampling finding above.** The recovery path raises `temperature` to at least 1.0 and **`presence_penalty` to at least 1.5** — the one thing the card says not to use in thinking, and the value that produces paraphrase cycles. Under `STRATA_CARD_WINS_GREEDY=1` this row now raises the temperature only and keeps the card's `presence_penalty 0.0`, so a recovery sharpens the decode instead of changing what the loop looks like.
 
 **What it does not do.** Recovery happens once per request (`not recovery_count`), so a reply that loops again after the nudge still runs to the budget — the nudge is an instruction, not a cap. Shrinking the remaining budget at the same moment is upstream's #7072 "soft landing" and would be the next thing to patch if a second loop shows up in the logs.
+
+## Balanced on the 3060: the pack upstream calls "24 GB" runs here, at 2.4x the cost (deployed 2026-12-08)
+
+Upstream publishes three tiers of Qwen4-35B-A3B — Ultra 28.08 GB / Balanced 22.64 GB / Compact 11.49 GB — and names 12 / 24 / 32 GB cards for them (`huggingface.co/strata-engine/Qwen4-35B-A3B-Strata`). This box is 12 GB, so it ran Compact and an earlier session concluded from that arithmetic that Balanced "lives on aibox by VRAM, not by preference". **That conclusion was wrong, and the way it was wrong is the reusable part**: the engine does not need the experts in VRAM. It tiers the ones that do not fit into *pinned host RAM* and keeps the rest on the card — `--resident-experts` is the same mechanism the Coder pack has used on this box since it shipped, so the question was never "does 18.20 GiB fit 12 GiB", it was "does 18.20 GiB fit 12 GiB + this box's spare RAM", and it does.
+
+**What the engine printed, loading Balanced here** (`/var/lib/llm-node/qwen4-balanced.log`):
+
+```
+q4lite tier: 8304 of 18640 MiB of experts on the card (38.5 % of the experts), the rest in pinned RAM
+experts: 3907 in VRAM (8.05 GiB), 6333 in pinned host memory (10.15 GiB), ranked by STRP profile
+q4lite: trunk 2.28 GiB, experts 18.20 GiB, 40 layers, load 2.4 s
+PLE table: locked in RAM (10.7 GiB; RAM budget 28.7 GiB, experts pinned 10.7 GiB)
+```
+
+So the row costs **~21 GiB of the box's 30.7 GiB of RAM** (6 GiB left free) and leaves VRAM where it was (11.3 of 12.3 GiB). It starts in **~30 s** to `ready:`, measured; the 240000 ms `loadMs` in `./llm-node-packs.nix` is the bound `llm-node ensure` allows, not the cost.
+
+**What it costs, measured on this card** (through the serve layer, both packs, same box):
+
+| | Compact | Balanced |
+| --- | ---: | ---: |
+| decode | 63-68 tok/s | **26.5-28.5 tok/s** |
+| prefill | ~1,100 tok/s | **305-310 tok/s** |
+| 25 K-token prompt, end to end | ~23 s | **82 s** |
+| RAM | ~14 GiB | ~24 GiB |
+| next-token agreement (upstream's table) | 89.288 % | **96.788 %** |
+| "changes a sure word" | **3.69 %** | **0.13 %** |
+
+That last row is why the row exists. A 12 GB 3060 owner on the tracker measured Balanced passing their 13 golden cases and 3/3 needle retrieval at 32.7k where Compact failed a factual case, and measured prefill at 255 tok/s — this box's 305-310. Locally the same shape shows up in one question: "Name the two rivers that flow through the city of Zurich" — **Balanced answers "The Limmat and the Sihl"**, which is exactly the case the tracker records Compact failing.
+
+**The window is 262144, and it took one measurement to get right.** The first deploy set 65536 on the theory that a pack whose experts are half in RAM cannot afford Compact's window. A real agent request then came back `400 ... prompt (71295 tokens) leaves no room to answer in the context (65536)` — and this box's agent sessions run at **136-153 K prompt tokens**, so 65536 would have refused precisely the turns the row was bought for. At 262144 the elastic KV takes its cells out of the 8.05 GiB of on-card experts rather than free card memory (`0 chunks from free card memory, 20 taken from the experts` on every growth, from 12 K prompt tokens up) and the row serves. The lesson is the one already in this file twice: a context number is not a preference, and a limit that looks conservative is a refusal waiting to happen.
+
+**Wiring, and what is one fact where.** `./llm-node-packs.nix` declares the pack (pack file, PLE, tokenizer, the three `sha256` pins from `SHA256SUMS.txt`, `loadMs`), `./llm-node.nix` renders its argv from the *same* builder as Compact's (`qwen4ConfigFor`, so the engine flags cannot drift between the two tiers) and sets its `env` — the same `STRATA_REQUEST_LINES`/`STRATA_DEBUG`/`STRATA_CARD_WINS_GREEDY` as Compact, because the card-wins switch matters most on the row an agent runs on. `common/llm-plans.nix` gives the hub a row, so `services2/qwen4-35b-a3b-balanced` appears in the menu and can be switched to through the router. **Balanced is `default = true`** — `llm-node-warm` ensures it at boot — and the Coder pack, which held that flag, is now explicitly `false`.
+
+**Re-verify with** (on services2): `sudo /run/current-system/sw/bin/llm-node status` (the loaded row), `sudo grep -E 'tier:|experts:|PLE table|ready:' /var/lib/llm-node/qwen4-balanced.log | tail -5`, and a request through `10.3.1.21:8080` whose `completion_tokens / duration` lands near 27 tok/s.
