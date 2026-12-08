@@ -51,7 +51,7 @@ let
 
     "services2-magnitude" = {
       name = "services2 — Magnitude (RTX 3060)";
-      baseUrl = "https://magnitude.int.leighhack.org/v1";
+      baseUrl = "https://magnitude.int.leighhack.org/inference/v1";
       note = "the second engine on the same card; `/props` is 403, so the window and the thinking flag are read from `/v1/models`; `machines/services2/magnitude.nix`";
     };
 

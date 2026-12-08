@@ -81,7 +81,7 @@ let
     "magnitude" = {
       name = "Magnitude (services2, RTX 3060)";
       shortName = "services2 (Magnitude)";
-      baseUrl = "https://magnitude.int.leighhack.org/v1";
+      baseUrl = "https://magnitude.int.leighhack.org/inference/v1";
       note = ''
         The second engine on services2's card and the box's default since 2026-12-08:
         `machines/services2/magnitude.nix`, door row `magnitude.int.leighhack.org`
