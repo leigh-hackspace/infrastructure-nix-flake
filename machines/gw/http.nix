@@ -382,7 +382,12 @@ in {
         builtins.filter (n: let
           u = door.rows.${n}.upstream or "page";
         in
-          u != "origin" && u != "page" && builtins.match "https?://[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?" u == null)
+          # The pattern allows a **path** after the port because a backend may serve its
+          # API under a prefix and nginx replaces the matched location with it
+          # (`magnitude.int` → `http://10.3.1.21:10100/inference/`, measured 2026-12-08: the
+          # app answers `/v1/models` with its landing page and a 403). What is still
+          # forbidden is a *hostname*, which is the whole point of the check.
+          u != "origin" && u != "page" && builtins.match "https?://[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?(/.*)?" u == null)
         (builtins.attrNames door.rows)
         == [];
       message = ''

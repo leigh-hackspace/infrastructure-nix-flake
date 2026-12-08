@@ -321,7 +321,14 @@ in {
     # Timeouts are the row: a 150K-token prompt is a 216 s read before the first token
     # (measured), and SSE must not be buffered or the read never arrives.
     "magnitude.int.leighhack.org" = {
-      upstream = "http://${hosts.services2}:10100";
+      # **The path is part of the upstream, and it is not decoration.** Magnitude serves its
+      # OpenAI dialect at `/inference/v1` — its `/v1/models` is the app's landing page and
+      # answers 403 (`{"error": …}`, measured 2026-12-08). nginx replaces the matched prefix
+      # when `proxy_pass` has a URI, so `location /` + `proxy_pass http://host:10100/inference/`
+      # turns the `/v1/…` every client here speaks into Magnitude's `/inference/v1/…`, once,
+      # for the router, the hub, pi and a human with curl alike. The trailing slash is what
+      # makes it a replacement rather than an append.
+      upstream = "http://${hosts.services2}:10100/inference/";
       bodySize = "1024M";
       timeouts = "3600s";
       proxyBuffering = false;
