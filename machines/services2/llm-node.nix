@@ -208,7 +208,13 @@
     # `machines/services2/patches/strata-qwen4-reuse.patch` and `./strata-package.nix`'s
     # `serveRoot` own the whole argument. The same list in `./strata.nix:79` is what keeps the
     # two instantiations one derivation (one engine build) instead of two.
-    servePatches = [./patches/strata-qwen4-reuse.patch];
+    servePatches = [
+      ./patches/strata-qwen4-reuse.patch
+      # A thinking request that asks for greedy decoding gets the model card instead
+      # (`qwen4exp_q4_lite`'s card forbids it; greedy replays the same plan and tool call
+      # forever). Off unless STRATA_CARD_WINS_GREEDY=1, which ./llm-node.nix sets for this pack.
+      ./patches/strata-qwen4-card-wins-greedy.patch
+    ];
   };
 
   # The Qwen4 run config. `arch = "qwen4exp_q4_lite"` is what routes the start through the
@@ -389,6 +395,14 @@
           env = {
             STRATA_REQUEST_LINES = "1";
             STRATA_DEBUG = "1";
+            # A request that asks for greedy decoding **in thinking mode** gets the model card
+            # instead (./patches/strata-qwen4-card-wins-greedy.patch). `qwen4exp_q4_lite`'s card
+            # is temperature 1.0 / top_p 0.95 / top_k 20 for thinking, and greedy there is the
+            # regime upstream #75 closed as "frequent thinking loops" — measured 2026-12-08 as
+            # 21 turns issuing a byte-identical command while the prompt grew 2,836 tokens a
+            # turn. Off by setting this to "0": a fixed-temperature evaluation against this row
+            # then keeps the determinism it asked for.
+            STRATA_CARD_WINS_GREEDY = "1";
           };
           log = q4.log;
           loadMs = q4.loadMs;

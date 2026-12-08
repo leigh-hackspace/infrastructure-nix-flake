@@ -1,0 +1,53 @@
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -603,6 +603,22 @@
+         pass
+ 
+ 
++#: Families whose model card forbids greedy decoding in thinking mode (SERVICES2 PATCH,
++#: STRATA_CARD_WINS_GREEDY). `qwen4_dialect.SAMPLING_THINKING` is 1.0 / 0.95 / 20; greedy loops.
++CARD_FORBIDS_GREEDY_THINKING = ("qwen4exp_q4_lite",)
++
++
++def _asks_effectively_greedy(sampling: dict) -> bool:
++    """True when the merged sampling is greedy in effect: temperature <= 0, or top_k 1."""
++    try:
++        t = sampling.get("temperature")
++        if t is not None and float(t) <= 0.0:
++            return True
++        return sampling.get("top_k") == 1
++    except (TypeError, ValueError):
++        return False
++
++
+ def echo_requests(log_path: str, offset: int) -> None:
+     """STRATA_REQUEST_LINES=1: one stdout line per finished request, from the engine's own summary in its log.
+ 
+@@ -6579,6 +6595,27 @@
+         if defaults:                   # the request's own fields win (explicit 0 stays greedy)
+             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
+             sampling = {**defaults, **req_values}
++        # SERVICES2 PATCH (STRATA_CARD_WINS_GREEDY=1): a family whose model card forbids greedy
++        # decoding in thinking mode. `qwen4exp_q4_lite`'s card is SAMPLING_THINKING = temperature
++        # 1.0, top_p 0.95, top_k 20; a client that asks for temperature 0 (or top_k 1) there gets
++        # the exact regime upstream #75 closed as "frequent thinking loops", and in an agent loop
++        # it is deterministic: the same plan and the same tool call, replayed turn after turn,
++        # which the prefix-reuse patch then makes cheap enough to spin silently. The request's own
++        # fields still win everywhere else - this is the one case where honouring "explicit 0
++        # stays greedy" produces a failure the model card rules out. Off unless the environment
++        # says so, so a fixed-temperature evaluation against this row keeps its determinism.
++        if (os.environ.get("STRATA_CARD_WINS_GREEDY") == "1" and thinking
++                and isinstance(sampling, dict) and self.model_arch in CARD_FORBIDS_GREEDY_THINKING
++                and _asks_effectively_greedy(sampling)):
++            card = model_card_sampling(self.model_arch, True)
++            if card:
++                sampling = {**sampling, **card}
++                if not getattr(self, "_card_wins_greedy_said", False):
++                    self._card_wins_greedy_said = True
++                    print(f"[strata] the request asked for greedy decoding in thinking mode; the "
++                          f"{self.model_arch} card forbids it, so this request ran with the card's sampling "
++                          f"(temperature {card.get('temperature')}, top_p {card.get('top_p')}, top_k {card.get('top_k')}); "
++                          f"STRATA_CARD_WINS_GREEDY=0 turns this off", flush=True)
+         if self.loop_direct_t1 and not thinking and not req_explicit_loop_passes:
+             loaded_passes = int(((getattr(self.engine, "info", None) or {}).get("loop_passes")) or 0)
+             if loaded_passes >= 2:

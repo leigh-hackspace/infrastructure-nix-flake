@@ -84,7 +84,13 @@ let
     # tidy: identical arguments are one derivation, so the engine builds once and the Qwen4
     # packs' serve layer (`./llm-node.nix`) gets the same patched Python the Coder pack does.
     # Leaving it out here would build this engine twice.
-    servePatches = [./patches/strata-qwen4-reuse.patch];
+    servePatches = [
+      ./patches/strata-qwen4-reuse.patch
+      # A thinking request that asks for greedy decoding gets the model card instead
+      # (`qwen4exp_q4_lite`'s card forbids it; greedy replays the same plan and tool call
+      # forever). Off unless STRATA_CARD_WINS_GREEDY=1, which ./llm-node.nix sets for this pack.
+      ./patches/strata-qwen4-card-wins-greedy.patch
+    ];
   };
 
   # Model layout. The GGUFs stay under ~/Models with everything else there; only
