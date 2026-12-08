@@ -224,8 +224,10 @@ pub fn route(
             },
         },
         // The Servers tab (`/api/servers`).  Empty server list means the tab is
-        // not configured, and the handler answers 404 rather than `{}`.
-        ("GET", "/api/servers") => servers::handler(args, &state.flows),
+        // not configured, and the handler answers 404 rather than `{}`.  The
+        // health cache travels with it: rule 31's cache is process-wide, and
+        // the handler serves it and refreshes behind it.
+        ("GET", "/api/servers") => servers::handler(args, &state.flows, &state.health),
         // The one write verb this box serves, and the only route that reads a
         // header.  `wake.rs` owns the reasons for each status; what the table
         // adds is that a GET does not match, so a wake cannot be triggered by a

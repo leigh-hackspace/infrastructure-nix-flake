@@ -8,6 +8,7 @@
 
 use crate::flows::Flows;
 use crate::args::Args;
+use crate::health;
 use crate::MAX_HISTORY;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
@@ -89,6 +90,11 @@ pub(crate) struct State {
     /// wake is logged there — so nothing has to survive a restart to be audited,
     /// and a restart that clears it costs one extra packet at most.
     pub(crate) wake_last: Mutex<HashMap<String, i64>>,
+    /// The Servers tab's health cache (rule 31): each target's last reading
+    /// from its own node_exporter, and the moment it was taken. The handler
+    /// serves it and refreshes behind it, so a slow exporter delays its own
+    /// next reading and nobody's answer.
+    pub(crate) health: health::Cache,
 }
 
 impl State {
@@ -100,6 +106,7 @@ impl State {
             history: Mutex::new(VecDeque::with_capacity(MAX_HISTORY)),
             flows: Mutex::new(Flows::new(hosts_files, leases_file)),
             wake_last: Mutex::new(HashMap::new()),
+            health: health::new_cache(),
         }
     }
 }
@@ -261,6 +268,10 @@ pub(crate) mod tests {
             status_port: 8088,
             status_timeout_secs: 2,
             ups_name: "apc".into(),
+            health_port: 0,
+            health_refresh_secs: 30,
+            health_load_factor: 2.0,
+            health_mem_pct: 10.0,
             wake: Vec::new(),
             wake_port: 9,
             wake_token: String::new(),

@@ -63,6 +63,12 @@
   RECORDS = import ../../common/dns-records.nix;
   TABLES = import ./lib/network-tables.nix;
   WAKE = import ./lib/wake-targets.nix;
+  # The two numbers at which the fleet calls a box's load or memory "bad", in
+  # the one place both this unit and the Prometheus alert rules read them
+  # (`common/health-thresholds.nix`): a row the Servers tab colours amber is a
+  # row the alert board would already have called amber, and two copies of one
+  # threshold drift the moment somebody retunes one of them.
+  HEALTH = import ../../common/health-thresholds.nix;
 
   # The SPA and the binary that embeds it — `CRANE.spaApp`, the one shape every
   # browser-served app in this fleet shares (common/crane.nix has the recipe, the pinned
@@ -327,6 +333,28 @@ in {
           "2"
           "--ups-name"
           "apc"
+        ]
+        # --- the Servers tab's health column (`crates/network-status/src/health.rs`) ---
+        # Load and RAM per row, from each box's own node_exporter on :9100
+        # (`common/exporters.nix`, LAN-bound on the flake machines; the NAS
+        # runs no exporter and its row honestly says `unreadable`). The same
+        # socket services1's Prometheus already scrapes per box, so the page
+        # and the alert board read one number — and the two thresholds are
+        # read from `common/health-thresholds.nix`, the one table
+        # `machines/services1/services/observability.nix` builds its `HighLoad`
+        # and `LowMemory` exprs from too. The cache window is the reason this
+        # is not a per-poll scrape: four boxes' ~200 KB every 5 s would be
+        # ~200 KB/s across the LAN for a number that moves on the minute; the
+        # row serves the last reading in between and says it is kept (rule 31).
+        ++ [
+          "--health-port"
+          "9100"
+          "--health-refresh"
+          "30"
+          "--health-load-factor"
+          (toString HEALTH.loadFactor)
+          "--health-mem-pct"
+          (toString HEALTH.memAvailMinPct)
         ]
         # --- the wake verb (`POST /api/wake/<name>`) ---------------------------
         # The one write endpoint this box serves, and the reason the tab has a

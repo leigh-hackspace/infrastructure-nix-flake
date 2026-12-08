@@ -12,7 +12,12 @@
 //!     /api/status` on `:8088`) — that the box *answers*, with what its units
 //!     are doing, and nothing else,
 //!   * the UPS, here — why an outage was decided (a fact about this box's own
-//!     load), shown as its own block, never as a per-server verdict.
+//!     load), shown as its own block, never as a per-server verdict,
+//!   * the box's own node_exporter (`:9100/metrics`, `health.rs`) — load and
+//!     RAM per row, on the same socket the alert board scrapes and the same
+//!     thresholds `common/health-thresholds.nix` gives it. A separate question
+//!     from the verdict above, with its own closed tone list and its own cache;
+//!     it never feeds `judge()`.
 //!
 //! Verdicts, in the order the router may answer them (`unreachable` is read
 //! **before** `dark`, or an outage that left every lease live would render as
@@ -61,7 +66,9 @@
 
 use crate::args::Args;
 use crate::flows::Flows;
+use crate::health::{self, HealthRow};
 use crate::leases;
+use crate::net::{self, Dial};
 use crate::nets::Localness;
 use crate::probe::now_ts;
 use crate::ups::{ups_block, UpsBlock};
@@ -69,7 +76,8 @@ use crate::wake;
 use common_json::quoted;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::net::{IpAddr, TcpStream};
+use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// What the row may offer to do about a dark box, and why not if it may not.
@@ -141,131 +149,6 @@ pub struct ServerTarget {
     pub name: String,
     pub ip: IpAddr,
 }
-
-/// One dial, as the page reports it. `ok` means the HTTP status line parsed
-/// with a 2xx code; `error` carries the OS's own words otherwise.
-#[derive(Clone, Debug)]
-pub struct Dial {
-    pub attempted: bool,
-    pub ok: bool,
-    pub http_status: Option<u16>,
-    pub error: Option<String>,
-}
-
-impl Dial {
-    fn not_attempted() -> Self {
-        Dial {
-            attempted: false,
-            ok: false,
-            http_status: None,
-            error: None,
-        }
-    }
-
-    /// The dial's own thread died.  Not the same as a box that refused: it is
-    /// a fault here, and said as one rather than counted as a reply or as a
-    /// timeout.
-    fn crashed() -> Self {
-        Dial {
-            attempted: true,
-            ok: false,
-            http_status: None,
-            error: Some("the dial's own thread died".into()),
-        }
-    }
-}
-
-/// A bounded HTTP GET of `http://<ip>:<port>/api/status`. Bounded is the point:
-/// this runs on every poll and a box that has gone dark must not hold the
-/// whole answer hostage. A dead box answers nothing, times out, or refuses
-/// with a refused connection — every one of those is an answer.
-fn dial(ip: IpAddr, port: u16, timeout: Duration) -> Dial {
-    let addr = std::net::SocketAddr::new(ip, port);
-    let ip_str = ip.to_string();
-    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
-        Ok(s) => s,
-        Err(e) => {
-            return Dial {
-                attempted: true,
-                ok: false,
-                http_status: None,
-                error: Some(format!("connect: {e}")),
-            }
-        }
-    };
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    let req = format!("GET /api/status HTTP/1.1\r\nHost: {ip_str}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(req.as_bytes()).is_err() {
-        return Dial {
-            attempted: true,
-            ok: false,
-            http_status: None,
-            error: Some("write: could not send the request".into()),
-        };
-    }
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        match std::io::Read::read(&mut stream, &mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if buf.len() >= 4096 {
-                    break;
-                }
-                // Headers are enough to know the answer; stop as soon as we
-                // have the status line.
-                if let Some(pos) = find_crlf(&buf) {
-                    let head = &buf[..pos];
-                    let line = head.split(|&b| b == b'\n').next().unwrap_or(head);
-                    return parse_status_line(line);
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    // Read to EOF without a status line we could parse: the connection closed
-    // cleanly at the headers but we somehow missed the first CRLF.
-    let text = String::from_utf8_lossy(&buf);
-    let line = text.lines().next().unwrap_or("");
-    parse_status_line(line.as_bytes())
-}
-
-fn find_crlf(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|w| w == b"\r\n")
-}
-
-fn parse_status_line(line: &[u8]) -> Dial {
-    let line = String::from_utf8_lossy(line);
-    let mut parts = line.split_whitespace();
-    let _version = parts.next();
-    let code: Option<u16> = parts
-        .next()
-        .and_then(|s| s.parse().ok());
-    match code {
-        Some(c) if (200..300).contains(&c) => Dial {
-            attempted: true,
-            ok: true,
-            http_status: Some(c),
-            error: None,
-        },
-        Some(c) => Dial {
-            attempted: true,
-            ok: false,
-            http_status: Some(c),
-            error: Some(format!("HTTP {c}")),
-        },
-        None => Dial {
-            attempted: true,
-            ok: false,
-            http_status: None,
-            error: Some(format!("could not parse status line: {line:?}")),
-        },
-    }
-}
-
-use std::io::Write as _;
 
 /// The router's own route table: does this box have a route to the address?
 ///
@@ -369,6 +252,10 @@ pub struct ServerView {
     pub status_url: Option<String>,
     /// what the row may offer to do about a dark box, and why not.
     pub wake: WakeInfo,
+    /// Load and RAM from the box's own exporter, or `None` when the health
+    /// channel is off (`--health-port 0`) — a null says "not asked", and the
+    /// page must not read it as "asked, nothing there".
+    pub health: Option<HealthRow>,
 }
 
 /// The verdict, in the order §8 fixes it — read as a decision tree, not as a
@@ -457,6 +344,15 @@ pub struct Options<'a> {
     pub wake: &'a [wake::Target],
     /// The `--vlan`/`--local-prefix` list, which decides each row's broadcast.
     pub local_nets: &'a Localness,
+    /// The health channel: each box's node_exporter port (0 disables it), the
+    /// cache window, and the two thresholds from `common/health-thresholds.nix`.
+    pub health_port: u16,
+    pub health_refresh_secs: u64,
+    pub health_load_factor: f64,
+    pub health_mem_pct: f64,
+    /// The process-wide reading cache (rule 31): keep the last known value
+    /// while the socket is down, and say which of the two you are serving.
+    pub health_cache: &'a health::Cache,
 }
 
 pub fn build(
@@ -473,7 +369,18 @@ pub fn build(
         lease_ttl,
         wake: wake_targets,
         local_nets,
+        health_port,
+        health_refresh_secs,
+        health_load_factor,
+        health_mem_pct,
+        health_cache,
     } = *opts;
+    let health_cfg = health::HealthCfg {
+        port: health_port,
+        refresh_secs: health_refresh_secs,
+        load_factor: health_load_factor,
+        mem_pct: health_mem_pct,
+    };
     let rows: Vec<crate::names::LeaseLine> = match lease_file {
         Some(path) => leases::read(path).map(|f| f.rows).unwrap_or_default(),
         None => Vec::new(),
@@ -501,8 +408,31 @@ pub fn build(
     let port = args_status_port;
     let timeout = Duration::from_secs(args_status_timeout_secs);
     let ups_name = args_ups_name.to_string();
+    // The health fetch joins the same scope, and only for targets this box
+    // has a route to: a box the router cannot reach is not scraped and re-
+    // scraped every window, its row simply says `no-route`. The fetcher itself
+    // never holds the cache lock across a dial, and only dials targets whose
+    // reading is due — the cache window is what keeps ~200 KB × five boxes off
+    // the LAN every five seconds.
+    let health_targets: Vec<Arc<(String, IpAddr)>> = if health_port > 0 {
+        staged
+            .iter()
+            .filter(|(_, reachable, ..)| *reachable)
+            .map(|(t, ..)| Arc::new((t.name.clone(), t.ip)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let (servers, ups) = std::thread::scope(|s| {
         let ups_h = s.spawn(move || ups_block(&ups_name));
+        let health_h = if health_targets.is_empty() {
+            None
+        } else {
+            let cache = health_cache;
+            let cfg = &health_cfg;
+            let targets = &health_targets;
+            Some(s.spawn(move || health::fetch_all(cache, targets, cfg, now)))
+        };
         let dials: Vec<Option<_>> = staged
             .iter()
             .map(|(t, _reachable, url, _lease, _seen)| {
@@ -510,16 +440,28 @@ pub fn build(
                 // has no route to ask for.
                 url.as_ref().map(|_| {
                     let ip = t.ip;
-                    s.spawn(move || dial(ip, port, timeout))
+                    s.spawn(move || net::dial(ip, port, timeout))
                 })
             })
             .collect();
 
+        // Joined **before** the rows are served: the fetch runs concurrently
+        // with the dials, so waiting for it here costs nothing the dials did
+        // not already pay, and a first-ever answer then carries the reading
+        // instead of `pending`.
+        if let Some(h) = health_h {
+            let _ = h.join();
+        }
         let mut rows_out = Vec::new();
         for ((target, reachable, status_url, lease, seen), handle) in staged.iter().zip(dials) {
             let dial = match handle {
                 Some(h) => h.join().unwrap_or_else(|_| Dial::crashed()),
                 None => Dial::not_attempted(),
+            };
+            let health = if health_port > 0 {
+                Some(health::serve(health_cache, target.ip, *reachable, now))
+            } else {
+                None
             };
             rows_out.push(ServerView {
                 name: target.name.clone(),
@@ -530,6 +472,7 @@ pub fn build(
                 traffic: seen.map(|ts| (ts, now.saturating_sub(ts))),
                 status_url: status_url.clone(),
                 wake: wake_for(wake_targets, local_nets, &target.name, target.ip),
+                health,
             });
         }
         (rows_out, ups_h.join().unwrap_or_else(|_| UpsBlock::crashed()))
@@ -600,7 +543,7 @@ pub fn json(view: &ServersView) -> String {
         );
         let _ = write!(
             out,
-            "{{\"name\":{},\"ip\":{},\"verdict\":{},\"dial\":{},\"lease\":{},\"traffic\":{},\"status_url\":{},\"wake\":{}}}",
+            "{{\"name\":{},\"ip\":{},\"verdict\":{},\"dial\":{},\"lease\":{},\"traffic\":{},\"status_url\":{},\"wake\":{},\"health\":{}}}",
             quoted(&s.name),
             quoted(&s.ip.to_string()),
             quoted(s.verdict.as_str()),
@@ -609,6 +552,7 @@ pub fn json(view: &ServersView) -> String {
             traffic,
             json_str_opt(&s.status_url),
             wake_json(&s.wake),
+            health::row_json(s.health.as_ref()),
         );
     }
     out.push_str("],\"ups\":");
@@ -655,7 +599,11 @@ pub fn parse_targets(raw: &str) -> (Vec<ServerTarget>, Vec<String>) {
 /// The `/api/servers` handler: an empty target list is a disabled tab and
 /// answers 404 rather than `{}` — "no servers configured" must not read as
 /// an empty table of healthy servers, and the same honesty rule as `--no-leases`.
-pub(crate) fn handler(args: &Args, flows: &std::sync::Mutex<Flows>) -> common_web::Reply {
+pub(crate) fn handler(
+    args: &Args,
+    flows: &std::sync::Mutex<Flows>,
+    health_cache: &health::Cache,
+) -> common_web::Reply {
     if args.servers.is_empty() {
         return common_web::Reply::json(
             404,
@@ -681,6 +629,11 @@ pub(crate) fn handler(args: &Args, flows: &std::sync::Mutex<Flows>) -> common_we
         lease_ttl: args.lease_ttl,
         wake: &args.wake,
         local_nets: &args.local_nets,
+        health_port: args.health_port,
+        health_refresh_secs: args.health_refresh_secs,
+        health_load_factor: args.health_load_factor,
+        health_mem_pct: args.health_mem_pct,
+        health_cache,
     };
     let view = build(&args.servers, &traffic, &opts, now);
     common_web::Reply::json(200, &json(&view))
@@ -759,8 +712,10 @@ mod tests {
     #[test]
     fn dial_reports_refusal_rather_than_guessing() {
         // Nothing should be listening on this port on loopback; the dial must
-        // report a failure, not invent a status.
-        let d = dial("127.0.0.1".parse().unwrap(), 1, Duration::from_millis(200));
+        // report a failure, not invent a status.  (The primitive itself lives
+        // in `net.rs` and its own test is there; this one pins that the row's
+        // verdict channel still reads a refusal as a refusal.)
+        let d = net::dial("127.0.0.1".parse().unwrap(), 1, Duration::from_millis(200));
         assert!(d.attempted);
         assert!(!d.ok);
         assert!(d.http_status.is_none());
@@ -907,6 +862,7 @@ mod tests {
         let mut local_nets = Localness::new(&[]);
         local_nets.add_named(&["vlan225=10.3.1.0/24".to_string()]);
         let wake = wake_targets(&["services1=c8:d3:ff:a5:b2:25"]);
+        let health_cache = health::new_cache();
         let opts = Options {
             status_port: 0,
             status_timeout_secs: 1,
@@ -915,6 +871,11 @@ mod tests {
             lease_ttl: 86_400,
             wake: &wake,
             local_nets: &local_nets,
+            health_port: 0,
+            health_refresh_secs: 30,
+            health_load_factor: 2.0,
+            health_mem_pct: 10.0,
+            health_cache: &health_cache,
         };
         let view = build(
             &[
@@ -941,6 +902,9 @@ mod tests {
             body.contains("\"reason\":\"no --wake row for this name\""),
             "{body}"
         );
+        // A disabled health port nulls the cell on every row: "not asked",
+        // never "asked and nothing there".
+        assert!(body.contains("\"health\":null"), "{body}");
     }
 
     #[test]

@@ -49,8 +49,9 @@
 //!   GET  /api/wan        the WAN supervisor's status file, verbatim
 //!   GET  /api/servers    which servers are up: one row per target with a verdict
 //!                        (`answered` / `seen` / `unreachable` / `dark` / `quiet` /
-//!                        `unknown`) plus the dial it tried, the lease, the traffic window
-//!                        and the UPS block — the design is `docs/ups-and-fleet-shutdown.md` §8
+//!                        `unknown`) plus the dial it tried, the lease, the traffic window,
+//!                        the box's own exporter for load and RAM (`health.rs`), and the
+//!                        UPS block — the design is `docs/ups-and-fleet-shutdown.md` §8
 //!   POST /api/wake/<name>  send a Wake-on-LAN magic packet to one target — the
 //!                        only write verb, and `wake.rs` owns who may ask
 //!   GET  /metrics        latest snapshot plus the connection table in
@@ -95,18 +96,23 @@
 //!   * `servers` — the Servers tab: the target list, a bounded dial of each box's
 //!     status dashboard, the per-server lease, the traffic window, the verdict,
 //!     and the UPS block
+//!   * `health` — the Servers tab's health channel: the bounded scrape of each
+//!     box's node_exporter, its parse, the cache, and the closed tone list
+//!   * `net` — the bounded HTTP GET both of the above dial with
 //!   * `wake` — the magic packet, who may send it, and where it is sent to
 //!   * `json` — the handful of JSON output primitives this crate hand-rolls
 
 mod args;
 mod conntrack;
 mod flows;
+mod health;
 mod http;
 mod json;
 mod leases;
 mod model;
 mod names;
 mod nets;
+mod net;
 mod probe;
 mod render;
 mod servers;
@@ -205,6 +211,28 @@ fn main() {
             "NOT SET — POST /api/wake always 403s"
         } else {
             "set"
+        },
+    );
+
+    eprintln!(
+        "  servers: {} (status port {}, health: {})",
+        if args.servers.is_empty() {
+            "disabled (no --servers)".to_string()
+        } else {
+            args.servers
+                .iter()
+                .map(|t| t.name.clone())
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+        args.status_port,
+        if args.health_port == 0 {
+            "disabled (no --health-port)".to_string()
+        } else {
+            format!(
+                "node_exporter :{}, refresh {}s, load factor {}, mem {}%",
+                args.health_port, args.health_refresh_secs, args.health_load_factor, args.health_mem_pct
+            )
         },
     );
 

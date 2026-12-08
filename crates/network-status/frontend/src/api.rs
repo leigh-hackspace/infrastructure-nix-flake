@@ -667,6 +667,51 @@ pub struct ServerRow {
     /// cannot explain the same absence differently.
     #[serde(default)]
     pub wake: WakeCell,
+    /// Load and RAM from the box's own node_exporter, or null when the health
+    /// channel is off — "not asked", which the panel prints as such rather than
+    /// as "asked and nothing there".
+    #[serde(default)]
+    pub health: Option<HealthBlock>,
+}
+
+/// The `health` cell of a Servers row (`src/health.rs`'s `HealthRow`).  The tone
+/// list is the backend's and closed: ok/warn/unreadable/no-route/off/pending —
+/// the page translates it rather than deriving it, because the thresholds live
+/// in `common/health-thresholds.nix` beside the alert rules that read them.
+#[derive(Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct HealthBlock {
+    #[serde(default)]
+    pub load1: Option<f64>,
+    #[serde(default)]
+    pub load5: Option<f64>,
+    #[serde(default)]
+    pub load15: Option<f64>,
+    /// Counted `mode="idle"` lines of `node_cpu_seconds_total` — the load's
+    /// denominator, and the reason the factor travels instead of an absolute.
+    #[serde(default)]
+    pub ncpu: Option<u64>,
+    #[serde(default)]
+    pub mem_avail: Option<u64>,
+    #[serde(default)]
+    pub mem_total: Option<u64>,
+    /// The share of RAM still available — what the box can still get, not
+    /// `MemFree`, which lies under load.
+    #[serde(default)]
+    pub avail_pct: Option<f64>,
+    #[serde(default)]
+    pub tone: String,
+    /// Why there is no reading, in the dial's own words.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// When the router last dialled this box's exporter.
+    #[serde(default)]
+    pub asked: i64,
+    /// When the reading was taken; `age` is `asked −` that.
+    #[serde(default)]
+    pub age: i64,
+    /// Rule 31: the numbers are real and are from an earlier window.
+    #[serde(default)]
+    pub kept: bool,
 }
 
 /// The `wake` cell of a Servers row (`src/servers.rs`'s `WakeInfo`).

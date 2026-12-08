@@ -291,6 +291,19 @@ table.conn td.empty { text-align: center; padding: 16px 0; }
 .ups-name { font-family: var(--mono); font-weight: 600; }
 .ups-kill { font-family: var(--mono); }
 .killpower { color: var(--bad); font-weight: 600; }
+/* The Servers tab's health cell: the box's own exporter, judged by the same
+   table the alert rules read (`common/health-thresholds.nix`).  Amber-only by
+   design — `warn` is the sheet's `--warn` and `ok` borrows `--good`; red never
+   appears in this column, because red here belongs to the reachability verdict
+   beside it.  The sparklines are the hand-rolled canvas at row height (the
+   card-size 46 px would bend every row out of shape), and `.health-kept` is
+   rule 31's sentence on the page: the numbers are real and are from an earlier
+   window. */
+.health { display: flex; flex-direction: column; gap: 2px; min-width: 150px; }
+.health-num { font-family: var(--mono); font-size: 11.5px; line-height: 1.3; white-space: nowrap; }
+.health-kept { font-size: 10.5px; line-height: 1.3; }
+.health-off { font-size: 11.5px; }
+.health-spark { margin-top: 1px; border: 0; background: transparent; }
 /* The lease's own hostname, when it disagrees with the flake's name for the
    address.  Smaller and dimmer than the row: two claims, one of them quieter. */
 .lease-name { font-size: 11px; }

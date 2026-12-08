@@ -99,6 +99,26 @@ pub struct Args {
     pub status_timeout_secs: u64,
     /// The NUT UPS to read the block for.
     pub ups_name: String,
+    /// The Servers tab's health channel: each box's own node_exporter port
+    /// (`common/exporters.nix`, LAN-bound on the flake machines).  0 disables
+    /// the channel and nulls the row's `health` cell — "not asked", never an
+    /// empty object.
+    pub health_port: u16,
+    /// How long a cached reading is served before the next scrape (`--health-
+    /// refresh`).  The refresh exists because five boxes' ~200 KB of metrics
+    /// every 5 s is ~200 KB/s across the LAN for a number that moves on the
+    /// minute; between refreshes the row serves the last reading and says it
+    /// is kept (rule 31).
+    pub health_refresh_secs: u64,
+    /// Load above `load_factor ×` the box's own idle-CPU count is `warn` — a
+    /// multiple of the CPU count, not an absolute, from
+    /// `common/health-thresholds.nix`, the one table the Prometheus alert rules
+    /// read too.
+    pub health_load_factor: f64,
+    /// Below this share of RAM *still available* the row is `warn` —
+    /// `MemAvailable`, not `MemFree`, again from the same table as the alert's
+    /// `LowMemory` expr.
+    pub health_mem_pct: f64,
     /// Which servers may be woken, as `name=mac` pairs, and the only source of a
     /// MAC for `POST /api/wake/<name>`.  Empty means the wake endpoint is off and
     /// answers 404 — the tab then has no button on any row, which is the state
@@ -179,6 +199,10 @@ pub fn parse(argv: &[String]) -> Args {
     let mut status_port: u16 = 8088;
     let mut status_timeout_secs: u64 = 2;
     let mut ups_name = "apc".to_string();
+    let mut health_port: u16 = 9100;
+    let mut health_refresh_secs: u64 = 30;
+    let mut health_load_factor: f64 = 2.0;
+    let mut health_mem_pct: f64 = 10.0;
     let mut wake_pairs: Vec<String> = Vec::new();
     let mut wake_port: u16 = 9;
     let mut wake_token = String::new();
@@ -341,6 +365,36 @@ pub fn parse(argv: &[String]) -> Args {
                     i += 1;
                 }
             }
+            // The health channel's four knobs.  Parsed here rather than in
+            // `servers.rs` beside `parse_flags` because they are floats and
+            // seconds, and `arg_num` is the honest parser: a typo is named on
+            // stderr and the default kept, because the symptom of a silently-
+            // defaulted threshold is a page that colours every row the wrong
+            // colour and looks healthy doing it.
+            "--health-port" => {
+                if let Some(v) = argv.get(i + 1) {
+                    health_port = arg_num("--health-port", v, health_port);
+                    i += 1;
+                }
+            }
+            "--health-refresh" => {
+                if let Some(v) = argv.get(i + 1) {
+                    health_refresh_secs = arg_num("--health-refresh", v, health_refresh_secs);
+                    i += 1;
+                }
+            }
+            "--health-load-factor" => {
+                if let Some(v) = argv.get(i + 1) {
+                    health_load_factor = arg_num("--health-load-factor", v, health_load_factor);
+                    i += 1;
+                }
+            }
+            "--health-mem-pct" => {
+                if let Some(v) = argv.get(i + 1) {
+                    health_mem_pct = arg_num("--health-mem-pct", v, health_mem_pct);
+                    i += 1;
+                }
+            }
             _ => {}
         }
         i += 1;
@@ -422,6 +476,10 @@ pub fn parse(argv: &[String]) -> Args {
         status_port,
         status_timeout_secs,
         ups_name,
+        health_port,
+        health_refresh_secs,
+        health_load_factor,
+        health_mem_pct,
         wake: wake_targets,
         wake_port,
         wake_token,
@@ -452,6 +510,12 @@ mod tests {
         assert_eq!(a.wake_min_interval, 10);
         assert!(a.wake_token.is_empty(), "no token by default");
         assert!(a.wake.is_empty(), "no wake list by default");
+        // The health channel defaults to the fleet's numbers: port 9100, a
+        // 30 s cache window, and the `common/health-thresholds.nix` pair.
+        assert_eq!(a.health_port, 9100);
+        assert_eq!(a.health_refresh_secs, 30);
+        assert_eq!(a.health_load_factor, 2.0);
+        assert_eq!(a.health_mem_pct, 10.0);
         // And `/etc/hosts`, because every Linux box has one.
         assert_eq!(a.hosts_files, vec!["/etc/hosts".to_string()]);
     }

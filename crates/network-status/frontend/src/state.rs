@@ -25,6 +25,21 @@ use crate::api::{
 /// the main chart 120, so 300 keeps both fed without a scrollback the page cannot draw.
 pub const MAXPTS: usize = 300;
 
+/// The Servers tab's health sparklines draw this many points. The health cache
+/// refreshes every 30 s, so this is roughly the last half hour of movement — and
+/// the window only grows when a number *changes* (see `poll_servers`), because
+/// the cached values between refreshes are the same reading, not new samples.
+pub const HEALTH_PTS: usize = 60;
+
+/// One row's health history, accumulated change-only. Two series, because the
+/// two numbers answer different questions: load (the load5 the alert rules judge)
+/// and the share of RAM still available.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct HealthSeries {
+    pub load: Vec<Option<f64>>,
+    pub mem: Vec<Option<f64>>,
+}
+
 /// Fallback when `/api/config` has not answered — the same pair the old `loadConfig`
 /// catch returned, so a page that cannot reach the API still says what it is.
 pub fn default_config() -> Config {
@@ -105,6 +120,12 @@ pub struct Store {
     /// first poll has not answered.
     pub servers: Signal<Option<ServersResponse>>,
     pub servers_err: Signal<Option<String>>,
+    /// Per-row health sparkline history, keyed by server name. Written only by
+    /// `poll_servers`, and only when a number actually moved: the backend caches
+    /// readings for `--health-refresh` seconds, and a poll between refreshes
+    /// would otherwise append the same reading over and over until the window
+    /// is a flat line of one sample.
+    pub health_hist: Signal<std::collections::HashMap<String, HealthSeries>>,
     /// The snapshot's own failure, either the `error` the backend reported or the reason
     /// the request did not answer. The banner reads this.
     pub snap_err: Signal<Option<String>>,
@@ -144,6 +165,7 @@ impl Store {
             wan_err: Signal::new(None),
             servers: Signal::new(None),
             servers_err: Signal::new(None),
+            health_hist: Signal::new(std::collections::HashMap::new()),
             snap_err: Signal::new(None),
             controls: Signal::new(ConnControls {
                 min_age: -1,
@@ -301,6 +323,34 @@ impl Store {
     pub async fn poll_servers(mut self) {
         match api::get_json::<ServersResponse>("/api/servers").await {
             Ok(r) => {
+                // Change-only accumulation (rule 31's page half): a point is
+                // pushed when a number differs from the last one held, so the
+                // sparkline shows movement and not the cache's refresh
+                // cadence. A row with no reading pushes nothing — absence is
+                // never a measured zero, and a gap is a shorter line.
+                {
+                    let mut h = self.health_hist.write();
+                    for s in &r.servers {
+                        let Some(hb) = &s.health else { continue };
+                        let e = h.entry(s.name.clone()).or_default();
+                        if let Some(v) = hb.load5 {
+                            if e.load.last().copied().flatten() != Some(v) {
+                                e.load.push(Some(v));
+                                while e.load.len() > HEALTH_PTS {
+                                    e.load.remove(0);
+                                }
+                            }
+                        }
+                        if let Some(v) = hb.avail_pct {
+                            if e.mem.last().copied().flatten() != Some(v) {
+                                e.mem.push(Some(v));
+                                while e.mem.len() > HEALTH_PTS {
+                                    e.mem.remove(0);
+                                }
+                            }
+                        }
+                    }
+                }
                 self.servers.set(Some(r));
                 self.servers_err.set(None);
             }

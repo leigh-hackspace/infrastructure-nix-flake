@@ -27,7 +27,8 @@
 
 use dioxus::prelude::*;
 
-use crate::api::{post_wake, ServerRow, ServersResponse};
+use crate::api::{post_wake, HealthBlock, ServerRow, ServersResponse};
+use crate::chart::{canvas, sparkline_h, Plot};
 use crate::format::fmt_dur;
 use crate::state::Store;
 
@@ -97,6 +98,134 @@ fn contact_str(s: &ServerRow, _now: i64) -> String {
     match &s.traffic {
         Some(t) => format!("{} ago", fmt_dur(Some(t.age))),
         None => "never".to_string(),
+    }
+}
+
+/// The health tone's colour. The list is the backend's and closed
+/// (ok/warn/unreadable/no-route/off/pending), and this column is **amber-only**:
+/// `warn` is the sheet's `--warn`, `ok` is the only other colour it borrows, and
+/// red never appears here — red in this table belongs to the reachability
+/// verdict, which answers a different question.
+fn health_tone(t: &str) -> &'static str {
+    match t {
+        "ok" => "good",
+        "warn" => "warn",
+        _ => "",
+    }
+}
+
+/// What each health tone means in one sentence, as the cell's tooltip — the same
+/// habit as the verdict cell: a cell that says `unreadable` must not leave the
+/// operator to guess whether it means "off" or "not scraped".
+fn health_why(h: &HealthBlock) -> String {
+    let base = match h.tone.as_str() {
+        "ok" => "load and RAM both within the fleet's thresholds",
+        "warn" => "load over the factor, or RAM available under the floor",
+        "unreadable" => "the exporter gave no usable answer — not evidence about the box",
+        "pending" => "no reading from this box yet",
+        "no-route" => "this router has no route to it — not evidence about the box",
+        "off" => "the health channel is switched off on the backend",
+        _ => "a tone this page does not know — the backend is newer than the bundle",
+    };
+    match &h.error {
+        Some(e) => format!("{base}: {e}"),
+        None => base.to_string(),
+    }
+}
+
+/// The two numbers, or dashes. A dash here is "no reading", never zero:
+/// absence is never a measured zero, and the two read very differently in a
+/// table an operator scans for the bad row.
+fn health_numbers(h: &HealthBlock) -> String {
+    let load = match h.load5 {
+        Some(l) => format!("load {l:.2}"),
+        None => "load –".to_string(),
+    };
+    let cpus = match h.ncpu {
+        Some(n) => format!(" / {n} CPUs"),
+        None => String::new(),
+    };
+    let mem = match h.avail_pct {
+        Some(p) => format!("· {}% RAM free", p.round() as i64),
+        None => "· RAM –".to_string(),
+    };
+    format!("{load}{cpus} {mem}")
+}
+
+/// One row's health sparkline: the load5 series or the RAM-available series,
+/// drawn from the store's change-only history (`state.rs`'s `poll_servers` —
+/// a point is pushed only when the number moved, so the window shows movement
+/// and not the backend cache's refresh cadence).
+#[component]
+fn HealthSpark(store: Store, name: String, field: &'static str) -> Element {
+    let mut mounted = use_signal(|| false);
+    let id = format!("health-spark-{name}-{field}");
+    let id_for_effect = id.clone();
+
+    use_effect(move || {
+        if !*mounted.read() {
+            return;
+        }
+        // The same two reads every draw effect makes: a resize invalidates the
+        // picture, and a canvas in a hidden tabpanel has no width.
+        store.redraw.read();
+        store.tab.read();
+        let hist = store.health_hist.read();
+        let Some(series) = hist.get(&name) else {
+            return;
+        };
+        let data: &[Option<f64>] = if field == "load" { &series.load } else { &series.mem };
+        let Some(el) = canvas(&id_for_effect) else {
+            return;
+        };
+        // Amber for load (the sheet's `--warn`, the tone this column judges
+        // with), teal for memory (the sheet's `--up`): two questions, two
+        // colours, no charting library — the same hand-rolled polyline as the
+        // rest of the page.
+        let color = if field == "load" { "#f1c40f" } else { "#2dd4bf" };
+        sparkline_h(&el, &[Plot::new(data, color)], crate::state::HEALTH_PTS, 20.0);
+    });
+
+    rsx! {
+        canvas {
+            id: "{id}",
+            class: "health-spark",
+            style: "height:20px",
+            onmounted: move |_| mounted.set(true),
+        }
+    }
+}
+
+/// The health cell: the tone, the two numbers, the kept-reading age when the
+/// page is serving an earlier window (rule 31), and the two sparklines.
+fn health_cell(s: &ServerRow, store: Store) -> Element {
+    let Some(h) = &s.health else {
+        // The channel is off: "not asked", printed as such.
+        return rsx! { span { class: "health-off muted", "off" } };
+    };
+    let why = health_why(h);
+    let numbers = health_numbers(h);
+    let name = s.name.clone();
+    let kept = if h.kept {
+        Some(format!("kept, {} ago", fmt_dur(Some(h.age))))
+    } else {
+        None
+    };
+    rsx! {
+        div {
+            class: "health",
+            span {
+                class: "pill {health_tone(&h.tone)}",
+                title: "{why}",
+                "{h.tone}"
+            }
+            div { class: "health-num", "{numbers}" }
+            if let Some(text) = kept {
+                div { class: "health-kept muted", "{text}" }
+            }
+            HealthSpark { store: store, name: name.clone(), field: "load" }
+            HealthSpark { store: store, name: name, field: "mem" }
+        }
     }
 }
 
@@ -252,7 +381,11 @@ pub fn ServersPanel(store: Store) -> Element {
             }
             p {
                 class: "muted",
-                "Four channels, none of which is \"alive\": the lease this router holds, traffic it saw in the window, a bounded dial of each box's own status dashboard, and the UPS. The verdict is the summary; the columns are the reading."
+                "Five channels, none of which is \"alive\": the lease this router holds, traffic it saw in the window, a bounded dial of each box's own status dashboard, the box's own exporter for load and RAM, and the UPS. The verdict is the summary; the columns are the reading."
+            }
+            p {
+                class: "muted",
+                "Health is each box's own node_exporter on :9100 — the same socket the alert board scrapes and the same thresholds it judges by (common/health-thresholds.nix) — cached for --health-refresh seconds and re-read behind the page. A reading from an earlier window is kept and says so (rule 31); `unreadable` and `no-route` are this router's measurements, not evidence about the box; and the column is amber-only, because red here belongs to the verdict beside it."
             }
             table {
                 class: "conn",
@@ -261,6 +394,7 @@ pub fn ServersPanel(store: Store) -> Element {
                         th { "Server" }
                         th { "Address" }
                         th { "Verdict" }
+                        th { "Health" }
                         th { "Dial" }
                         th { class: "num", "Lease left" }
                         th { class: "num", "Handout" }
@@ -273,7 +407,7 @@ pub fn ServersPanel(store: Store) -> Element {
                         tr {
                             td {
                                 class: "muted empty",
-                                colspan: "8",
+                                colspan: "9",
                                 "No servers are configured — the backend has no --servers list, which is a different fact from \"none of them are up\"."
                             }
                         }
@@ -302,6 +436,7 @@ pub fn ServersPanel(store: Store) -> Element {
                                     "{s.verdict}"
                                 }
                             }
+                            td { {health_cell(s, store)} }
                             td { {dial_cell(s)} }
                             td { class: "num muted", "{lease_left(s)}" }
                             td { class: "num muted", "{handout_str(s, now)}" }

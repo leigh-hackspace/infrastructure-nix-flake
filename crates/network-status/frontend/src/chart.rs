@@ -226,7 +226,14 @@ pub fn draw(
 
 /// Sparkline at card size: no labels, no gridlines, just the line.
 pub fn sparkline(canvas: &HtmlCanvasElement, plots: &[Plot], window: usize) {
-    let Some((ctx, w, h)) = setup(canvas, 46.0) else {
+    sparkline_h(canvas, plots, window, 46.0);
+}
+
+/// The same line at an arbitrary height — the Servers tab's per-row health
+/// sparklines are 20 px inside a table cell, where the card-size 46 px would
+/// bend every row out of shape.
+pub fn sparkline_h(canvas: &HtmlCanvasElement, plots: &[Plot], window: usize, height: f64) {
+    let Some((ctx, w, h)) = setup(canvas, height) else {
         return;
     };
     ctx.clear_rect(0.0, 0.0, w, h);

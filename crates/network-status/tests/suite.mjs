@@ -513,7 +513,29 @@ await run('the servers tab shows the evidence, its one wake button, and no power
   // The contact column answers either way, but *which* answer is a fact about the box the
   // suite runs on: `/proc/net/nf_conntrack` is world-readable, so on a box that is tracking
   // loopback the SPA's own polls are traffic.  Both answers are correct; a blank is not.
-  assert.match(row, /never|\bago\b/i, 'and the contact column answers, present or not');
+  assert.match(row, /never|\bago\b/i, 'and the contact column answers, present or not')
+  // The health column.  Which tone the cell shows is a fact about the test
+  // box — node_exporter may or may not be listening on loopback :9100 — so
+  // the suite accepts the cell answering *either* way and pins only the
+  // contract: the table grew the column, the cell answers with one of the
+  // closed tone list, and the two sparklines are drawn.  `unreadable` is as
+  // honest an answer as `ok`; a blank cell is the only wrong one.
+  assert.match(row, /health/i, 'the table grew a Health column');
+  assert.match(
+    row,
+    /\b(ok|warn|unreadable|no-route|pending|off)\b/i,
+    'the health cell answers with one of the tones the backend renders',
+  );
+  const panel0 = page.locator('[role=tabpanel]:not([hidden])');
+  assert.equal(
+    await panel0.locator('table.conn thead th').count(),
+    9,
+    'Server, Address, Verdict, Health, Dial, Lease left, Handout, Contact, Wake — one column added, none lost',
+  );
+  await until('the two health sparklines on the row', async () =>
+    (await panel0.locator('canvas.health-spark').count()) === 2 ? true : null,
+  );
+
   // `h2` is upper-cased by the sheet and innerText returns the rendered text, so these are
   // matched case-insensitively rather than exactly as typed in the Rust.
   assert.match(row, /not any server/i, 'the UPS is its own block, not a per-server verdict');

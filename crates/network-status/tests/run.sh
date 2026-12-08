@@ -102,6 +102,13 @@ fi
 # request goes straight to the binary rather than through the front door, so no
 # `X-Status-Token` arrives — which is exactly the property worth pinning, and it sends
 # no packet anywhere.
+#
+# The health quartet is on because the Servers tab's health column is part of the
+# contract the suite drives, and which way it answers is a fact about the test box:
+# node_exporter may or may not be listening on loopback :9100, and the suite accepts
+# the cell answering either way (`unreadable` is as honest an answer as `ok`).  The
+# numbers themselves are judged by the same pair the alert rules read, and the cache
+# window keeps the scrape off the suite's every-poll path.
 LEASES="$WORKDIR/dnsmasq.leases"
 # Two real-shaped rows and one header line that is not a lease.
 #
@@ -127,6 +134,7 @@ printf '%s\n' \
 "$BIN" --local --bind 127.0.0.1 --port "$PORT" --interval 1 \
   --leases-file "$LEASES" --vlan vlan226=10.3.2.0/24 --local-prefix 127.0.0.0/8 \
   --servers "testbox=127.0.0.1" --status-port 8088 --status-timeout 1 \
+  --health-port 9100 --health-refresh 30 --health-load-factor 2 --health-mem-pct 10 \
   --wake "testbox=aa:bb:cc:dd:ee:ff" --wake-token "suite-token" > "$LOG_SERVER" 2>&1 &
 APP=$!
 
