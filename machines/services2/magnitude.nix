@@ -97,6 +97,22 @@ in {
       ];
       ExecStartPre = pkgs.writeShellScript "magnitude-pre" ''
         set -eu
+        # 0. Free the card from the other engine first. `machines/services2/llm-node.nix`'s
+        #    `stopUnits` covers the direction where the controller starts a pack and finds
+        #    `magnitude.service`; this is the reverse, and it cannot be a `Conflicts=` line
+        #    because the controller's engine is not a unit — it is a child the controller
+        #    owns and records in `/var/lib/llm-node/state.json`. Measured 2026-12-08, without
+        #    this: both engines resident on one 12 GiB card, 11.1 GiB in use by whichever
+        #    allocated first. `llm-node stop` is the controller's own verb and keeps the
+        #    record of what ran.
+        /run/current-system/sw/bin/llm-node stop >/dev/null 2>&1 || true
+        # The controller's stop settles for a few milliseconds, not seconds; the engine's
+        # VRAM is only released when the process is gone, and a load that races it is the
+        # same out-of-memory as two models. Bounded on purpose.
+        for _ in $(seq 1 40); do
+          /run/current-system/sw/bin/llm-node status 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '"state":"idle"' && break
+          sleep 0.5
+        done
         # 1. The driver, in the place the engine's RPATH looks (see the header).
         for rt in ${home}/.magnitude/releases/artifacts/*/linux-x64-gnu/*/*/runtime; do
           [ -d "$rt" ] || continue
