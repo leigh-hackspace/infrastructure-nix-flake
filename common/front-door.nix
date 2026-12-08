@@ -375,6 +375,31 @@ in {
       sso = true;
     };
 
+    # The nightly investigator's page (`machines/services1/services/night-audit.nix`, port 8099).
+    # A **direct row** like `night-warden` above, not an `origin` one: since the front door moved to
+    # `gw` there is no other box to mean by `origin`, and this crate's server binds `0.0.0.0` on
+    # services1 with `IPAddressAllow` over the LAN networks, so the door reaches it directly.
+    #
+    # `sso = true` because the page has a person reader: nginx-sso puts `X-WEBAUTH-User` on the
+    # request after the Authentik forward-auth, which is what
+    # `crates/night-audit/src/serve.rs::identity` now accepts alongside the crate's own token —
+    # and *before* that change every request but `/health` answered 401, because `common_web`
+    # lower-cases header keys on the way in and the old lookup asked for the mixed-case spelling.
+    # An unauthenticated request is sent to `login.leighhack.org` by the door's `error_page`, so a
+    # browser logs in once rather than holding the token. The raw `${hosts.services1}:8099` origin
+    # stays token-gated on purpose — it is the un-facaded backend, and the `X-Audit-Token` path for
+    # a box or a script, not the human door.
+    #
+    # `acl` is the default `lan` for a `*.int` name: the page states facts about *other* boxes,
+    # which nobody wants on the public internet, and it has no write route — it investigates, and
+    # it does not act because somebody asked the page.
+    "night-audit.int.leighhack.org" = {
+      upstream = "http://${hosts.services1}:8099";
+      sso = true;
+      note = ''
+        direct row to services1's 8099, gated by nginx-sso; the raw address stays token-gated'';
+    };
+
     # The 10.3.1.30 VM (5).
     "access-api.int.leighhack.org" = {
       upstream = "http://10.3.1.30:8083";

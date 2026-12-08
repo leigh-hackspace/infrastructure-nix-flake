@@ -108,6 +108,7 @@
     "mcp"
     "monster"
     "network-info"
+    "night-audit"
     "night-warden"
     "prometheus"
     "qwen4"

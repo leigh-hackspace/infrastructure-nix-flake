@@ -18,6 +18,7 @@ Machines: `services1` (10.3.1.20, the services box and an **origin** — it hold
 | filestore | `crates/filestore/` | 127.0.0.1:8096 | `docs/filestore-gotchas-2026-10-05.md` |
 | switch-gui | `crates/switch-gui/` | 127.0.0.1:8097 | `crates/switch-gui/README.md` |
 | status-dashboard | `crates/status-dashboard/` | both boxes | `common/status-dashboard.nix` |
+| night-audit | `crates/night-audit/`, `machines/services1/services/night-audit.nix` | services1:8099 → `night-audit.int.leighhack.org` (a **direct** door row + an `int-dns.nix` label, `sso = true`) | `crates/night-audit/README.md` |
 | whisper-ws | `crates/whisper-ws/` | **parked on aibox 2026-12-05** (the voice experiment is dead; `machines/aibox/whisper.nix`'s first line is the notice — the crate and the door row remain, nothing answers) | `crates/whisper-ws/README.md` |
 | moonraker-exporter | `crates/moonraker-exporter/` | metrics | `docs/printer-servers.md` |
 | hackspace-mcp + slack-agent (the Slack bot) | `crates/hackspace-mcp/`, `crates/slack-agent/`, `machines/services1/services/slack-agent.nix` | 127.0.0.1:8191 (MCP), 127.0.0.1:8192 (health); Slack over an **outbound** socket, no inbound port | `docs/slack-agent-2026-11-16.md` (design + the 2026-11-16 build receipt) |
@@ -232,6 +233,14 @@ The build-side facts — why CUDA 12.8 and not 13, what `STRATA_EXPERIMENTAL_SM6
 ## `crates/status-dashboard/` and `crates/moonraker-exporter/`
 
 `status-dashboard` is the house style for a small Rust service: shared module `common/status-dashboard.nix`, wired per machine (`machines/services1/services/status.nix`, `machines/aibox/status-dashboard.nix`), run on both boxes with services2's own copy, and served by the front door on `gw` as `services1-status.int` / `services2-status.int` / `aibox-status.int` — LAN names only, since the two public twins were deleted on 2026-11-16 with no DNS record behind them (`docs/follow-ups.md`). The `*.int` rows carry `lanToken = true`, which is what lets `POST /api/restart` work on the LAN without an SSO sign-in. `moonraker-exporter` polls the two print servers' APIs; see `machines/services1/services/printer-monitoring.nix` and `docs/printer-servers.md`.
+
+## `crates/night-audit/` — the nightly investigator, and the two rows its page has
+
+One pass a night on services1 (03:19), gathered from this box's own evidence with no API to dial, then narrated by one bounded model call; it is night-warden's shape **with the action half removed** — `common/check-audit-questions.nix` refuses a row that carries verbs. `crates/night-audit/README.md` owns what the pass does, the five state words (`ok`/`fail`/`quiet`/`unknown`/`stale`, and why absence is never a measured zero), and the six panels of the page; `machines/services1/services/night-audit.nix` owns the units and the ports.
+
+The identity of a request has two ways in, and **both header names are lowercase**: `common_web::Request::header` looks up keys that `read_request` inserted with `to_ascii_lowercase`, so a mixed-case spelling reads as an empty credential — measured on services1 before this change, `/api/status` answered **401** to every request that carried the token. `crates/night-audit/src/serve.rs::identity` now accepts the front door's `X-WEBAUTH-User` (the identity nginx-sso sets after the Authentik forward-auth, and only our own nginx sets honestly) alongside this crate's own token in `X-Audit-Token`, which mirrors `crates/night-warden/src/serve.rs`. `/health` answers to anyone who can reach it; there is **no write route**.
+
+The page is named `night-audit.int.leighhack.org` as **two rows** (rule 14): a label in `common/int-dns.nix`'s `names`, and a `direct` row in `common/front-door.nix` with upstream `http://10.3.1.20:8099` and `sso = true`. It is not an `origin` row, so it adds no vhost on services1 and `machines/services1/int-dns.nix`'s guard does not move; the router renders the DNS record by itself on activation (`machines/gw/dns.nix`, rule 24's third class is a *socket* name and this one is HTTP), and `*.int.leighhack.org` already covers the cert, so no DigitalOcean record was added. The raw `${hosts.services1}:8099` stays token-gated on purpose — it is the un-facaded backend for a box or a script.
 
 ## The voice tier — four units, one answer path, no secrets at all
 
