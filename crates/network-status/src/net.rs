@@ -116,12 +116,18 @@ pub fn get(ip: IpAddr, port: u16, path: &str, timeout: Duration, budget: usize) 
     }
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
+    // The raw read carries the chunk framing too (node_exporter answers
+    // `Transfer-Encoding: chunked`, measured 2026-12-08), so the cap is the
+    // budget plus slack for the framing; `dechunk` below trims the body to
+    // the budget proper. A budget that capped the *raw* read instead would
+    // truncate a body the framing has barely started.
+    let raw_cap = budget + 128 * 1024;
     loop {
         match std::io::Read::read(&mut stream, &mut chunk) {
             Ok(0) => break,
             Ok(n) => {
-                buf.extend_from_slice(&chunk[..n.min(budget.saturating_sub(buf.len()))]);
-                if buf.len() >= budget {
+                buf.extend_from_slice(&chunk[..n.min(raw_cap.saturating_sub(buf.len()))]);
+                if buf.len() >= raw_cap {
                     break;
                 }
             }
@@ -131,18 +137,74 @@ pub fn get(ip: IpAddr, port: u16, path: &str, timeout: Duration, budget: usize) 
             Err(_) => break,
         }
     }
-    let head = String::from_utf8_lossy(&buf);
-    let line = head.lines().next().unwrap_or("");
+    // Split the head from the body at the first blank line. The status line is
+    // parsed from the head; the body is decoded off the framing the headers
+    // describe, so a chunked answer's hex sizes never reach the parser — they
+    // used to, and a metric line that happened to land on a chunk boundary was
+    // split in two, consistently, scrape after scrape (which is why one
+    // specific sample could be null forever while its neighbours parsed).
+    let sep = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4);
+    let (head, body) = match sep {
+        Some(p) => (&buf[..p], &buf[p..]),
+        None => (&buf[..0], &buf[..0]),
+    };
+    let head_text = String::from_utf8_lossy(head);
+    let line = head_text.lines().next().unwrap_or("");
     if line.is_empty() {
         return Got {
             dial: Dial::refused("no status line (connection closed before any answer)".into()),
-            body: buf,
+            body: Vec::new(),
         };
     }
+    let body = if head_text.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        dechunk(body, budget)
+    } else {
+        body[..body.len().min(budget)].to_vec()
+    };
     Got {
         dial: parse_status_line(line.as_bytes()),
-        body: buf,
+        body,
     }
+}
+
+/// Decode chunked transfer framing up to `budget` bytes of *decoded* body.
+/// A stream that ends mid-chunk (the read timeout's shape) yields what
+/// arrived: the caller's verdict is made from the parse, not from here.
+fn dechunk(data: &[u8], budget: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < data.len() && out.len() < budget {
+        // The chunk-size line, up to its CRLF, extensions after a `;`.
+        let Some(nl) = data[i..].windows(2).position(|w| w == b"\r\n").map(|p| i + p) else {
+            break;
+        };
+        let size_line = String::from_utf8_lossy(&data[i..nl]);
+        let size_line = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_line, 16) else {
+            break;
+        };
+        if size == 0 {
+            break;
+        }
+        i = nl + 2;
+        // A chunk whose declared size has not fully arrived is not a sample:
+        // a half-read line is the torn-write shape this crate refuses
+        // elsewhere, so the stream stops here and yields what arrived before.
+        if data.len() < i + size {
+            break;
+        }
+        let take = size.min(budget - out.len());
+        out.extend_from_slice(&data[i..i + take]);
+        i += size;
+        // The CRLF that closes the chunk's data.
+        if data.get(i..i + 2) == Some(b"\r\n") {
+            i += 2;
+        }
+    }
+    out
 }
 
 /// The status dashboard dial: attempted, answered, or refused with the OS's words.
@@ -165,6 +227,30 @@ fn parse_status_line(line: &[u8]) -> Dial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dechunk_removes_the_framing_and_respects_the_budget() {
+        // The exact shape node_exporter sends (measured 2026-12-08): hex size,
+        // CRLF, data, CRLF, repeat, then the terminating 0-chunk. The framing
+        // bytes must never reach the parse — a metric line split by a chunk
+        // boundary used to be null forever while its neighbours parsed.
+        let framed = b"2d\r\nnode_memory_MemTotal_bytes 1.6637935616e+10\r\n\r\n\
+                      10\r\nnode_load1 2.8\r\n\r\n0\r\n\r\n";
+        let out = dechunk(framed, 4096);
+        let text = String::from_utf8_lossy(&out);
+        assert_eq!(
+            text,
+            "node_memory_MemTotal_bytes 1.6637935616e+10\r\nnode_load1 2.8\r\n"
+        );
+        // A budget stops the decoded body, not the framing: a truncated read
+        // is the timeout's shape and the parse makes the verdict from what it
+        // got.
+        let trimmed = dechunk(framed, 10);
+        assert_eq!(trimmed.len(), 10);
+        // A stream that ends mid-chunk yields what arrived, and nothing else.
+        let torn = dechunk(b"2d\r\nnode_load1 2.8\r\n", 4096);
+        assert!(torn.is_empty(), "a chunk whose data never arrived is not a sample");
+    }
 
     #[test]
     fn dial_reports_refusal_rather_than_guessing() {
