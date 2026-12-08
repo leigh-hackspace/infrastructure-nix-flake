@@ -115,9 +115,18 @@ audit-run machine="services1":
 
 # Where the page is, and the one thing the page cannot do: nothing. It reads files, and an empty panel
 # says why it is empty.
+#
+# Two addresses, because there are two readers. The `*.int` name is the human door (added 2026-12-13,
+# rule 14's two rows): `sso = true`, so a browser signs in once and the door puts `X-WEBAUTH-User` on
+# the request. The raw address is the un-facaded backend and the `X-Audit-Token` path for a box or a
+# script — and it is the only place `/health` answers openly, because an `sso` row gates its whole
+# vhost (measured: `https://…/health` is a 302 to login). The name is `common/int-dns.nix`'s, read
+# with `CONFIG.LOCAL_DOMAIN` rather than typed (rules 14 and 25).
 audit-page:
     #!/usr/bin/env bash
     set -euo pipefail
     addr=$(nix eval --impure --raw --expr "(import ./common/hosts.nix).services1")
-    echo "http://${addr}:8099/ — panels: now, headline, what it found, what it saw that no question asked for, what it suggested, provenance"
-    echo "unauthenticated: /health; everything else needs X-WEBAUTH-USER or X-Audit-Token"
+    zone=$(nix eval --impure --raw --expr "(import ./common/config.nix).LOCAL_DOMAIN")
+    echo "https://night-audit.${zone}/ — panels: now, headline, what it found, what it saw that no question asked for, what it suggested, provenance"
+    echo "the door: signs you in (X-WEBAUTH-User); /health behind it is a 302, so scrape the raw address"
+    echo "the origin: http://${addr}:8099/ — /health is open, everything else needs X-Audit-Token"
