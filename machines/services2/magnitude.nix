@@ -66,6 +66,16 @@
   cli = "${home}/.magnitude/cli/current/magnitude";
   keyPath = config.sopsSecretText "strata_api_key";
 in {
+  # **Linger, because `magnitude serve` calls `systemctl --user` while it starts** (it sets up
+  # its own background service, which is also what `magnitude docs headless` recommends) and
+  # dies with `Failed to connect to user scope bus … $XDG_RUNTIME_DIR not defined` when there
+  # is no user manager — measured from a system unit on 2026-12-08, exit 1, five restarts.
+  # `common/pi-agent.nix` argues the other way for its own module (a root oneshot writing a
+  # dotfile needs no session); here the *program* does, so the session is the fix rather than
+  # a shim around it, and the unit stays a system unit so `machines/services2/llm-node.nix`'s
+  # `stopUnits` can stop it with a plain `systemctl stop`.
+  users.users.leigh-admin.linger = true;
+
   systemd.services.magnitude = {
     description = "Magnitude inference engine (Qwen4-35B-A3B NVFP4 on the RTX 3060)";
     wantedBy = ["multi-user.target"];
@@ -78,7 +88,13 @@ in {
       User = "leigh-admin";
       Group = "users";
       WorkingDirectory = home;
-      Environment = ["HOME=${home}" "RUST_LOG=info"];
+      Environment = [
+        "HOME=${home}"
+        "RUST_LOG=info"
+        # The linger above is what makes this directory exist at boot; `systemctl --user`
+        # finds the user manager through it and through nothing else.
+        "XDG_RUNTIME_DIR=/run/user/1234"
+      ];
       ExecStartPre = pkgs.writeShellScript "magnitude-pre" ''
         set -eu
         # 1. The driver, in the place the engine's RPATH looks (see the header).
