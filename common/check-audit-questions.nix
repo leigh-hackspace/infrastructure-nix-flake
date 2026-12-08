@@ -159,6 +159,26 @@ let
       else []
     )
     ++ (
+      # The helper's attrset and the module's hand-listed `builtins.toJSON` are one fact in two
+      # places, and the renderer silently served `model: ""` on 2026-12-13 because nothing compared
+      # them: `just audit-plan` printed the key, the box ran without it, and the pass narrated
+      # nothing while the change gate reported "nothing moved". The module's field list is read out
+      # of its own source, the same way the `evidence.rs` scheme arms above are, so the guard cannot
+      # drift from the file it checks.
+      let
+        module = builtins.readFile ../machines/services1/services/night-audit.nix;
+        moduleLines = linesOf module;
+        declared = ["hostname" "agentOrder" "bases" "model" "questions" "budget"];
+        # Iterated over the *declared names*, each tested against every line: filtering the lines
+        # themselves would ask whether a line's own text names a field, which is always false — the
+        # first draft of this did exactly that and passed while `model` was missing.
+        missing = builtins.filter (n: !builtins.any (l: builtins.match "^[[:space:]]*${n} = rows\.${n};" l != null) moduleLines) declared;
+      in
+        if missing != []
+        then ["machines/services1/services/night-audit.nix renders no ${builtins.concatStringsSep ", " missing}: the helper declares it and the hand-listed `builtins.toJSON` drops it, so the box runs with the field absent"]
+        else []
+    )
+    ++ (
       if pinRows == []
       then ["no pin row: the pin table has no timer to check a box against it"]
       else if (builtins.head pinRows).threshold != R.pinCount

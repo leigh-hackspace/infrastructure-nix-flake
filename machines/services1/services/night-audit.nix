@@ -123,11 +123,18 @@
     hostname = config.networking.hostName;
   };
 
+  # The rendered document is a hand-listed field set, so a new helper field is invisible here until
+  # it is named — which is how `model` reached the box as `""` on 2026-12-13 while `just audit-plan`
+  # (which prints the helper's attrset, not this file) showed the key correctly. The pass then took
+  # the empty-key branch and narrated nothing, and the change gate would have reported a narrative
+  # that never happened as "nothing moved". `./../../common/check-audit-questions.nix` now asserts
+  # the two surfaces agree, because the helper and the renderer are one fact in two places.
   questionsFile = pkgs.writeText "night-audit-config.json" (builtins.toJSON {
     version = 1;
     hostname = rows.hostname;
     agentOrder = rows.agentOrder;
     bases = rows.bases;
+    model = rows.model;
     questions = rows.questions;
     budget = rows.budget;
   });
