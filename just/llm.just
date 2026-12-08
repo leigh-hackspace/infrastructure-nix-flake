@@ -82,3 +82,29 @@ llm-hub-door:
         echo "      not 200: check 'just llm-hub-status' on services1 first, then the door's error log" >&2
         exit 1
     fi
+
+# Magnitude's own web UI, which its docs say is for "the computer running Magnitude" — and
+# means it: the app answers `/` with 403 to anything that is not on loopback (measured
+# 2026-12-08 on 10.3.1.21:10100, with the Host in `network.allowedHosts` and the key
+# injected; the gate is the peer address, not the name). So the UI is reached one hop away,
+# which is the tunnel this recipe prints rather than opening: a background ssh that lives
+# past the recipe is a process nobody owns, and `ssh -N` on the box you are already on
+# (AGENTS.md rule 27) is a hop that succeeds into nothing.
+magnitude-ui:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    addr=$(getent hosts magnitude.int.leighhack.org 2>/dev/null | awk '{print $1; exit}' || true)
+    if [ -z "${addr:-}" ]; then
+        echo "magnitude.int.leighhack.org does not resolve here; is this box on the LAN?" >&2
+        exit 1
+    fi
+    if [ "$(hostname)" = "services2" ]; then
+        echo "  you are on services2 — no hop needed:  http://127.0.0.1:10100"
+        exit 0
+    fi
+    echo "  Magnitude's UI is loopback-only on the box that runs it. Open a tunnel in one shell:"
+    echo
+    echo "      ssh -N -L 10100:127.0.0.1:10100 leigh-admin@${addr}"
+    echo
+    echo "  then open  http://127.0.0.1:10100  — the models page, the context rung, the load state."
+    echo "  The inference API needs no tunnel: https://magnitude.int.leighhack.org/v1/models"
