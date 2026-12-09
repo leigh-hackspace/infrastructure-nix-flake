@@ -794,6 +794,16 @@ pub async fn run(pool: &PgPool, http: &reqwest::Client, opts: &AkOpts) -> Result
         detail: Some(summary.clone()),
     });
     log_entries(pool, &entries).await?;
+    // The guard's rows are persisted *before* the failure, so the audit log
+    // names the account a human must fix.  Per-entry `error` counts keep
+    // exiting 0 as they always have — only the new membership gap reddens
+    // the oneshot, so `systemctl --failed` says what `added: 0` never could.
+    let unmatched = c("ambiguous_unmatched");
+    if unmatched > 0 {
+        return Err(format!(
+            "ambiguous-unmatched: {unmatched} valid member(s) match an attribute-less account outside the group — set the customer-id attribute by hand ({summary})"
+        ));
+    }
     Ok(summary)
 }
 
