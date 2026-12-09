@@ -88,7 +88,6 @@
 
   P = PACKS.packs;
   ink = P."inkling-2-mini";
-  q4 = P."qwen4-35b-a3b-compact";
   q4b = P."qwen4-35b-a3b-balanced";
 
   # The standalone Qwen4 host, on the CUDA backend — the build shape that makes
@@ -329,7 +328,7 @@
         # measurable decode gain -- and `"off"` is written out rather than leaving `qwen4_mtp`
         # unset, so a serve-layer default change cannot silently re-arm it.
         #
-        # `q4.mtpFile` stays pinned and sha256-verified in ./llm-node-packs.nix because it is part
+        # The pack's `mtpFile` stays pinned and sha256-verified in ./llm-node-packs.nix because it is part
         # of the published pack on disk; nothing starts it.
         qwen4_mtp_mode = "off";
         env.CUDA_VISIBLE_DEVICES = "0";
@@ -338,13 +337,6 @@
         # "Compact 12 GB: 1-3" slots anyway.
       }
     );
-
-  qwen4Config = qwen4ConfigFor {
-    pack = q4;
-    maxCtx = "262144";
-    modelName = "qwen4-35b-a3b-compact";
-    log = q4.log;
-  };
 
   # **Balanced: the quality row, and the boot pack since 2026-12-08.** Its experts do not fit the
   # card — the engine pins 10.15 GiB of them in RAM and keeps 8.05 GiB in VRAM — so the elastic KV
@@ -455,66 +447,6 @@
           ];
           log = ink.log;
           loadMs = ink.loadMs;
-        }
-        {
-          id = "qwen4-35b-a3b-compact";
-          argv = [
-            # The serve layer from the engine package, NOT from ${q4Pkg} — see `strataPkg`
-            # above for the failure this line prevents.
-            "${strataPkg}/bin/strata-server"
-            # NOT optional, and the single most dangerous line in this file if it moves.
-            # Without `--engine strata` the serve layer runs its **mock** engine, which answers
-            # a well-formed OpenAI completion (`"Hello from"`, `"Thinking about it"`) while
-            # `/health` reports `loaded: true`, `nvidia-smi` reads 1 MiB, and no engine process
-            # exists — so a bench or a health poll would score a model that never loaded.
-            # Measured 2026-12-06; `machines/services2/STRATA.md` has the receipt.
-            "--engine"
-            "strata"
-            "--config"
-            "${qwen4Config}"
-            "--host"
-            "${HOSTS.services2}"
-            "--port"
-            "8080"
-          ];
-          # Same card, same rule as the Inkling row: stop the unit, never the process.
-          stopUnits = [
-            "strata.service"
-            # The other engine on this card (`./magnitude.nix`): one GPU cannot hold two
-            # models, and the failure of trying is a CUDA out-of-memory that reads as a bad
-            # pack. The controller stops a declared unit before it starts its own child, and
-            # Magnitude is the pack that is *provided by* a unit, so the two directions use
-            # the same mechanism from opposite sides.
-            "magnitude.service"
-          ];
-          # The serve layer's own request log, as a fact about the row. `crates/llm-node`
-          # passes this to the serve process (its config `env` reaches only the engine it
-          # spawns), and the serve layer is what reads these:
-          #   STRATA_REQUEST_LINES=1  one line per finished request: `request prompt P cached C
-          #                           output O prompt_read R ms total S ms prefill X decode Y`
-          #                           from the engine's own summary (`server.py:606`). This is
-          #                           the row's permanent record: cached vs read is what says
-          #                           whether a turn paid a prefill, without reading a transcript.
-          #   STRATA_DEBUG=1          the request line (`_debug_req`) plus the reply's raw text
-          #                           and ids (`server.py:7232`) — what the model actually said,
-          #                           thinking included, which is the only way to see a loop as it
-          #                           happens rather than from a client's transcript.
-          # Both write to the pack's own log (stdout and stderr both go there), and both are
-          # bounded by the request: no prompt is echoed, only the reply.
-          env = {
-            STRATA_REQUEST_LINES = "1";
-            STRATA_DEBUG = "1";
-            # A request that asks for greedy decoding **in thinking mode** gets the model card
-            # instead (./patches/strata-qwen4-card-wins-greedy.patch). `qwen4exp_q4_lite`'s card
-            # is temperature 1.0 / top_p 0.95 / top_k 20 for thinking, and greedy there is the
-            # regime upstream #75 closed as "frequent thinking loops" — measured 2026-12-08 as
-            # 21 turns issuing a byte-identical command while the prompt grew 2,836 tokens a
-            # turn. Off by setting this to "0": a fixed-temperature evaluation against this row
-            # then keeps the determinism it asked for.
-            STRATA_CARD_WINS_GREEDY = "1";
-          };
-          log = q4.log;
-          loadMs = q4.loadMs;
         }
       ];
     }

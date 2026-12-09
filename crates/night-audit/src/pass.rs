@@ -323,7 +323,7 @@ mod tests {
         let args = run_dir("pass", true);
         std::fs::write(
             &args.config,
-            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"llm-hub\"],\"bases\":[\"https://llm.int.leighhack.org/v1\"],\"model\":\"services2/qwen4-35b-a3b-compact\",\"questions\":[{\"id\":\"disk\",\"scheme\":\"http\",\"url\":\"http://localhost:9633/metrics\",\"severity\":\"warn\",\"gate\":false,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
+            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"llm-hub\"],\"bases\":[\"https://llm.int.leighhack.org/v1\"],\"model\":\"services2/qwen4-35b-a3b-balanced\",\"questions\":[{\"id\":\"disk\",\"scheme\":\"http\",\"url\":\"http://localhost:9633/metrics\",\"severity\":\"warn\",\"gate\":false,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
         )
         .unwrap();
         // The gate would keep the model out on a first night (nothing to compare with), so the test
@@ -348,7 +348,7 @@ mod tests {
         let narrative = Narrative::read(&args);
         // The declared key, not `FakeLlm::discover`'s "fake-model": the recorded model is the one
         // the pass asked the hub for, so provenance names a decision rather than a list position.
-        assert_eq!(narrative.model, "services2/qwen4-35b-a3b-compact");
+        assert_eq!(narrative.model, "services2/qwen4-35b-a3b-balanced");
         assert_eq!(
             narrative.observations.len(),
             1,
@@ -403,7 +403,7 @@ mod tests {
         let args = run_dir("state-word", false);
         std::fs::write(
             &args.config,
-            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"llm-hub\"],\"bases\":[\"https://llm.int.leighhack.org/v1\"],\"model\":\"services2/qwen4-35b-a3b-compact\",\"questions\":[{\"id\":\"pin\",\"scheme\":\"file\",\"url\":\"file:///etc/ssh/night-audit-missing-pin\",\"severity\":\"error\",\"gate\":true,\"cmp\":\"eq\",\"threshold\":0.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
+            "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"llm-hub\"],\"bases\":[\"https://llm.int.leighhack.org/v1\"],\"model\":\"services2/qwen4-35b-a3b-balanced\",\"questions\":[{\"id\":\"pin\",\"scheme\":\"file\",\"url\":\"file:///etc/ssh/night-audit-missing-pin\",\"severity\":\"error\",\"gate\":true,\"cmp\":\"eq\",\"threshold\":0.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}",
         )
         .unwrap();
         std::fs::write(

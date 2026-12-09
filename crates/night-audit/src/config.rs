@@ -407,14 +407,14 @@ mod tests {
 
     #[test]
     fn a_complete_document_loads_with_defaults_for_absent_fields() {
-        let text = "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"llm-hub\"],\"bases\":[\"https://llm.int.leighhack.org/v1\"],\"model\":\"services2/qwen4-35b-a3b-compact\",\"questions\":[{\"id\":\"q\",\"scheme\":\"http\",\"url\":\"http://localhost:9100/metrics\",\"severity\":\"warn\",\"gate\":true,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}\n".to_string();
+        let text = "{\"version\":1,\"hostname\":\"services1\",\"agentOrder\":[\"llm-hub\"],\"bases\":[\"https://llm.int.leighhack.org/v1\"],\"model\":\"services2/qwen4-35b-a3b-balanced\",\"questions\":[{\"id\":\"q\",\"scheme\":\"http\",\"url\":\"http://localhost:9100/metrics\",\"severity\":\"warn\",\"gate\":true,\"cmp\":\"lt\",\"threshold\":24.0,\"note\":\"\"}],\"budget\":{\"maxLlmCalls\":1,\"maxTokens\":3000,\"promptVersion\":\"night-audit/1\",\"llmTimeoutS\":15,\"httpTimeoutS\":3}}\n".to_string();
         let path = fixture();
         std::fs::write(&path, text.as_str()).unwrap();
         let args = default_args(&path);
         let doc = Config::load(&args).unwrap();
         assert_eq!(doc.agent_order, vec!["llm-hub".to_string()]);
         // The declared menu key round-trips: the pass asks the hub for exactly this.
-        assert_eq!(doc.model, "services2/qwen4-35b-a3b-compact");
+        assert_eq!(doc.model, "services2/qwen4-35b-a3b-balanced");
         assert_eq!(doc.budget.prompt_version, "night-audit/1");
     }
 

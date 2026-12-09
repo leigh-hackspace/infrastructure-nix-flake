@@ -147,7 +147,7 @@
 
   questionUrls = map (q: q.url) questions;
 
-  # The model, as a **menu key** — `services2/qwen4-35b-a3b-compact`, the fast qwen4: services2's
+  # The model, as a **menu key** — `services2/qwen4-35b-a3b-balanced`, the qwen4 quality row: services2's
   # CUDA/sm_86 engine answers `qwen4-35b-a3b-compact` at 262,144 context (`https://llm.int…/v1/models`
   # → 200 unkeyed on the LAN; its public twin `llm.leighhack.org` answers 401 without the key, so the
   # `*.int` row is the only one this pass can dial at all), while the same family on
@@ -165,7 +165,7 @@
   # rather than trusted: a rename in `common/llm-plans.nix` fails the evaluation here, not the
   # 03:19 pass, where the change gate would report a narrative that never happened as "nothing
   # moved".
-  modelKey = "services2/qwen4-35b-a3b-compact";
+  modelKey = "services2/qwen4-35b-a3b-balanced";
 
   hubId = "llm-hub";
 in {
