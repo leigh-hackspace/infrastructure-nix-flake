@@ -10,6 +10,9 @@
 #   `at(&["instances", "0", …])` silently returns `None` on an array is documented in
 #   `src/engine.rs`.
 # * `common-service` for argv and the loopback gate.
+# * `common-ctime` for `epoch_date`, which names `history.rs`'s day file — the same
+#   calendar `census` and `night-audit` stamp their history lines with, so a filename and
+#   a line's `asked_unix` cannot disagree across a month or year boundary.
 #
 # The engine's app API is the only thing here that needs a credential, and it is read out
 # of `/proc` at run time (never configured, never in `argv`) — see `src/engine.rs`'s
@@ -25,6 +28,7 @@ name = "magnitude-monitor"
 path = "src/main.rs"
 
 [dependencies]
+common-ctime = { path = "../common-rs/ctime" }
 common-json = { path = "../common-rs/json" }
 common-service = { path = "../common-rs/service" }
 common-web = { path = "../common-rs/web" }

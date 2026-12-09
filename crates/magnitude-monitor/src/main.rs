@@ -27,6 +27,7 @@
 //! from `/proc` at ask time and never rendered), so the row's ACL is the right gate.
 
 mod engine;
+mod history;
 mod page;
 mod requests;
 mod snapshot;
@@ -60,6 +61,9 @@ fn usage() -> ! {
   --proc PATH          /proc to discover the supervisor in (default /proc)
   --timeout SECONDS    per request (default 15)
   --max-requests N     rows kept in the requests table (default 30)
+  --history DIR        append one JSONL line per pass to DIR/history-YYYY-MM-DD.jsonl
+                       (no default: absent means keep no history)
+  --history-days N     prune whole day files older than N (default 90)
   --help
 "
     );
@@ -82,7 +86,7 @@ fn load(path: &str) -> Option<snapshot::Snapshot> {
     snapshot::Snapshot::from_json(&text).ok()
 }
 
-fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, timeout_s: u64, max_rows: usize) -> i32 {
+fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, timeout_s: u64, max_rows: usize, history_dir: &str, history_days: u64) -> i32 {
     let now = epoch();
     let previous = load(state);
     let meminfo = snapshot::meminfo();
@@ -133,6 +137,22 @@ fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, time
     if let Err(err) = atomic_write(state, &snap.to_json()) {
         eprintln!("magnitude-monitor: {err}");
         return 1;
+    }
+
+    // The history is a *secondary* output: a full disk must not turn a good probe into a
+    // failed one, because `/state` and the page are what a person acts on. So a history
+    // error is a note on the printed line and in the journal, never a non-zero exit — the
+    // same split `notes` already uses for the engine and the log.
+    if !history_dir.is_empty() {
+        if let Err(err) = history::append_bank(history_dir, &snap) {
+            notes.push(format!("history: {err}"));
+        }
+        if let Err(err) = history::append_newest_request(history_dir, &snap) {
+            notes.push(format!("history: {err}"));
+        }
+        if let Err(err) = history::prune(history_dir, history_days, now) {
+            notes.push(format!("history: {err}"));
+        }
     }
 
     let mut line = format!("magnitude-monitor: {}", snap.one_line());
@@ -207,13 +227,18 @@ fn main() {
     let proc_root = arg(&argv, "--proc", Some("/proc"));
     let timeout_s: u64 = arg(&argv, "--timeout", Some("15")).parse().unwrap_or(15);
     let max_rows: usize = arg(&argv, "--max-requests", Some("30")).parse().unwrap_or(30);
+    // The history directory is **not** defaulted: an empty string means "do not write one",
+    // so a unit that forgets the flag keeps no history rather than writing to a guessed
+    // path. The module names `/var/lib/magnitude-monitor` explicitly.
+    let history_dir = arg(&argv, "--history", Some(""));
+    let history_days: u64 = arg(&argv, "--history-days", Some("90")).parse().unwrap_or(90);
 
     if state.is_empty() || log.is_empty() {
         eprintln!("magnitude-monitor: --state and --log are both required");
         std::process::exit(2);
     }
     if argv.iter().any(|a| a == "--probe") {
-        std::process::exit(cmd_probe(&state, &log, &curl, &ss, &proc_root, timeout_s, max_rows));
+        std::process::exit(cmd_probe(&state, &log, &curl, &ss, &proc_root, timeout_s, max_rows, &history_dir, history_days));
     }
     if argv.iter().any(|a| a == "--status") {
         std::process::exit(cmd_status(&state));

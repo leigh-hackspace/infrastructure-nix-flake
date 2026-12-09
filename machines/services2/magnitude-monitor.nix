@@ -54,12 +54,14 @@
     # parser the snapshot reader shares with the engine's own answers; `common-service`
     # for `arg` and `is_loopback`.
     #
-    # **All three, named, because `sharedCrates` is hand-maintained and transitive**
+    # **All four, named, because `sharedCrates` is hand-maintained and transitive**
     # (`docs/building-rust-code.md`): `cargo build` in the workspace resolves a path
     # dependency whatever this list says, so `main.rs` importing `common_service::arg`
     # built clean locally and failed under crane with `no arg in the root` — the one
     # difference between the two build systems that this list is the only guard on.
-    sharedCrates = ["json" "web" "service"];
+    # `ctime` is the fourth: `history.rs` calls `epoch_date` to name the day file, and its
+    # absence would be a crane-only build failure nothing else catches.
+    sharedCrates = ["json" "web" "service" "ctime"];
   };
 
   # The paths the crate takes as absolute arguments (never PATH), like every other unit
@@ -74,6 +76,16 @@ in {
       type = lib.types.str;
       default = "0.0.0.0";
       description = "Address the page listens on — routable from the front door, which holds the gate.";
+    };
+
+    historyDays = lib.mkOption {
+      type = lib.types.int;
+      default = 90;
+      description = ''
+        Whole day files to keep in `StateDirectory=magnitude-monitor`, pruned oldest first
+        by each probe. At ~0.9 MB/day the default is under 100 MB, and because a day is the
+        unit of retention, `ls /var/lib/magnitude-monitor` is the coverage map.
+      '';
     };
 
     port = lib.mkOption {
@@ -125,11 +137,18 @@ in {
           # `--state` is a required argument here, never a default: an agent that forgets
           # it silently writes the crate's `/var/lib/…` path, which this unit's
           # `StateDirectory` does own but which is not where a hand-run probe should write.
+          # `--history` is named the same way and for the same reason — the crate defaults
+          # it to *off* (an empty string means "keep nothing"), so a unit that omitted the
+          # flag would silently stop recording instead of guessing a directory.
           ExecStart = lib.concatStringsSep " " [
             "${monitor}/bin/magnitude-monitor"
             "--probe"
             "--state"
             "/var/lib/magnitude-monitor/snapshot.json"
+            "--history"
+            "/var/lib/magnitude-monitor"
+            "--history-days"
+            "${toString cfg.historyDays}"
             "--log"
             cfg.log
             "--curl"

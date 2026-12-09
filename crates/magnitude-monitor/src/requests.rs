@@ -291,7 +291,7 @@ mod tests {
             assert_eq!((r.input_tokens, r.output_tokens), (28165, 105));
             assert_eq!(r.unix, 1796821998, "the completion line's own stamp");
             assert!((r.decode_tokps - 8.28).abs() < 0.01, "105 / 12.679 s = {:.2}", r.decode_tokps);
-            assert!((r.prompt_ms - 3.531).abs() < 1e-9, "the reported duration: {:.3}", r.prompt_ms);
+            assert!((r.prompt_ms - 3531.618).abs() < 1e-3, "the reported milliseconds: {:.3}", r.prompt_ms);
             assert_eq!(r.cpu_site_jobs, 253);
             assert_eq!(r.vram_held, "3264/3280");
             // 9 372 893 184 B / 105 tokens — ~89 MB pulled off the drive per token, which

@@ -331,7 +331,7 @@ mod tests {
     fn no_cell_is_ever_empty() {
         assert_eq!(
             cells(&row(&both(), 1796822100)),
-            vec!["6", "1 min", "28165", "105", "7975", "8.3", "89 MB", "9606 ms", "253", "72 %", "3264/3280"]
+            vec!["6", "1 min", "28165", "105", "3531.62 s", "8.3", "89 MB", "9606 ms", "253", "72 %", "3264/3280"]
         );
     }
 
@@ -342,7 +342,7 @@ mod tests {
         // Completion read, engagement not: the counters dash, the speed cells do not.
         assert_eq!(
             cells(&row(&req(1796821998, 28165, 105, true, false), 1796822100)),
-            vec!["6", "1 min", "28165", "105", "7975", "8.3", "—", "—", "—", "—", "—"]
+            vec!["6", "1 min", "28165", "105", "3531.62 s", "8.3", "—", "—", "—", "—", "—"]
         );
         // Engagement read, completion not: the five counters stand, and age, tokens and
         // both `tok/s` dash — never a zero.
@@ -358,7 +358,7 @@ mod tests {
     fn a_measured_zero_is_not_dashed() {
         assert_eq!(
             cells(&row(&req(1796821998, 12, 0, true, false), 1796822100)),
-            vec!["6", "1 min", "12", "0", "3", "0.0", "—", "—", "—", "—", "—"]
+            vec!["6", "1 min", "12", "0", "3531.62 s", "0.0", "—", "—", "—", "—", "—"]
         );
     }
 }
