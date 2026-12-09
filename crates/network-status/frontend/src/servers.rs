@@ -387,61 +387,73 @@ pub fn ServersPanel(store: Store) -> Element {
                 class: "muted",
                 "Health is each box's own node_exporter on :9100 — the same socket the alert board scrapes and the same thresholds it judges by (common/health-thresholds.nix) — cached for --health-refresh seconds and re-read behind the page. A reading from an earlier window is kept and says so (rule 31); `unreadable` and `no-route` are this router's measurements, not evidence about the box; and the column is amber-only, because red here belongs to the verdict beside it."
             }
-            table {
-                class: "conn",
-                thead {
-                    tr {
-                        th { "Server" }
-                        th { "Address" }
-                        th { "Verdict" }
-                        th { "Health" }
-                        th { "Dial" }
-                        th { class: "num", "Lease left" }
-                        th { class: "num", "Handout" }
-                        th { class: "num", "Contact" }
-                        th { "Wake" }
-                    }
-                }
-                tbody {
-                    if d.servers.is_empty() {
+            // The scroll wrapper the other tabs use (`.conn-scroll`): between the
+            // stacking breakpoint and full width nine columns get tight, and the
+            // table should scroll in its own container rather than push the page.
+            div {
+                class: "conn-scroll",
+                table {
+                    class: "conn servers",
+                    thead {
                         tr {
-                            td {
-                                class: "muted empty",
-                                colspan: "9",
-                                "No servers are configured — the backend has no --servers list, which is a different fact from \"none of them are up\"."
-                            }
+                            th { "Server" }
+                            th { "Address" }
+                            th { "Verdict" }
+                            th { "Health" }
+                            th { "Dial" }
+                            th { class: "num", "Lease left" }
+                            th { class: "num", "Handout" }
+                            th { class: "num", "Contact" }
+                            th { "Wake" }
                         }
                     }
-                    for s in d.servers.iter() {
-                        tr {
-                            td {
-                                div { "{s.name}" }
-                                if let Some(l) = &s.lease {
-                                    if !l.name.is_empty() && l.name != s.name {
-                                        // The lease's own hostname, when it
-                                        // disagrees with the flake's name for the
-                                        // address. Two different claims, both on
-                                        // the row: dnsmasq records what the client
-                                        // called itself, `common/hosts.nix` is what
-                                        // the flake calls it.
-                                        div { class: "muted lease-name", "{l.name}" }
+                    tbody {
+                        if d.servers.is_empty() {
+                            tr {
+                                td {
+                                    class: "muted empty",
+                                    colspan: "9",
+                                    "No servers are configured — the backend has no --servers list, which is a different fact from \"none of them are up\"."
+                                }
+                            }
+                        }
+                        for s in d.servers.iter() {
+                            tr {
+                                // `data-col` is the mobile stacking's label (the sheet's
+                                // `@media` block restacks each row into a card and names
+                                // every cell from this attribute, rather than an
+                                // `nth-child` a column reorder would silently break).
+                                td {
+                                    "data-col": "Server",
+                                    div { "{s.name}" }
+                                    if let Some(l) = &s.lease {
+                                        if !l.name.is_empty() && l.name != s.name {
+                                            // The lease's own hostname, when it
+                                            // disagrees with the flake's name for the
+                                            // address. Two different claims, both on
+                                            // the row: dnsmasq records what the client
+                                            // called itself, `common/hosts.nix` is what
+                                            // the flake calls it.
+                                            div { class: "muted lease-name", "{l.name}" }
+                                        }
                                     }
                                 }
-                            }
-                            td { class: "muted mono", "{s.ip}" }
-                            td {
-                                span {
-                                    class: "pill {verdict_tone(&s.verdict)}",
-                                    title: "{verdict_why(&s.verdict)}",
-                                    "{s.verdict}"
+                                td { class: "muted mono", "data-col": "Address", "{s.ip}" }
+                                td {
+                                    "data-col": "Verdict",
+                                    span {
+                                        class: "pill {verdict_tone(&s.verdict)}",
+                                        title: "{verdict_why(&s.verdict)}",
+                                        "{s.verdict}"
+                                    }
                                 }
+                                td { "data-col": "Health", {health_cell(s, store)} }
+                                td { "data-col": "Dial", {dial_cell(s)} }
+                                td { class: "num muted", "data-col": "Lease left", "{lease_left(s)}" }
+                                td { class: "num muted", "data-col": "Handout", "{handout_str(s, now)}" }
+                                td { class: "num muted", "data-col": "Contact", "{contact_str(s, now)}" }
+                                td { "data-col": "Wake", {wake_cell(s, pending, msg)} }
                             }
-                            td { {health_cell(s, store)} }
-                            td { {dial_cell(s)} }
-                            td { class: "num muted", "{lease_left(s)}" }
-                            td { class: "num muted", "{handout_str(s, now)}" }
-                            td { class: "num muted", "{contact_str(s, now)}" }
-                            td { {wake_cell(s, pending, msg)} }
                         }
                     }
                 }

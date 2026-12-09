@@ -444,9 +444,15 @@ await run('every class the components emit has a rule in the sheet', async () =>
     await t.click();
     await until(`${label} to render`, async () => (await page.locator('[role=tabpanel]:not([hidden]) [class]').count()) > 0);
     const bad = await page.evaluate(() => {
+      // Descend, because the sheet grew an `@media` block (the Servers tab's
+      // mobile stacking) and a grouping rule carries no `selectorText` of its
+      // own: read only the top level and every class used *only* inside the
+      // media block would be flagged as styled by nothing while it is styled.
+      const collect = (rules) =>
+        [...rules].flatMap((r) => (r.selectorText ? [r.selectorText] : []).concat(r.cssRules ? collect(r.cssRules) : []));
       const selectors = [...document.styleSheets].flatMap((s) => {
         try {
-          return [...s.cssRules].filter((r) => r.selectorText).map((r) => r.selectorText);
+          return collect(s.cssRules);
         } catch {
           return [];
         }
@@ -577,6 +583,37 @@ await run('the servers tab shows the evidence, its one wake button, and no power
       .filter((e) => !e.classList.contains('wake-btn')).length,
   );
   assert.equal(controls, 0, 'the Servers tab offers no power, restart or fleet control (§8)');
+});
+
+// 13c — the Servers tab at phone width.  Nine columns do not fit a 390px screen,
+// and the sheet's `@media` block restacks each row into a labelled card, so what
+// is pinned is the restack's three facts: the column header is gone, every cell
+// has come back with its column's name from `data-col` (a `::before` carrying it),
+// and the page does not scroll sideways — a phone that has to pan across nine
+// columns has not been given a format.  The viewport is reset afterwards, because
+// the painted check below asserts page width against the viewport it runs in.
+await run('the servers table restacks into labelled cards at phone width', async () => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [servers] = await tabsByName('Servers');
+  await servers.click();
+  const shape = await until('the servers table at 390px', async () =>
+    page.evaluate(() => {
+      const t = document.querySelector('[role=tabpanel]:not([hidden]) table.conn.servers');
+      if (!t) return null;
+      const first = t.querySelector('tbody td');
+      return {
+        thead: getComputedStyle(t.querySelector('thead')).display,
+        label: first?.dataset.col,
+        pseudo: getComputedStyle(first, '::before').content,
+        scroll: document.documentElement.scrollWidth,
+        view: window.innerWidth,
+      };
+    }));
+  assert.equal(shape.thead, 'none', 'the column header is gone — the card names its own fields');
+  assert.equal(shape.label, 'Server', 'the cells carry their column name in data-col');
+  assert.match(shape.pseudo, /Server/, 'and the sheet renders it from attr(data-col), not a hand-written nth-child label');
+  assert.ok(shape.scroll <= shape.view + 2, `the page is ${shape.scroll}px wide in a ${shape.view}px viewport — the stacked rows must fit the phone`);
+  await page.setViewportSize({ width: 1280, height: 720 });
 });
 
 // 14 — the rules *apply*. The guard above proves a selector exists; it cannot prove the declaration

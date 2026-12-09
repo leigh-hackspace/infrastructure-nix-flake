@@ -27,6 +27,8 @@ And one check that is not about behaviour at all: **the sheet covers the DOM**. 
 
 Every check is a **poll with a label**, not a fixed wait: a page that never renders the thing should fail immediately and say which panel was empty.
 
+Two additions from the Servers tab's mobile restack (2026-12-08): the sheet grew its first `@media` block, so **the stylesheet guard now descends into `@media`/grouping rules** — read only at the top level it would flag every class used only inside the block as styled by nothing. And there is a **phone-width check** (390 px viewport, Servers tab): the column header gone, every cell labelled from `data-col` via `::before`, and `scrollWidth` no wider than the viewport. It was falsified before being trusted: with the breakpoint neutered the check fails on the header alone while the other fifteen stay green.
+
 ## Why the lease table reads a fixture file
 
 The two data sources this page can fail on are group-read files on the router that belong to a service account (`machines/gw/conntrack-reader.nix`, `machines/gw/lease-reader.nix`). A suite that read them would report a result that depends on which box it ran on, so:
