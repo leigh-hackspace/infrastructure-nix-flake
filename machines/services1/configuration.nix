@@ -17,6 +17,18 @@
   # docs/slack-agent-2026-11-16.md.
   infra.slackAgent.dryRun = false;
 
+  # The Matter controller is live as of 2026-12-09, **for Matter-over-Wi-Fi only**:
+  # `podman-matter-server-service` owns the fabric on `127.0.0.1:5580`, HA dials it
+  # as a WebSocket URL, and `infra.thread.enable` stays `false` — so a Wi-Fi device
+  # can be commissioned and a Thread one cannot, because `thread-router.nix` has
+  # formed no network (`/srv/otbr` does not exist) and `BLE_PROXY` has no host on
+  # this box. The assertion that used to refuse this combination was removed as the
+  # module header's own long-standing decision; `docs/thread-border-router-2026-11-26.md`
+  # §15 owns the decision, the IP-only-discovery hypothesis it rests on, and what
+  # `aibox`'s `hci0` would change. The fabric's credentials are `/srv/matter-server`
+  # (uid 8125), which `services1`'s `backup-srv` job covers (`paths = "/srv"`).
+  infra.matter.enable = true;
+
   # The voice assistant, live but **silent in the room**: `voice-gateway` answers the
   # browser page (whisper.int.leighhack.org → the Assistant card) and `voice-satellite`
   # listens on cam8's mic and writes its answers to the state directory instead of

@@ -1,9 +1,23 @@
 # MODULE — the Matter controller (the WebSocket server behind Home Assistant's
-# Matter integration). Disabled on 2026-11-26: a Matter fabric with no Thread
-# radio under it is a fabric that can be started and cannot be commissioned
-# into, and while the radio `thread-router.nix` mounts is in a USB port on this
-# box since 2026-12-09, no Thread network has been formed on it and no device
-# has joined one.
+# Matter integration). **Enabled 2026-12-09 for Matter-over-Wi-Fi**, with
+# `infra.thread.enable` still false — and that combination is the decision this
+# header records, because the assertion that used to refuse it is now gone.
+#
+# THE DECISION, IN THE HEADER'S OWN WORDS
+#
+# The header has said since 2026-11-26 that enabling Matter without a Thread
+# radio "is legal only for Matter-over-Wi-Fi devices, and that is a decision to
+# write down in the doc rather than an assertion to invert later." On 2026-12-09
+# the doc line was written and the assertion was removed, so what changed is
+# which file says so: the fabric now starts, discovers a commissionable device
+# over the LAN's IPv6 mDNS (`PRIMARY_INTERFACE = "vlan225"`, the VLAN the
+# space's devices get their leases on), and commissions it over IP. What did NOT
+# change is the risk the assertion was written against: a Thread device has
+# nothing to join, because `thread-router.nix` has still formed no network
+# (`/srv/otbr` does not exist), so this box can pair a Wi-Fi Matter device and
+# cannot pair a Thread one. The measurement that decides whether that is worth
+# living with — whether IP-only discovery finds a factory-fresh device without
+# Bluetooth at all — is `docs/thread-border-router-2026-11-26.md` §15's.
 #
 # Same kill switch as the Thread border router next to it, and the same shape as
 # `authentik.nix`'s `staged`: the decision is made at a deploy, in front of a
@@ -56,26 +70,53 @@
 # Same rule `hackspace-api.nix`'s header states about a credential: runtime state
 # on disk, not a store path, and owned by the thing that reads it.
 #
-# WHY COMMISSIONING IS AN OPEN ITEM AND NOT A FLAG
+# WHY COMMISSIONING STILL HAS NO BLUETOOTH, AND WHERE THE ONLY ADAPTER IS
 #
-# Commissioning a Matter device needs Bluetooth from somewhere: the phone's BLE
-# stack for a normal device, or a host BLE adapter. This box has **no Bluetooth at
-# all** — measured in `machines/services1/services/home-assistant.nix`'s header:
-# `/sys/class/bluetooth/` is empty and `lsusb` has no Bluetooth device — so
-# `BLUETOOTH_ADAPTER` cannot be set. The JS server's alternative is `BLE_PROXY=true`
-# (a `/ble` WebSocket endpoint that HA's Matter integration drives from wherever
-# the adapter actually lives), and HA's docs say that needs HA 2026.6+ (this box
-# is 2026.11.0) and an ESPHome 2026.5 / esp-idf 6.0.1 device to host it. This
-# network runs ESPHome devices already, so the bridge is a device and a
-# configuration, not a new service — which device hosts it is open in
-# `docs/follow-ups.md`, and until it exists the flag below is `true` by decision
-# and BLE commissioning is dark.
+# Commissioning a Matter device needs Bluetooth from somewhere for the pairing
+# window: the phone's BLE stack for a normal device, or a host BLE adapter.
+# **This box has none** — measured twice now, in `home-assistant.nix`'s header
+# and again 2026-12-09: `/sys/class/bluetooth/` is empty and `lsusb` has no
+# Bluetooth device — so `BLUETOOTH_ADAPTER` cannot be set here, and the JS
+# server's alternative is `BLE_PROXY=true` (a `/ble` WebSocket endpoint that HA
+# drives from wherever the adapter actually lives), which HA's docs say needs
+# HA 2026.6+ (this box is 2026.11.0) and a device to host the bridge.
+#
+# **Corrected 2026-12-09: this network already owns exactly one BLE adapter, and
+# it is on `aibox`.** Measured there: `/sys/class/bluetooth/hci0` exists, its
+# driver is `btusb` (`…/usb3/3-3/3-3:1.0`, a PCIe Wi-Fi+BT combo card),
+# `rfkill` reads `0: hci0: Bluetooth — Soft blocked: no, Hard blocked: no`, and
+# `dmesg` carries `Bluetooth: hci0: BT HW ver: 0x7922 …`. Two things that fact
+# does *not* buy: `bluetoothctl` is not installed and `bluetooth.service` is
+# `inactive`, so nothing userspace talks to it; and `lsusb | grep -i bluetooth`
+# answers **nothing** on that box, because a combo card's Bluetooth function is
+# not named "Bluetooth" — so the obvious probe returns a confident *no* on the
+# one box where it is wrong (the same shape as a podman-published port being
+# invisible to `ss`: one tool sees it, the other does not). What stays open is
+# whether HA's Matter integration and this JS server will accept a `/ble` proxy
+# hosted on a NixOS box rather than the **ESPHome 2026.5 / esp-idf 6.0.1 device**
+# the upstream guide names — and this flake names no ESPHome device at all
+# (`grep -rln esphome machines/ common/` is empty), so the earlier sentence
+# claiming "this network runs ESPHome devices already" was a guess and is
+# deleted. Until the proxy is measured, `BLE_PROXY` is a port nothing dials and
+# BLE commissioning is dark; IP-only discovery (§15) is the hypothesis that
+# would make it not matter.
 {
   config,
   lib,
   ...
 }: let
   cfg = config.infra.matter;
+  # The one container this module owns, read by the assertions below as well as
+  # emitted by them. Reading `containers.matter-server` directly would throw
+  # when the module is disabled — the attribute simply is not there — and an
+  # assertion that throws is a deploy that cannot be made, which is the wrong
+  # shape for a kill switch; hence the `or` default, same reason `ours` exists.
+  matterContainer =
+    config.virtualisation.oci-containers.containers.matter-server or {
+      environment = {};
+      ports = [];
+    };
+
   # The containers this module may start, whichever way `enable` decided. Reading
   # `containers.<name>` directly would throw when the module is disabled — the
   # attribute simply is not there — and an assertion that throws is a deploy that
@@ -100,13 +141,15 @@ in {
       Run the Matter controller (the WebSocket server Home Assistant's Matter
       integration connects to) on this box.
 
-      False by default. Nothing can be commissioned until
-      `infra.thread.enable` runs a Thread radio on the backbone this server
-      shares, and that radio — the Sonoff ZBDongle-P (TI CC2652P) this network
-      owns — is in a USB port on this box since 2026-12-09 and answers as an RCP
-      radio, so what is open is a measured **mesh join** on its 80 KB of RAM and
-      this network's IPv6, not whether the dongle exists. Read
-      docs/thread-border-router-2026-11-26.md before turning this on.
+      **True on this box since 2026-12-09**, with `infra.thread.enable` still
+      false: the container is a Matter *fabric* over the LAN's IPv6, and the
+      assertion that used to tie the two flags together was removed as this
+      header's long-standing decision ("a decision to write down in the doc
+      rather than an assertion to invert later"). So this box pairs
+      Matter-over-Wi-Fi devices and cannot pair a Matter-over-Thread one —
+      `thread-router.nix` has formed no network, and `BLE_PROXY` has no host.
+      Read docs/thread-border-router-2026-11-26.md §15 before adding a Thread
+      device to that plan.
     '';
   };
 
@@ -119,17 +162,13 @@ in {
       message = "a matter-server container with `ports` would emit `-p` and podman would refuse the pair with `--network=host`: `ports` would emit `-p` and podman would refuse.";
     }
     {
-      # Matter-over-Thread needs a Thread border router on the same physical
-      # network as this server. Enabling Matter without one is a decision
-      # about Wi-Fi-only Matter devices, and this network has no such device
-      # — so a fabric with no radio is a unit that starts, works, and
-      # commissions nothing, forever. Stated as an assertion because that is
-      # the failure a reader would otherwise spend a week on.
-      assertion =
-        if !cfg.enable
-        then true
-        else config.infra.thread.enable;
-      message = "infra.matter.enable is on with infra.thread.enable off: a Matter fabric with no Thread border router on this box can commission nothing.";
+      # The loopback bind is the only thing standing between an unauthenticated
+      # Matter controller and every host on the LAN: the WebSocket adds fabric
+      # members and serves the DCL seed data, so `127.0.0.1` is the ACL. It is
+      # hardcoded rather than an option, which is what makes this a regression
+      # tripwire and not a check that can only answer `ok`.
+      assertion = !cfg.enable || matterContainer.environment.LISTEN_ADDRESS == "127.0.0.1";
+      message = "the Matter server's LISTEN_ADDRESS is not 127.0.0.1: an unauthenticated Matter controller on a LAN address can join a fabric, and HA is on this box, so loopback is the whole path (the same boundary `thread-router.nix`'s OTBR REST API takes for the same reason).";
     }
   ];
 
