@@ -42,8 +42,12 @@
 //!
 //! `decode_tokps` is the engine's number divided by the engine's milliseconds. No
 //! queueing, no network, no first-token wait is folded in — the same discipline
-//! `STRATA.md` uses when it says a completion's `usage` "is the request's own", and the
-//! reason the `prefill_tokps` column is labelled as such rather than called "speed".
+//! `STRATA.md` uses when it says a completion's `usage` "is the request's own". The
+//! sibling column that *was* derived this way, `prefill tok/s`, is gone: the completion
+//! line carries no cached-token field, so `input.tokens ÷ prompt.ms` divided the whole
+//! prompt by a duration whose cache semantics the line never states — measured 810–52,771
+//! tok/s across eight days, a rate no machine here reaches. `prompt_ms` is kept as the
+//! engine's own measured **duration**, which needs no denominator to be honest.
 //!
 //! ## Reading a tail, not a file
 //!
@@ -65,7 +69,9 @@ pub struct Request {
     pub unix: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    pub prefill_tokps: f64,
+    /// The engine's own reported prompt duration in milliseconds — **a duration, not a
+    /// rate**; see the header for why the derived `prefill tok/s` was removed.
+    pub prompt_ms: f64,
     pub decode_tokps: f64,
     pub finish_reason: String,
     /// `req_ssd_bytes_decode_burst` — the bytes the *decode* burst pulled off the drive.
@@ -92,7 +98,7 @@ impl Request {
             unix: 0,
             input_tokens: 0,
             output_tokens: 0,
-            prefill_tokps: 0.0,
+            prompt_ms: 0.0,
             decode_tokps: 0.0,
             finish_reason: String::new(),
             ssd_bytes: 0,
@@ -201,7 +207,7 @@ pub fn read(path: &str, limit: usize) -> Result<Vec<Request>, String> {
             r.output_tokens = num(line, "output.tokens") as u64;
             let pre = num(line, "prompt.ms");
             let dec = num(line, "decode.ms");
-            r.prefill_tokps = if pre > 0.0 { r.input_tokens as f64 / (pre / 1000.0) } else { 0.0 };
+            r.prompt_ms = pre;
             r.decode_tokps = if dec > 0.0 { r.output_tokens as f64 / (dec / 1000.0) } else { 0.0 };
             r.finish_reason = field(line, "finish.reason")
                 .map(|v| v.trim_matches('"').to_string())
@@ -285,7 +291,7 @@ mod tests {
             assert_eq!((r.input_tokens, r.output_tokens), (28165, 105));
             assert_eq!(r.unix, 1796821998, "the completion line's own stamp");
             assert!((r.decode_tokps - 8.28).abs() < 0.01, "105 / 12.679 s = {:.2}", r.decode_tokps);
-            assert!((r.prefill_tokps - 7975.0).abs() < 1.0, "28165 / 3.531 s = {:.0}", r.prefill_tokps);
+            assert!((r.prompt_ms - 3.531).abs() < 1e-9, "the reported duration: {:.3}", r.prompt_ms);
             assert_eq!(r.cpu_site_jobs, 253);
             assert_eq!(r.vram_held, "3264/3280");
             // 9 372 893 184 B / 105 tokens — ~89 MB pulled off the drive per token, which

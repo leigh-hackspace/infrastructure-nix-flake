@@ -112,8 +112,8 @@ fn row(r: &Request, now: u64) -> String {
         // print 0.0, because that *is* what the engine measured.
         "—".into()
     };
-    let prefill = if r.have_completion {
-        format!("{:.0}", r.prefill_tokps)
+    let prompt = if r.have_completion {
+        format!("{:.2} s", r.prompt_ms)
     } else {
         "—".into()
     };
@@ -125,7 +125,7 @@ fn row(r: &Request, now: u64) -> String {
         if r.have_completion { ago(r.unix, now) } else { "—".to_string() },
         input,
         output,
-        prefill,
+        prompt,
         decode,
         ssd,
         dma,
@@ -258,7 +258,7 @@ pub fn render(s: &Snapshot) -> String {
         req_age
     ));
     out.push_str(
-        "<table><tr><th>id</th><th>age</th><th>in</th><th>out</th><th>prefill tok/s</th>\
+        "<table><tr><th>id</th><th>age</th><th>in</th><th>out</th><th>prompt</th>\
          <th>decode tok/s</th><th>SSD/token</th><th>dma wait</th><th>cpu-site jobs</th>\
          <th>drive busy</th><th>vram held</th></tr>",
     );
@@ -290,7 +290,7 @@ mod tests {
             unix,
             input_tokens: input,
             output_tokens: output,
-            prefill_tokps: input as f64 / (PROMPT_MS / 1000.0),
+            prompt_ms: PROMPT_MS,
             decode_tokps: output as f64 / (DECODE_MS / 1000.0),
             finish_reason: "tool_calls".into(),
             ssd_bytes: 9_372_893_184,
@@ -323,8 +323,8 @@ mod tests {
         out
     }
 
-    /// The cell bug: the template wrote `{:.0}` around `prefill`, which is already a
-    /// formatted `String`, and **precision on a string truncates it** — so `prefill tok/s`
+    /// The cell bug: the template wrote `{:.0}` around a value that was already a
+    /// formatted `String`, and **precision on a string truncates it** — so the duration
     /// rendered `<td class=n></td>`, blank on every row, while `decode` (`{}`) was fine.
     /// A number and a dash are both answers; an empty cell is neither.
     #[test]
