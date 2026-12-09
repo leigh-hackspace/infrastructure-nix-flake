@@ -142,12 +142,14 @@ in {
 
       False by default. Flipping it is a deploy-time decision, and the three
       measured things that go into it are in docs/thread-border-router-2026-11-26.md:
-      `common/radio-dongles.nix`'s thread-rcp row is unplugged on this box today
-      (the assertion below refuses the deploy, so silence is not a pass), the
-      CC2652P-class radio this network owns is **working with an unresolved
-      upstream caveat about mesh joins**, and this box's IPv6 measures the wrong
-      way for a Thread mesh to be reachable (forwarding, accept_ra and
-      accept_ra_rt_info_max_plen on `vlan225`, read 2026-11-26).
+      `common/radio-dongles.nix`'s thread-rcp row **is** plugged into this box now
+      (filled 2026-12-09 with the `by-id` name, and `just thread-probe` answered
+      `OPENTHREAD/1.4.0-Koenkk-2025.3.1; CC13XX_CC26XX` against it — so the
+      assertion below no longer refuses for want of a name), the CC2652P-class
+      radio this network owns is **working with an unresolved upstream caveat about
+      mesh joins**, and this box's IPv6 measures the wrong way for a Thread mesh to
+      be reachable (forwarding, accept_ra and accept_ra_rt_info_max_plen on
+      `vlan225`, read again 2026-12-09: still 0 / 0 / 0).
     '';
   };
 

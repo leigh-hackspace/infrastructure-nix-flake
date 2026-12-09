@@ -85,10 +85,13 @@
     # CC2652P-class RCP losing the mesh when a Thread device **joins**
     # (`RadioSpinelNoResponse`), and that is what `just thread-status` has to answer
     # with node counts and link qualities before `infra.thread.enable` is worth flipping.
-    # `device` is still empty — this box has one dongle plugged in, and it is the
-    # Zigbee coordinator above — and `just radio-plug` prints the name to fill once
-    # this stick is in a port; the assertion in `thread-router.nix` is what refuses a
-    # deploy while it is empty, so an unnamed radio is silence, not a pass.
+    # `device` was empty until 2026-12-09, when the stick went into a USB port on
+    # this box; `just radio-plug` printed the name and `just thread-probe` answered
+    # the identity question against it (see the `note`), so the row is filled from a
+    # read rather than a guess. The assertion in `thread-router.nix` is still what
+    # refuses a deploy while a row's `device` is empty — an unnamed radio is
+    # silence, not a pass — and `just radio-plug` is still the verb that re-reads the
+    # name the day a physical dongle is swapped.
     # `mountAt` is the **container's** name, not the kernel's: `thread-router.nix`
     # binds `--device=<by-id>:/dev/otbr-rcp`, and the explicit target half is
     # required — measured 2026-11-27 on the sibling fleet that podman resolves a
@@ -99,11 +102,11 @@
     zbdongle-p = {
       name = "Sonoff ZBDongle-P (TI CC2652P10)";
       role = "thread-rcp";
-      device = "";
+      device = "/dev/serial/by-id/usb-ITead_Sonoff_Zigbee_3.0_USB_Dongle_Plus_d01311ed57c9eb1198a28b4f1d69213e-if00-port0";
       mountAt = "/dev/otbr-rcp";
       chip = "texas-instruments CC2652P10 (352 KB flash / 80 KB RAM; CP2102N bridge)";
       channel = 26;
-      note = "the Thread radio candidate on this network's own spare; RCP firmware pinned in radios/firmware-pins.json, flash via just thread-flash, docs/thread-border-router-2026-11-26.md §13";
+      note = "the Thread radio on this network's own spare, in a USB port on services1 since 2026-12-09 and measured carrying the pinned RCP artifact: `just thread-probe` on the by-id node answered `OPENTHREAD/1.4.0-Koenkk-2025.3.1; CC13XX_CC26XX; Mar 13 2025 20:18:49` — the uart URL form, so this is this network's own receipt, not the sibling fleet's. Do NOT `just thread-flash` it: the stick already holds `ot-ti-cc2652p-launchpad`, a flash is permanent per dongle, and `radios/firmware-pins.json`'s `flashed` stays false because *this* network never put the artifact on it. `infra.thread.enable` is still off: what has no measurement anywhere is a mesh **join** on 80 KB RAM (`docs/thread-border-router-2026-11-26.md` §13, `just thread-status`);";
     };
 
     # The upgrade path, not the requirement: the CC2652P-class radio above works

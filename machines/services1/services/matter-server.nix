@@ -1,7 +1,9 @@
 # MODULE — the Matter controller (the WebSocket server behind Home Assistant's
 # Matter integration). Disabled on 2026-11-26: a Matter fabric with no Thread
 # radio under it is a fabric that can be started and cannot be commissioned
-# into, and the radio `thread-router.nix` mounts is not on this network yet.
+# into, and while the radio `thread-router.nix` mounts is in a USB port on this
+# box since 2026-12-09, no Thread network has been formed on it and no device
+# has joined one.
 #
 # Same kill switch as the Thread border router next to it, and the same shape as
 # `authentik.nix`'s `staged`: the decision is made at a deploy, in front of a
@@ -100,8 +102,10 @@ in {
 
       False by default. Nothing can be commissioned until
       `infra.thread.enable` runs a Thread radio on the backbone this server
-      shares, and the radio the network was offered — a Sonoff ZBDongle-P,
-      TI CC2652P — is a measured dead end for that. Read
+      shares, and that radio — the Sonoff ZBDongle-P (TI CC2652P) this network
+      owns — is in a USB port on this box since 2026-12-09 and answers as an RCP
+      radio, so what is open is a measured **mesh join** on its 80 KB of RAM and
+      this network's IPv6, not whether the dongle exists. Read
       docs/thread-border-router-2026-11-26.md before turning this on.
     '';
   };

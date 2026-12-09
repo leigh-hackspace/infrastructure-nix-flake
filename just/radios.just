@@ -36,15 +36,48 @@ radio-json:
 # reachability and link quality cannot be queried through either form.
 # Ask one dongle whether it speaks RCP at all (radio identity, not a mesh).
 thread-probe port="": _build-host-guard
-  @if [ -z "{{ port }}" ]; then echo 'usage: just thread-probe /dev/serial/by-id/...'; exit 1; fi
+  #!/bin/sh
+  # A shebang, not a per-line recipe: `image=` and `$image` are two lines apart,
+  # and just runs each line of a shebang-less recipe in its own shell, so the
+  # second one answers `sh: line 1: image: unbound variable` (measured on
+  # services1 2026-12-09 — the verb had never been run since it was written).
+  if [ -z "{{ port }}" ]; then echo 'usage: just thread-probe /dev/serial/by-id/...'; exit 1; fi
   # The explicit `:target` half of `--device` is required: podman resolves a
   # symlink source, so naming only the by-id path would land the node inside
   # the container at `/dev/ttyUSBn` and `otbr-agent` would ENOENT on its own
   # URL (measured 2026-11-27, `docs/thread-border-router-2026-11-26.md` section 13).
-  image=$(grep -o 'docker\.io/openthread/border-router@sha256:[0-9a-f]*' machines/services1/services/thread-router.nix | head -1)
+  # `\{64\}`, not `*`: the module header *prose* names this digest truncated
+  # (`…border-router@sha256:ccab33a1…`) as a receipt, and `grep -o | head -1` on a
+  # `[0-9a-f]*` pattern returns that truncated string, so podman dies on
+  # `invalid reference format` (measured on services1 2026-12-09). A full 64-hex
+  # digest is what the `OTBR_IMAGE = ` line carries.
+  image=$(grep -o 'docker\.io/openthread/border-router@sha256:[0-9a-f]\{64\}' machines/services1/services/thread-router.nix | head -1)
   [ -n "$image" ] || { echo 'no digest-pinned OTBR image in thread-router.nix'; exit 1; }
-  podman run --rm -i --network=none --device="{{ port }}":/dev/otbr-rcp "$image" \
-    sh -c 'otbr=$(command -v otbr-agent || ls /usr/sbin/otbr-agent /usr/bin/otbr-agent 2>/dev/null | head -1); echo "probing $otbr"; "$otbr" --radio-version --baudrate 460800 spinel+hdlc+uart:///dev/otbr-rcp'
+  # `--entrypoint` is required, not optional: this image's ENTRYPOINT is the s6
+  # init (`/init`), which *ignores* a command appended to `podman run image cmd`
+  # and starts the full border router instead — measured on services1 2026-12-09,
+  # where the probe's `sh -c '… --radio-version …'` never ran and the journal
+  # showed the image's own agent on its **default** URL
+  # (`spinel+hdlc+uart:///dev/ttyACM0?uart-baudrate=1000000`, `trel://wlan0`,
+  # `Init() at hdlc_interface.cpp:157: No such file or directory`, exit 5). Naming
+  # the binary is the only way to ask it the identity question.
+  # `?uart-baudrate=460800` in the URL, not `--baudrate 460800`: `otbr-agent
+  # --help` on the pinned image lists `--radio-version` and the RadioURL
+  # parameters, and no `--baudrate` flag, so the flag form prints the usage and
+  # exits 1 (measured on services1 2026-12-09). This is the same URL
+  # `thread-router.nix` builds for `OT_RCP_DEVICE`, so the probe asks the question
+  # the service will ask.
+  # `sudo`, because `/dev/ttyUSB<N>` is `root:dialout` and the operator is not in
+  # `dialout` (measured on services1 2026-12-09: rootless podman answers `open uart
+  # failed: Permission denied`). Root is also exactly who runs the service's own
+  # container, so the probe asks the question as the same uid asks it in production.
+  # `--vendor-name`/`--model-name` are required by this build's platform init
+  # (`Vendor name must be set.`, then `Model name must be set.`) and are inert for
+  # the identity answer: they are Matter branding strings, not radio parameters.
+  sudo podman run --rm -i --network=none --entrypoint /usr/sbin/otbr-agent \
+    --device="{{ port }}":/dev/otbr-rcp "$image" \
+    --radio-version --vendor-name probe --model-name probe \
+    'spinel+hdlc+uart:///dev/otbr-rcp?uart-baudrate=460800'
 
 # Put the pinned RCP artifact on a dongle. Refuses without GO=1, because a flash
 # is permanent per dongle: from then on that stick is this network's Thread radio
@@ -53,21 +86,34 @@ thread-probe port="": _build-host-guard
 # network's credentials from then on). PORT must be the by-id name.
 # Flash the pinned RCP artifact onto a by-id dongle. Digest-gated, needs GO=1.
 thread-flash port="" GO="": _build-host-guard
-  @if [ -z "{{ GO }}" ]; then echo 'refusing: just thread-flash /dev/serial/by-id/... GO=1 (a flash is permanent per dongle, and the live Zigbee coordinator row in common/radio-dongles.nix must never be its target)'; exit 1; fi
-  @if [ -z "{{ port }}" ]; then echo 'usage: just thread-flash /dev/serial/by-id/... GO=1'; exit 1; fi
+  #!/bin/sh
+  set -eu
+  # Same shebang reason as `thread-probe`, and one more: this recipe reads the
+  # path `thread-fw-fetch` wrote, so a per-line recipe cannot name it. It wrote
+  # `$HOME/firmware-images/<file>` — never `/tmp/thread-rcp-firmware/`, and never
+  # a `.hex`, because the pinned artifact is a `.zip` whose *payload* is the hex
+  # (`radios/firmware-pins.json` pins both digests for exactly that reason).
+  if [ -z "{{ GO }}" ]; then echo 'refusing: just thread-flash /dev/serial/by-id/... GO=1 (a flash is permanent per dongle, and the live Zigbee coordinator row in common/radio-dongles.nix must never be its target)'; exit 1; fi
+  if [ -z "{{ port }}" ]; then echo 'usage: just thread-flash /dev/serial/by-id/... GO=1'; exit 1; fi
   case "{{ port }}" in /dev/serial/by-id/*) ;; *) echo 'refusing: a flash target must be a /dev/serial/by-id name, not a ttyUSB number (the kernel numbers nodes in plug order and re-hands them on every reboot, which is the reason common/radio-dongles.nix names dongles by-id)'; exit 1 ;; esac
   # One fact in one place: the artifact, its digest, and the digest of the hex
   # inside it are `radios/firmware-pins.json`'s, fetched and verified by the two
   # verbs below - which is the gate before any flash (`just thread-fw-verify` is
-  # the precondition of both this and a camera's payload push, same shape).
-  just thread-fw-fetch
-  just thread-fw-verify /tmp/thread-rcp-firmware/CC1352P2_CC2652P_launchpad_ot_rcp_2025_3_1.hex
+  # the precondition of both this and a camera's payload push, same shape, and it
+  # hashes the zip *and* the hex inside it).
+  just thread-fw-fetch ot-ti-cc2652p-launchpad
+  zip="$HOME/firmware-images/CC1352P2_CC2652P_launchpad_ot_rcp_2025_3_1.zip"
+  just thread-fw-verify "$zip"
+  # The file that gets flashed is the hex *inside* the verified zip, so unzip it
+  # beside the zip and flash that — the digest gate covered both numbers.
+  unzip -o -d "$HOME/firmware-images" "$zip"
+  hex="$HOME/firmware-images/CC1352P2_CC2652P_launchpad_ot_rcp_2025_3_1.hex"
   # `--bootloader-sonoff-usb` is the Sonoff's DTR/RTS entry pattern: a C2652P-class
   # stick has no BSL-trigger button, so entering the bootloader is a pull and a
   # wire. Check nothing has the port open first (`fuser <port>`, and on this
   # network's own coordinator dongle the answer is zigbee2mqtt).
   nix shell nixpkgs#cc2538-bsl --command \
-    cc2538-bsl --bootloader-sonoff-usb -e -w -v -p "{{ port }}" /tmp/thread-rcp-firmware/CC1352P2_CC2652P_launchpad_ot_rcp_2025_3_1.hex
+    cc2538-bsl --bootloader-sonoff-usb -e -w -v -p "{{ port }}" "$hex"
   @echo "then: just radio-plug, and fill common/radio-dongles.nix - the by-id name is the hardware's, not the firmware's, so the row's role is what changes"
 
 radio-status:
@@ -85,9 +131,12 @@ radio-status:
         echo "  /dev/serial/by-id/$n -> $(readlink -f "/dev/serial/by-id/$n")  NOT IN THE TABLE"
       fi
     done
-    echo "=== rows that name no device (a plan, not a lie — the thread-rcp row is what `infra.thread.enable` refuses until it is filled)"
-    jq -r '.[] | select(.value.device == "") | "  " + .key + "  role=" + .value.role + "  has no device" ' < /tmp/radio-table.json
-    echo "=== rows that name no device (a plan, not a lie — the thread-rcp row is what `infra.thread.enable` refuses until it is filled)"
+    # Single quotes, not double: inside `"…"` the backticks around
+    # `infra.thread.enable` are a command substitution, so the header printed as
+    # "the thread-rcp row is what  refuses" and the line "infra.thread.enable:
+    # command not found" went to stderr (measured on services1 2026-12-09).
+    # The block was also pasted twice; it is printed once.
+    echo '=== rows that name no device (a plan, not a lie — the thread-rcp row is what `infra.thread.enable` refuses until it is filled)'
     jq -r '.[] | select(.value.device == "") | "  " + .key + "  role=" + .value.role + "  has no device" ' < /tmp/radio-table.json
     echo "=== in the table, but not plugged in"
     jq -r '.[] | .value.device | select(. != "")' < /tmp/radio-table.json | while read -r d; do
