@@ -113,7 +113,11 @@ fn row(r: &Request, now: u64) -> String {
         "—".into()
     };
     let prompt = if r.have_completion {
-        format!("{:.2} s", r.prompt_ms)
+        // `prompt_ms` is **milliseconds** — the log's own `prompt.ms` field — so it is
+        // divided before the `s` suffix. Writing `{:.2} s` around the raw field made the
+        // page claim `1245.80 s` and `6485.80 s` for prompts of 1.25 s and 6.49 s: the
+        // same class of error as the removed derived rate, a real number on a wrong axis.
+        format!("{:.2} s", r.prompt_ms / 1000.0)
     } else {
         "—".into()
     };
@@ -354,8 +358,26 @@ mod tests {
     fn no_cell_is_ever_empty() {
         assert_eq!(
             cells(&row(&both(), 1796822100)),
-            vec!["6", "1 min", "28165", "105", "3531.62 s", "8.3", "89 MB", "9606 ms", "253", "72 %", "3264/3280"]
+            vec!["6", "1 min", "28165", "105", "3.53 s", "8.3", "89 MB", "9606 ms", "253", "72 %", "3264/3280"]
         );
+    }
+
+    /// The unit the `s` suffix promises. `prompt_ms` is the log's `prompt.ms` —
+    /// **milliseconds** — so the cell must divide before claiming seconds. Pinned with the
+    /// figures that reached the page as `1245.80 s` and `6485.80 s`, which were 1.25 s and
+    /// 6.49 s.
+    #[test]
+    fn the_prompt_cell_converts_milliseconds_to_the_seconds_it_claims() {
+        let cell = |ms: f64| {
+            let mut r = both();
+            r.prompt_ms = ms;
+            cells(&row(&r, 1796822100))[4].clone()
+        };
+        assert_eq!(cell(1245.798882), "1.25 s");
+        assert_eq!(cell(6485.80), "6.49 s");
+        assert_eq!(cell(7587.96), "7.59 s");
+        assert_eq!(cell(932.64), "0.93 s");
+        assert_eq!(cell(0.0), "0.00 s", "a measured zero stays a zero");
     }
 
     /// `—` is the hole, `0` is a measurement — and each half dashes only its own cells. A
@@ -365,7 +387,7 @@ mod tests {
         // Completion read, engagement not: the counters dash, the speed cells do not.
         assert_eq!(
             cells(&row(&req(1796821998, 28165, 105, true, false), 1796822100)),
-            vec!["6", "1 min", "28165", "105", "3531.62 s", "8.3", "—", "—", "—", "—", "—"]
+            vec!["6", "1 min", "28165", "105", "3.53 s", "8.3", "—", "—", "—", "—", "—"]
         );
         // Engagement read, completion not: the five counters stand, and age, tokens and
         // both `tok/s` dash — never a zero.
@@ -381,7 +403,7 @@ mod tests {
     fn a_measured_zero_is_not_dashed() {
         assert_eq!(
             cells(&row(&req(1796821998, 12, 0, true, false), 1796822100)),
-            vec!["6", "1 min", "12", "0", "3531.62 s", "0.0", "—", "—", "—", "—", "—"]
+            vec!["6", "1 min", "12", "0", "3.53 s", "0.0", "—", "—", "—", "—", "—"]
         );
     }
 }
