@@ -164,6 +164,41 @@ in {
       # OOM killer pick this unit instead of the box.
       MemoryMax = "28G";
       MemorySwapMax = "0";
+
+      # **The RAM is reserved, not offered.** This box has one job — inference — so the
+      # expert tier's RAM is protected at the kernel level rather than left to be reclaimed
+      # under someone else's pressure. `MemoryMin` is cgroup `memory.min`: *hard* memcg
+      # protection, which the kernel will not take back. `MemoryLow` is the best-effort one
+      # (`memory.low` — "reclaimed if we can"), and a tier that follows free memory is what
+      # broke this box twice, so the soft knob is not the answer here.
+      #
+      # The 22 G is the unit's own working set: the full bank upstream plans for this pack
+      # (`streaming.host.bytes` 18.12 GB at `host.slots 256/256`) plus the ~2.15 GB of model
+      # anon the `/api/v1/instances` allocation reports, rounded to the figure this comment
+      # has always carried. `MemoryMax = 28G` still bounds the charge, so the protected
+      # slice cannot grow past the cap and strand the rest of the box — the remainder on a
+      # 30.72 GiB box is bounded, not unbounded.
+      #
+      # What this does NOT do, stated plainly because it is the part a reader will assume:
+      # it cannot make the engine *fill* the bank. Upstream's rule (PR #240, "Expert
+      # streaming") is that "each tier follows the machine's free memory: it grows when
+      # memory is free and shrinks under pressure", and 0.3.20 offers no key, flag or env to
+      # command a host floor — the env surface is `MAGNITUDE_DECODE_DMA`, trace and OTel
+      # only, and the sole floor symbol in the binary, `floorSlots`, is *reported* by
+      # `load-plan` (`floorSlots: 6`, `models show`: "floor 2%"), never set. So the RAM is
+      # guaranteed to stay the engine's; the tier's own sizing is still upstream policy, and
+      # `magnitude-status.int` is what reports the gap (`diskBytes > 0` means the SSD is
+      # back in the decode path).
+      #
+      # Receipts for why a restart is not a mechanism: proven good state at 00:49 yesterday
+      # was `host 256/256` (18.12 GB), `device 124/124`, `diskBytes 0.00 GB`, **39.0 tok/s**
+      # (6.2x). Repeating stop -> drop_caches -> start on a box with 27.8 GiB free at 14:19
+      # today landed `host 53/256` (3.8 GB), `disk 9.38 GB` instead, and the engine logged
+      # the shrink itself: "Experts shrank from 45% to 44% as memory grew short on Dec 9,
+      # 2:02 PM" — during a restart, while the dying instance's page cache was still
+      # charged to this cgroup. A plan read from a momentary free-RAM sample is best effort
+      # by construction; `memory.min` is the part that is not.
+      MemoryMin = "22G";
     };
   };
 
