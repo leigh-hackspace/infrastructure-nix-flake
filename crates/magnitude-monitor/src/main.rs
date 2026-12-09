@@ -158,9 +158,12 @@ fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, time
             }
             Err(err) => {
                 notes.push(format!("prefill: {err}"));
-                if snap.prefill.asked_unix != 0 {
-                    snap.prefill.error = err;
-                }
+                // Recorded even when no probe has ever succeeded: `asked_unix == 0` renders
+                // as a dash ("no probe yet"), and the JSON still carries *why* — otherwise
+                // the first pass of a deploy (which raced the engine's restart here) left
+                // zeros with an empty `error`, which reads as "nothing has run" rather than
+                // "the attempt failed because the engine was mid-restart".
+                snap.prefill.error = err;
             }
         }
     }
