@@ -29,6 +29,26 @@
   # (uid 8125), which `services1`'s `backup-srv` job covers (`paths = "/srv"`).
   infra.matter.enable = true;
 
+  # The Thread border router is live as of 2026-12-09: `podman-otbr-service` runs
+  # upstream's digest-pinned `openthread/border-router` against the Sonoff ZBDongle-P
+  # in this box's USB port, and `otbr-form` forms the one Thread network this
+  # network has, whose credentials (including its network key) live in `/srv/otbr`
+  # — covered by `backup-srv`'s `paths = "/srv"`, because losing that tree means
+  # re-creating the network and re-commissioning every device in it.
+  #
+  # **What this flag does and does not decide.** It retires the last blocker in
+  # front of a Matter-over-Thread device (the radio is plugged, flashed, probed,
+  # and named in `common/radio-dongles.nix`), and it makes the open question
+  # measurable rather than theoretical: whether a **join holds** on a CC2652P-class
+  # radio with 80 KB of RAM, which upstream reports failing with
+  # `RadioSpinelNoResponse` at the moment a device joins. `just thread-status`'s
+  # node line is that measurement. What it does NOT buy is reachability: `gw`'s
+  # `vlan225` `forwarding / accept_ra / accept_ra_rt_info_max_plen` still read
+  # `0 / 0 / 0` and nothing on this network reflects mDNS, so a commissioned
+  # Thread device may join and still be unreachable — that is `gw`'s change with
+  # its own deploy (`docs/thread-border-router-2026-11-26.md`).
+  infra.thread.enable = true;
+
   # The voice assistant, live but **silent in the room**: `voice-gateway` answers the
   # browser page (whisper.int.leighhack.org → the Assistant card) and `voice-satellite`
   # listens on cam8's mic and writes its answers to the state directory instead of

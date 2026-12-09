@@ -70,36 +70,39 @@
 # Same rule `hackspace-api.nix`'s header states about a credential: runtime state
 # on disk, not a store path, and owned by the thing that reads it.
 #
-# WHY COMMISSIONING STILL HAS NO BLUETOOTH, AND WHERE THE ONLY ADAPTER IS
+# WHY COMMISSIONING'S BLUETOOTH IS THE PHONE, NOT THIS BOX OR `aibox`
 #
 # Commissioning a Matter device needs Bluetooth from somewhere for the pairing
-# window: the phone's BLE stack for a normal device, or a host BLE adapter.
-# **This box has none** — measured twice now, in `home-assistant.nix`'s header
-# and again 2026-12-09: `/sys/class/bluetooth/` is empty and `lsusb` has no
-# Bluetooth device — so `BLUETOOTH_ADAPTER` cannot be set here, and the JS
-# server's alternative is `BLE_PROXY=true` (a `/ble` WebSocket endpoint that HA
-# drives from wherever the adapter actually lives), which HA's docs say needs
-# HA 2026.6+ (this box is 2026.11.0) and a device to host the bridge.
+# window, and **this box has no adapter** — measured twice, in `home-assistant.nix`'s
+# header and again 2026-12-09: `/sys/class/bluetooth/` is empty and `lsusb` has no
+# Bluetooth device, so `BLUETOOTH_ADAPTER` (`--bluetooth-adapter <HCI ID>`) cannot
+# be set here.
 #
-# **Corrected 2026-12-09: this network already owns exactly one BLE adapter, and
-# it is on `aibox`.** Measured there: `/sys/class/bluetooth/hci0` exists, its
-# driver is `btusb` (`…/usb3/3-3/3-3:1.0`, a PCIe Wi-Fi+BT combo card),
-# `rfkill` reads `0: hci0: Bluetooth — Soft blocked: no, Hard blocked: no`, and
-# `dmesg` carries `Bluetooth: hci0: BT HW ver: 0x7922 …`. Two things that fact
-# does *not* buy: `bluetoothctl` is not installed and `bluetooth.service` is
-# `inactive`, so nothing userspace talks to it; and `lsusb | grep -i bluetooth`
-# answers **nothing** on that box, because a combo card's Bluetooth function is
-# not named "Bluetooth" — so the obvious probe returns a confident *no* on the
-# one box where it is wrong (the same shape as a podman-published port being
-# invisible to `ss`: one tool sees it, the other does not). What stays open is
-# whether HA's Matter integration and this JS server will accept a `/ble` proxy
-# hosted on a NixOS box rather than the **ESPHome 2026.5 / esp-idf 6.0.1 device**
-# the upstream guide names — and this flake names no ESPHome device at all
-# (`grep -rln esphome machines/ common/` is empty), so the earlier sentence
-# claiming "this network runs ESPHome devices already" was a guess and is
-# deleted. Until the proxy is measured, `BLE_PROXY` is a port nothing dials and
-# BLE commissioning is dark; IP-only discovery (§15) is the hypothesis that
-# would make it not matter.
+# **Corrected 2026-12-09: `BLE_PROXY=true` is what makes the phone the adapter,
+# and it was already set.** Upstream's README is explicit — `--ble-proxy` (or
+# `BLE_PROXY=true`) exposes the `/ble` WebSocket endpoint *instead of* using a
+# local adapter, and "a separate process — **Home Assistant's Matter integration**,
+# the Bleak-based Python CLI `matter-ble-proxy`, or the Noble JS reference client
+# — connects to that endpoint and bridges BLE traffic from wherever the adapter
+# actually lives." Home Assistant's own Matter page's first step is "Prepare
+# Android or iPhone: have the latest version of the Home Assistant Companion app
+# (full version)". So the zero-hardware path is the phone's BLE driven by HA, and
+# the module's existing `BLE_PROXY=true` is already the right shape for it — the
+# HA 2026.6+ floor is met by this box's `2026.11.0`.
+#
+# Two claims this file used to make, both retired by that reading. **"An ESPHome
+# 2026.5 / esp-idf 6.0.1 device to host it"** is the requirement for the
+# *ESPHome* proxy client, not for `BLE_PROXY` — and `grep -rln esphome machines/
+# common/` is empty, so the earlier "this network runs ESPHome devices already"
+# was a guess and is deleted. **"`aibox` is the BLE fallback"** is still a fact
+# about the hardware (measured 2026-12-09: `/sys/class/bluetooth/hci0`, `btusb` on
+# `…/usb3/3-3/3-3:1.0`, `rfkill` unblocked, `dmesg` `BT HW ver: 0x7922`) but it is
+# now third in line, behind the phone — `bluetoothctl` is not installed there and
+# `bluetooth.service` is `inactive`, so that route means installing BlueZ and
+# running `matter-ble-proxy` as new config, a package rather than a purchase.
+# Note the probe shape again: `lsusb | grep -i bluetooth` on `aibox` answers
+# **nothing**, because a combo card's Bluetooth function is not named "Bluetooth"
+# — the obvious command says *no* on the one box where the answer is *yes*.
 {
   config,
   lib,
@@ -141,15 +144,15 @@ in {
       Run the Matter controller (the WebSocket server Home Assistant's Matter
       integration connects to) on this box.
 
-      **True on this box since 2026-12-09**, with `infra.thread.enable` still
-      false: the container is a Matter *fabric* over the LAN's IPv6, and the
-      assertion that used to tie the two flags together was removed as this
-      header's long-standing decision ("a decision to write down in the doc
-      rather than an assertion to invert later"). So this box pairs
-      Matter-over-Wi-Fi devices and cannot pair a Matter-over-Thread one —
-      `thread-router.nix` has formed no network, and `BLE_PROXY` has no host.
-      Read docs/thread-border-router-2026-11-26.md §15 before adding a Thread
-      device to that plan.
+      **True on this box since 2026-12-09**, and `infra.thread.enable` is now
+      **true with it**: the container owns the Matter *fabric* on
+      `127.0.0.1:5580` while `thread-router.nix` forms the one Thread network the
+      fabric hands to a joining device. The assertion that once tied the two
+      flags together was removed as this header's own long-standing decision
+      ("a decision to write down in the doc rather than an assertion to invert
+      later"), which is what let a Wi-Fi-only Matter device be paired before the
+      radio was switched on. Read docs/thread-border-router-2026-11-26.md §15
+      for the split's history and §16 for the network that now exists.
     '';
   };
 
