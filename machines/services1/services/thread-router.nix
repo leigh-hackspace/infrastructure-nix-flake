@@ -242,6 +242,28 @@ in {
       # connection-refused the same afternoon.
       OT_REST_LISTEN_ADDR = "127.0.0.1";
       OT_REST_LISTEN_PORT = "8196";
+      # `OT_WEB_LISTEN_PORT`, and read the image's own s6 `otbr-web/run` for the
+      # name: `exec … /usr/sbin/otbr-web -I "${OT_THREAD_IF}" -d6 -s -a
+      # "${OT_WEB_LISTEN_ADDR}" -p "${OT_WEB_LISTEN_PORT}"`, defaulting to 8080.
+      # 8080 is what `otbr-agent`'s internal web server already holds, so on the
+      # first enabled-branch deploy (2026-12-09) the journal ran `[CRIT]-WEB-----
+      # Failed to start web server on 127.0.0.1:8080: Address already in use
+      # (errno 98)` / `otbr-web ended with exit code 255` **once per second
+      # without end** — 167 lines in three minutes — while `podman-otbr.service`
+      # stayed `active` with `NRestarts=0`, because s6 hides a dying inner
+      # service from systemd (the "dies while still answering" shape again).
+      # 8098 is the port this module's header has always claimed for the web UI.
+      #
+      # The lesson is the header's own rule, applied to this file: `OTBR_WEB_OPTS`
+      # is NOT the name. It is the *Debian* `/etc/default/otbr-web` variable, which
+      # the s6 launch script never sources, so a first fix naming it was accepted
+      # by podman, visible in `podman inspect`, and silently ignored by the image
+      # — the exact failure this header warns about, reproduced here. The
+      # authoritative names are in `etc/docker/border-router/`'s run scripts:
+      # `OT_WEB_LISTEN_ADDR` / `OT_WEB_LISTEN_PORT` for the web UI, `OT_REST_*`
+      # for the REST API, `OT_VENDOR_NAME` / `OT_VENDOR_MODEL` for branding.
+      OT_WEB_LISTEN_ADDR = "127.0.0.1";
+      OT_WEB_LISTEN_PORT = "8098";
     };
     devices = [
       # The TUN device otbr-agent uses to bring `OT_THREAD_IF` up. Not
@@ -269,36 +291,83 @@ in {
     # Upstream OTBR — unlike Home Assistant's add-on — does not form a Thread
     # network when the persisted dataset is empty, so a fresh stick sits at
     # state `disabled` forever and commissioning has nothing to join. Measured
-    # on the sibling fleet 2026-11-27. This oneshot is idempotent (it greps a
-    # `networkkey` out of the live dataset) and always exits 0: formation
-    # trouble must never take the radio unit down with it, and a non-zero
-    # oneshot on an autoRollback host is a reboot.
+    # on the sibling fleet 2026-11-27, and **re-measured failing here on
+    # 2026-12-09**: the original loop broke out as soon as `ot-ctl state`
+    # answered *anything*, which the agent does before its coap session can
+    # service a `dataset` command — so `dataset init new` failed, `|| true`
+    # swallowed the failure, `exit 0` reported success, and the box came up with
+    # `state` = `disabled` and **no `networkkey` in the active dataset**: the
+    # flag was on, the unit was green, and the network did not exist. So the
+    # wait now polls for a Thread *state* — the thing formation actually needs —
+    # and every branch names itself in the journal instead of saying nothing.
+    # It still always exits 0, for the unchanged reason: a non-zero oneshot on an
+    # autoRollback host is a reboot, and formation trouble must never take the
+    # radio unit down with it — a later start retries.
     otbr-form = {
       unitConfig.After = ["podman-otbr.service"];
+      # **`wantedBy` is the bug this line fixes.** The original unit declared only
+      # `After=podman-otbr.service` and no `[Install]` section, so nothing ever
+      # queued it: `systemctl show` answered `Result=success`, `ExecMainStatus=0`,
+      # `inactive (dead)` — the defaults of a unit that has **never run** — and
+      # `journalctl -u otbr-form` printed `-- No entries --`, twice, on two
+      # deploys. The header's claim that "`otbr-form` below is the one-time
+      # formation" was therefore never true, and the box came up with `state`
+      # `disabled` and no `networkkey`: the flag on, the unit green, the network
+      # non-existent. A oneshot that nothing wants is inert, not armed — the same
+      # "a parked module marks itself" lesson in rule 23's shape.
       serviceConfig = {
         Type = "oneshot";
-        # Explicit, and under systemd's default start timeout: the wait loop
-        # below has ~60 s of headroom for the container to come up, and a unit
+        # 180 s of wait headroom plus the execs, under this timeout: a unit
         # killed mid-form reads as a formation failure rather than a timeout.
-        TimeoutStartSec = 150;
+        TimeoutStartSec = 300;
         ExecStart = pkgs.writeShellScript "otbr-form" ''
           set -u
           podman="${pkgs.podman}/bin/podman"
-          for _ in $(seq 30); do
+          # The gate is a Thread *state*, not a bare reply. `ot-ctl state`
+          # answering `disabled`/`detached`/`leader`/`child` is what says the
+          # agent's session can service `dataset init new`.
+          ready=0
+          for _ in $(seq 90); do
             sleep 2
-            "$podman" exec otbr ot-ctl state >/dev/null 2>&1 && break
+            state=$("$podman" exec otbr ot-ctl state 2>/dev/null | tr -d '\r' | head -1)
+            case "$state" in
+              disabled|detached|leader|child|no_role) ready=1; break ;;
+            esac
           done
-          if ! "$podman" exec otbr ot-ctl dataset info active 2>/dev/null | grep -q networkkey; then
-            "$podman" exec otbr sh -c '
-              ot-ctl dataset init new >/dev/null
-              ot-ctl dataset commit active >/dev/null
-              ot-ctl ifconfig up >/dev/null
-              ot-ctl thread start >/dev/null
-            ' || true
+          if [ "$ready" -ne 1 ]; then
+            echo "otbr-form: otbr-agent never reached a Thread state within ~180s; NOT forming, and a later start retries. The radio unit is unaffected."
+            exit 0
+          fi
+          # Idempotent, and rule 13-compliant: the key's *presence* is checked,
+          # never printed. The subcommand is `dataset active`, **not** `dataset
+          # info active` — measured 2026-12-09 on the pinned image, where
+          # `ot-ctl dataset info active` answers `Error 35:` on a network that is
+          # demonstrably formed (`state` = `leader`, `wpan0` up, `/srv/otbr/thread
+          # /*.data` at mode 600), so a guard grepping that output can never match
+          # and would re-run `dataset init new` + `dataset commit active` on the
+          # next start — silently re-keying the Thread network and orphaning every
+          # device that joined the old one. `ot-ctl dataset active` is the form
+          # that answers on this build (`Active Timestamp: 1`), and `Network key`
+          # is the field it labels.
+          if "$podman" exec otbr ot-ctl dataset active 2>/dev/null | grep -qi "network key"; then
+            echo "otbr-form: active dataset already holds a network key; leaving the existing Thread network alone"
+            exit 0
+          fi
+          echo "otbr-form: no dataset present, forming a new Thread network"
+          if "$podman" exec otbr sh -c '
+            ot-ctl dataset init new >/dev/null &&
+            ot-ctl dataset commit active >/dev/null &&
+            ot-ctl ifconfig up >/dev/null &&
+            ot-ctl thread start >/dev/null
+          '; then
+            echo "otbr-form: dataset committed, interface up, Thread started"
+          else
+            echo "otbr-form: FAILED to form a dataset (read the journal above); exiting 0 so the radio unit survives, and a later start retries"
           fi
           exit 0
         '';
       };
+      wantedBy = ["multi-user.target"];
     };
   };
 
