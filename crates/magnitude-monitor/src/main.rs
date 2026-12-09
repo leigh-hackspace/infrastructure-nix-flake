@@ -171,7 +171,11 @@ fn cmd_serve(bind: &str, port: u16, state: &str) -> i32 {
         let text = std::fs::read_to_string(&state).unwrap_or_default();
         let reply = match path.as_str() {
             "/" | "/index.html" => match snapshot::Snapshot::from_json(&text) {
-                Ok(s) => common_web::Reply::text(200, &page::render(&s)),
+                // `html`, not `text`: `page::render` emits a full document, and a
+                // `text/plain` body is a page the browser shows as marked-up source rather
+                // than a page.  `common_web::Reply::html` is the helper it should have used
+                // from the start.
+                Ok(s) => common_web::Reply::html(200, &page::render(&s)),
                 Err(_) => common_web::Reply::text(503, "magnitude-monitor: no snapshot yet — has `--probe` run?"),
             },
             "/state" => common_web::Reply::new(200, "application/json", text.into_bytes()),
