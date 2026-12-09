@@ -35,6 +35,7 @@ Rules and pointers, nothing else. Not a log, not an archive, not a place to reco
 | touch the camera fleet table, feeds or reach | `cameras/README.md` |
 | touch the netboot image the Pi Room boots | `machines/pi-room-sys/README.md` (aibox builds it; it runs on no box) |
 | touch the 3D print servers | `docs/printer-servers.md` — not the paper ones below |
+| touch a Pi Room board's **Windows** install: pGina lockouts, `sshd`, or "the box is unreachable" | `docs/pi-room-windows.md` — the flake builds only the netboot half; the pGina message means *no LDAP bind ran*, one TCP timeout has four meanings, and `10.3.14.10x` has two host keys because the image's host key is a committed constant |
 | touch the paper printers or the CUPS queues on the netboot image | `docs/paper-printers.md` and `machines/pi-room-sys/printers.nix` — a queue exists whether or not its printer does, and the only proof is a sheet of paper |
 | touch Thread/Matter or an OpenThread RCP radio (including the spare Sonoff) | `docs/thread-border-router-2026-11-26.md`, `common/radio-dongles.nix`, `radios/README.md` — planned, guarded, deliberately **not** deployed |
 | change which endpoints pi may dial, its `models.json`, or add an inference box | `docs/pi-agent-models.md` — endpoints are *declared*, models and context windows are *discovered*; no model id is ever hand-written |

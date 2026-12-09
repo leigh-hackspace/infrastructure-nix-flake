@@ -27,6 +27,9 @@ radios/        `firmware-pins.json`: the OpenThread RCP firmware pinned by diges
                (the binaries live outside the flake source; see AGENTS.md rule 30
                and `docs/thread-border-router-2026-11-26.md`)
 secrets/       sops-encrypted
+windows/       the two scripts a Pi Room board's *Windows* install runs, and nothing
+               else: the flake builds the netboot half and owns no Windows service
+               (`docs/pi-room-windows.md`)
 just/          the recipes, one file per job, imported by the root `justfile`
                (AGENTS.md rule 26: the single justfile was 2338 lines and rule 26's own
                 guard could not see it — `git ls-files` was given extensions, and a bare
@@ -188,6 +191,7 @@ Every `.md` in this tree, including `AGENTS.md` and this file, is stored as **on
 | `authentik-container-migration.md` | The IdP as the podman stack on services1: the procedure, the receipts, and the four things that are easy to get wrong |
 | `authentik-oidc-notes.md` | Every OIDC provider here and the three invisible bites — read before creating any app |
 | `auth-posix-logins.md` | How authentik becomes Unix accounts, and why every uid is the ACL on somebody's home directory |
+| `pi-room-windows.md` | The Pi Room boards' **other** OS: what pGina's `Locked in Session N` really reports, the four meanings of one TCP timeout, and why one address has two host keys |
 | `component-library.md` | The vendored Dioxus primitives, what was measured and rejected, and the gate a new module must pass |
 | `filestore-gotchas-2026-10-05.md` | The dioxus 0.7 + wasm traps, which apply to all five SPAs, not just filestore |
 | `grep-dropin.md` | `grep` as ugrep in compat mode: the four classes of difference from gnugrep, and the receipt behind each |
