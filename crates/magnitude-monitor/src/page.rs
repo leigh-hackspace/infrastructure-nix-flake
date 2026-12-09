@@ -86,9 +86,10 @@ fn card(k: &str, unit: &str, field: &str) -> String {
 }
 
 fn row(r: &Request, now: u64) -> String {
-    // `joined=false` is a hole, not a zero: the completion line was read and the
-    // engagement line was not, so the counter cells say `—` rather than `0`.
-    let (ssd, dma, cpu, drive, vram) = if r.joined {
+    // Each cell is gated on the half it came from, so a request that straddles a rotation
+    // still reports what was read: `have_engagement` is the only writer of the five
+    // counters, `have_completion` the only writer of age, tokens and both `tok/s`.
+    let (ssd, dma, cpu, drive, vram) = if r.have_engagement {
         (
             format!("{:.0} MB", r.ssd_bytes_per_token / 1e6),
             format!("{:.0} ms", r.dma_wait_ms),
@@ -99,26 +100,31 @@ fn row(r: &Request, now: u64) -> String {
     } else {
         ("—".into(), "—".into(), "—".into(), "—".into(), "—".into())
     };
-    let decode = if r.output_tokens > 0 {
+    // `in` and `out` are the engine's counters *as read*: an engagement-only row showing
+    // `out 0` is the number the comment below refuses to print, one column over.
+    let input = if r.have_completion { r.input_tokens.to_string() } else { "—".into() };
+    let output = if r.have_completion { r.output_tokens.to_string() } else { "—".into() };
+    let decode = if r.have_completion {
         format!("{:.1}", r.decode_tokps)
     } else {
-        // A zero here is "no completion line in the tail window yet", not "0 tok/s" — and a
-        // row that reads 0.0 tok/s is a number a person might act on.
+        // "No completion line in the tail window yet", not "0 tok/s" — a row that reads
+        // 0.0 tok/s is a number a person might act on. A real zero-token completion does
+        // print 0.0, because that *is* what the engine measured.
         "—".into()
     };
-    let prefill = if r.input_tokens > 0 {
+    let prefill = if r.have_completion {
         format!("{:.0}", r.prefill_tokps)
     } else {
         "—".into()
     };
     format!(
-        "<tr><td>{}</td><td>{}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{:.0}</td>\
+        "<tr><td>{}</td><td>{}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td>\
          <td class=n><b>{}</b></td><td class=n>{}</td><td class=n>{}</td><td class=n>{}</td>\
          <td class=n>{}</td><td>{}</td></tr>",
         esc(&r.id),
-        if r.unix == 0 { "—".to_string() } else { ago(r.unix, now) },
-        r.input_tokens,
-        r.output_tokens,
+        if r.have_completion { ago(r.unix, now) } else { "—".to_string() },
+        input,
+        output,
         prefill,
         decode,
         ssd,
@@ -247,7 +253,8 @@ pub fn render(s: &Snapshot) -> String {
          <p class=dim><b>decode tok/s</b> is output.tokens ÷ decode.ms — the engine's own division, \
          no network time in it. <b>SSD/token</b> is req_ssd_bytes_decode_burst ÷ output.tokens, the \
          number that decides whether decode is the drive: 0 MB means the RAM tier caught every miss. \
-         A dash means the two log lines for that id did not join.</p>",
+         A dash means the line that carries <i>that cell</i> was not in the tail window — \
+         <code>joined=false</code> on <code>/state</code> says the two lines for that id never met.</p>",
         req_age
     ));
     out.push_str(
@@ -267,4 +274,91 @@ pub fn render(s: &Snapshot) -> String {
         esc(&s.log_path)
     ));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(unix: u64, input: u64, output: u64, have_completion: bool, have_engagement: bool) -> Request {
+        // The engine's own division (`requests.rs`), so a fixture with `output = 0` really
+        // does carry a measured `0.0 tok/s` rather than a hand-typed one.
+        const PROMPT_MS: f64 = 3531.617777;
+        const DECODE_MS: f64 = 12679.544239;
+        Request {
+            id: "6".into(),
+            unix,
+            input_tokens: input,
+            output_tokens: output,
+            prefill_tokps: input as f64 / (PROMPT_MS / 1000.0),
+            decode_tokps: output as f64 / (DECODE_MS / 1000.0),
+            finish_reason: "tool_calls".into(),
+            ssd_bytes: 9_372_893_184,
+            ssd_bytes_per_token: 89_265_649.37,
+            dma_wait_ms: 9606.071,
+            cpu_site_jobs: 253,
+            drive_busy_pct: 71.9,
+            vram_held: "3264/3280".into(),
+            have_completion,
+            have_engagement,
+            joined: have_completion && have_engagement,
+        }
+    }
+
+    fn both() -> Request {
+        req(1796821998, 28165, 105, true, true)
+    }
+
+    /// Each cell's text, in column order, with the bold wrapper stripped — so a test can
+    /// assert the whole row instead of pattern-matching one cell at a time.
+    fn cells(html: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = html;
+        while let Some(open) = rest.find("<td") {
+            let content = &rest[open..].split_once('>').unwrap().1;
+            let inner = content.split_once("</td>").unwrap().0;
+            out.push(inner.replace("<b>", "").replace("</b>", "").trim().to_string());
+            rest = content;
+        }
+        out
+    }
+
+    /// The cell bug: the template wrote `{:.0}` around `prefill`, which is already a
+    /// formatted `String`, and **precision on a string truncates it** — so `prefill tok/s`
+    /// rendered `<td class=n></td>`, blank on every row, while `decode` (`{}`) was fine.
+    /// A number and a dash are both answers; an empty cell is neither.
+    #[test]
+    fn no_cell_is_ever_empty() {
+        assert_eq!(
+            cells(&row(&both(), 1796822100)),
+            vec!["6", "1 min", "28165", "105", "7975", "8.3", "89 MB", "9606 ms", "253", "72 %", "3264/3280"]
+        );
+    }
+
+    /// `—` is the hole, `0` is a measurement — and each half dashes only its own cells. A
+    /// request that straddles a rotation keeps whichever numbers were actually read.
+    #[test]
+    fn each_cell_is_dashed_by_its_own_missing_half() {
+        // Completion read, engagement not: the counters dash, the speed cells do not.
+        assert_eq!(
+            cells(&row(&req(1796821998, 28165, 105, true, false), 1796822100)),
+            vec!["6", "1 min", "28165", "105", "7975", "8.3", "—", "—", "—", "—", "—"]
+        );
+        // Engagement read, completion not: the five counters stand, and age, tokens and
+        // both `tok/s` dash — never a zero.
+        assert_eq!(
+            cells(&row(&req(0, 0, 0, false, true), 1796822100)),
+            vec!["6", "—", "—", "—", "—", "—", "89 MB", "9606 ms", "253", "72 %", "3264/3280"]
+        );
+    }
+
+    /// A real zero-token completion is a measurement, so it prints `0.0` — the dash is
+    /// reserved for the line that never arrived.
+    #[test]
+    fn a_measured_zero_is_not_dashed() {
+        assert_eq!(
+            cells(&row(&req(1796821998, 12, 0, true, false), 1796822100)),
+            vec!["6", "1 min", "12", "0", "3", "0.0", "—", "—", "—", "—", "—"]
+        );
+    }
 }

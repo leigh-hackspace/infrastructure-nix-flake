@@ -170,6 +170,8 @@ fn req_json(r: &Request) -> common_json::Json {
         ("cpu_site_jobs".into(), gi(r.cpu_site_jobs)),
         ("drive_busy_pct".into(), gf(r.drive_busy_pct)),
         ("vram_held".into(), gs(&r.vram_held)),
+        ("have_completion".into(), common_json::boolean(r.have_completion)),
+        ("have_engagement".into(), common_json::boolean(r.have_engagement)),
         ("joined".into(), common_json::boolean(r.joined)),
     ])
 }
@@ -247,9 +249,20 @@ impl Snapshot {
             for r in list {
                 let g = |k: &str| -> f64 { r.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0) };
                 let t = |k: &str| -> String { r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string() };
+                // A file written before the two halves were recorded says `joined` in the old
+                // sense ("the engagement line was read"), and `unix != 0` already meant "the
+                // completion line was read" — so those are the defaults, and `joined` is
+                // recomputed as the conjunction either way.
+                let joined_old = r.get("joined").and_then(|v| v.as_bool()).unwrap_or(false);
+                let unix = g("unix") as u64;
+                let have_completion = r
+                    .get("have_completion")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(unix != 0);
+                let have_engagement = r.get("have_engagement").and_then(|v| v.as_bool()).unwrap_or(joined_old);
                 requests.push(Request {
                     id: t("id"),
-                    unix: g("unix") as u64,
+                    unix,
                     input_tokens: g("input_tokens") as u64,
                     output_tokens: g("output_tokens") as u64,
                     prefill_tokps: g("prefill_tokps"),
@@ -261,7 +274,9 @@ impl Snapshot {
                     cpu_site_jobs: g("cpu_site_jobs") as u64,
                     drive_busy_pct: g("drive_busy_pct"),
                     vram_held: t("vram_held"),
-                    joined: r.get("joined").and_then(|v| v.as_bool()).unwrap_or(false),
+                    have_completion,
+                    have_engagement,
+                    joined: have_completion && have_engagement,
                 });
             }
         }
@@ -299,5 +314,68 @@ impl Snapshot {
             },
             requests,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The migration a live box needs: a state file written **before** the two halves were
+    /// recorded says `joined` in the old sense ("the engagement line was read"), and
+    /// `unix != 0` already meant "the completion line was read". Those are the defaults, so
+    /// `--serve` reading yesterday's file renders the same rows it always did — with
+    /// `joined` recomputed as the conjunction rather than trusted.
+    #[test]
+    fn an_old_state_file_migrates_its_half_flags() {
+        let s = Snapshot::from_json(
+            r#"{"requests":[{"id":"6","unix":1796821998,"joined":true},
+                          {"id":"7","unix":0,"joined":true},
+                          {"id":"8","unix":1796821998,"joined":false}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.requests
+                .iter()
+                .map(|r| (r.id.as_str(), r.have_completion, r.have_engagement, r.joined))
+                .collect::<Vec<_>>(),
+            vec![("6", true, true, true), ("7", false, true, false), ("8", true, false, false)],
+            "completion from unix, engagement from the old joined"
+        );
+    }
+
+    /// What `--probe` wrote is what `--serve` reads, halves included.
+    #[test]
+    fn halves_survive_the_round_trip() {
+        let e = Engine {
+            instances: common_json::object(vec![]),
+            hardware: common_json::object(vec![]),
+            instances_status: 200,
+            hardware_status: 200,
+            asked_unix: 1796821998,
+        };
+        let r = Request {
+            id: "6".into(),
+            unix: 1796821998,
+            input_tokens: 28165,
+            output_tokens: 105,
+            prefill_tokps: 7107.4,
+            decode_tokps: 8.28,
+            finish_reason: "tool_calls".into(),
+            ssd_bytes: 9_372_893_184,
+            ssd_bytes_per_token: 89_265_649.37,
+            dma_wait_ms: 9606.071,
+            cpu_site_jobs: 253,
+            drive_busy_pct: 71.9,
+            vram_held: "3264/3280".into(),
+            have_completion: true,
+            have_engagement: false,
+            joined: false,
+        };
+        let s = Snapshot::from_engine(&e, Meminfo::default(), vec![r], "/tmp/x.log", 1796821998);
+        let back = Snapshot::from_json(&s.to_json()).unwrap();
+        assert_eq!(back.requests[0].have_completion, true);
+        assert_eq!(back.requests[0].have_engagement, false);
+        assert!(!back.requests[0].joined);
     }
 }
