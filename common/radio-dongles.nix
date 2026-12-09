@@ -70,7 +70,7 @@
       mountAt = "/dev/ttyUSB0";
       chip = "silicon-glass EFR32 (CP210x bridge)";
       channel = 11;
-      note = "the space's Zigbee mesh: rack_sensor, main_space_sensor, workshop_sensor, main_space_heater, fabrication_floodlight_switch, … — 2026-11-26";
+      note = "the space's Zigbee mesh: rack_sensor, main_space_sensor, workshop_sensor, server_rack_power_monitor (was main_space_heater, renamed 2026-12-09), fabrication_floodlight_switch, … — 2026-12-09";
     };
 
     # The dongle this network's Thread radio is built on: the spare Sonoff ZBDongle-P,
