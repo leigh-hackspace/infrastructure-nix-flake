@@ -77,12 +77,18 @@ pub fn body(model: &str, nonce: &str) -> String {
     // tokens. (An earlier `* 4 / 3` here made 100 repeats and a 8.4 KB prompt, which is
     // why the test now pins the character count.)
     let units = (PROBE_WORDS / UNIT.split_whitespace().count() as u64).max(1);
-    let units = units.max(1);
-    let mut prompt = String::with_capacity((units as usize + 1) * UNIT.len());
+    // The nonce goes **first**, not last. A prefix cache keys on the leading tokens, so a
+    // suffix nonce leaves the whole fixed body reusable: measured live, a nonce-at-end
+    // probe returned **3,896 tok/s** (2,174 tokens in 558 ms) against **1,538 tok/s** for
+    // the same 2,174 tokens in 1,413 ms — the fast figure priced only the uncached tail,
+    // which is the same overestimate the removed `input.tokens ÷ prompt.ms` column made.
+    // With the nonce inside the first tokens, nothing upstream of it can be cached, so
+    // every pass pays for the whole prompt.
+    let mut prompt = format!("[nonce {nonce}] ");
     for _ in 0..units {
         prompt.push_str(UNIT);
     }
-    prompt.push_str(&format!(" [nonce {nonce}] Reply with one word."));
+    prompt.push_str(" Reply with one word.");
     let esc = prompt.replace("\\", "\\\\").replace('"', "\\\"");
     format!(
         "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"user\",\"content\":\"{esc}\"}}],\"max_tokens\":1,\"stream\":false}}",
@@ -191,6 +197,19 @@ mod tests {
         assert!(due(0, 300, 500), "no prior probe means probe now");
         assert!(!due(400, 300, 500), "100 s since the last one is not 300");
         assert!(due(100, 300, 500), "400 s since the last one is");
+    }
+
+    /// The nonce must **lead** the prompt, or the prefix cache reuses the fixed body and
+    /// the timing prices only the tail — measured as 3,896 tok/s against 1,538 for the
+    /// same 2,174 tokens. This is the whole point of the probe, so its position is pinned.
+    #[test]
+    fn the_nonce_leads_the_prompt_so_no_prefix_can_be_reused() {
+        let b = body("m", "42-1796830668");
+        let j = common_json::parse(&b).unwrap();
+        let messages: Vec<Json> = j.get("messages").and_then(|m| m.as_array()).map(|a| a.to_vec()).unwrap_or_default();
+        let content = messages.first().and_then(|m| m.get("content")).and_then(|v| v.as_str()).unwrap_or("");
+        assert!(content.starts_with("[nonce 42-1796830668] "), "the nonce must be the first thing tokenized: {content}");
+        assert_eq!(content.matches("[nonce").count(), 1, "and appear exactly once: {content}");
     }
 
     /// The rate is tokens over the measured interval, with no divide-by-zero on a
