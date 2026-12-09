@@ -10,7 +10,10 @@
 //!    (case-insensitive).
 //!  - Valid members are added to the authentik `Members` group, matched to
 //!    an authentik user by email (lowercase).  A member with no authentik
-//!    account gets one created, like the old script tried to do.
+//!    account gets one created, like the old script tried to do.  An
+//!    existing account whose email belongs to several GoCardless customers
+//!    is never guessed at — but it is never silent either (see the run
+//!    summary's `ambiguous` count and the `ambiguous-unmatched` guard).
 //!  - authentik users *known to GoCardless* (whose
 //!    `leighhack.org/gocardless-customer-id` attribute points at a current
 //!    customer) who are no longer valid members are removed from the group.
@@ -25,7 +28,14 @@
 //! `--authentik-sync`) and on demand from the GUI.  Reads the local
 //! Postgres snapshot (the daemon syncs GoCardless every 15 min), never the
 //! GoCardless API directly.  Every run and every per-user action is written
-//! to `authentik_sync_log`, which the GUI shows.
+//! to `authentik_sync_log`, which the GUI shows.  The run summary carries
+//! `ambiguous` (accounts with no attribute whose email belongs to several
+//! customers — membership left to a human) and the run **fails** with
+//! `errors: ambiguous-unmatched` while any valid member's email matches
+//! exactly one attribute-less authentik account outside the group: the
+//! b.mgreen shape (2026-12-09 — such an account sits in no group, was never
+//! added, and produced no log row at all, because the old
+//! `skipped_ambiguous` line was gated on already being in the group).
 
 use std::collections::{HashMap, HashSet};
 
@@ -600,7 +610,13 @@ pub async fn run(pool: &PgPool, http: &reqwest::Client, opts: &AkOpts) -> Result
                                     }
                                 }
                             }
-                        } else if in_group {
+                        } else {
+                            // Not gated on `in_group` (2026-12-09): the old
+                            // guard logged this skip only for members, so an
+                            // ambiguous-email account outside the group — the
+                            // b.mgreen shape — was skipped with no audit row
+                            // while the summary read `added: 0, errors: 0`.
+                            // A refused guess must be visible.
                             entries.push(
                                 Entry::new("skipped_ambiguous")
                                     .for_user(u)
@@ -616,6 +632,76 @@ pub async fn run(pool: &PgPool, http: &reqwest::Client, opts: &AkOpts) -> Result
             }
         }
     }
+
+    // --- drift guard: a valid member whose email matches exactly one
+    // attribute-less authentik account that sits outside the group ---------
+    //
+    // This is the shape that hid b.mgreen for months: GoCardless keeps
+    // several customers per email, so the email fallback refuses to guess a
+    // customer id, the account gains no attribute, the known-user loop never
+    // sees it, and the `!seen_emails` create path skips it too — every path
+    // declines correctly and nobody says so.  "Never silent" is enforced
+    // here: `ambiguous` counts the refusals, and this guard turns the run
+    // red while the gap persists, because a refusal nobody audits is
+    // indistinguishable from nobody needing a decision.
+    //
+    // Narrow by design — `errors: ambiguous-unmatched`, exit 1, only when:
+    //  * the authentik account is active and NOT already in the group
+    //    (a member with no attribute is attribute-hygiene debt, not a
+    //    membership failure — that case already logs `skipped_ambiguous`);
+    //  * exactly one attribute-less account holds that email (two accounts
+    //    sharing an email is a directory conflict to resolve by hand, not a
+    //    membership gap this guard could attribute);
+    //  * no known user already claims the customer id (if one does,
+    //    membership lives on that account and this is an orphan account).
+    let known_claimed: HashSet<&str> = users
+        .iter()
+        .filter_map(|u| u.customer_id())
+        .filter(|id| customer_ids.contains(id))
+        .collect();
+    let mut attrless_by_email: HashMap<String, Vec<&AkUser>> = HashMap::new();
+    for u in &users {
+        if u.is_active && u.customer_id().is_none() {
+            if let Some(el) = u.lower_email() {
+                attrless_by_email.entry(el).or_default().push(u);
+            }
+        }
+    }
+    let mut ambiguous_customers: Vec<&String> = members
+        .iter()
+        .filter(|id| !known_claimed.contains(id.as_str()))
+        .filter(|id| {
+            customer_by_id
+                .get(id.as_str())
+                .and_then(|c| c.email.as_deref())
+                .map(|e| e.trim().to_lowercase())
+                .filter(|e| !e.is_empty())
+                .map(|el| {
+                    attrless_by_email.get(&el).is_some_and(|cands| {
+                        cands.len() == 1
+                            && !cands[0].group_names().iter().any(|g| *g == opts.group_name)
+                    })
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    ambiguous_customers.sort();
+    for id in &ambiguous_customers {
+        let c = customer_by_id[id.as_str()];
+        let el = c.email.as_deref().unwrap_or("").trim().to_lowercase();
+        let u = attrless_by_email[&el][0];
+        entries.push(
+            Entry::new("ambiguous_unmatched")
+                .for_user(u)
+                .with_customer(id)
+                .with_detail(
+                    "valid member's email matches this attribute-less account outside the group — \
+                     set the customer-id attribute by hand (several customers share the email)",
+                ),
+        );
+        count(&mut counts, "ambiguous_unmatched");
+    }
+    count(&mut counts, "ambiguous");
 
     // --- valid members with no authentik account: create one ------------
     let mut seen_emails: HashSet<String> = HashSet::new();
@@ -687,7 +773,7 @@ pub async fn run(pool: &PgPool, http: &reqwest::Client, opts: &AkOpts) -> Result
     // --- run summary + persist the log -----------------------------------
     let c = |k: &str| counts.get(k).copied().unwrap_or(0);
     let summary = format!(
-        "valid members: {} | authentik users: {} | added: {} | removed: {} | created: {} | attr updated: {} | name updated: {} | left unknown: {} | skipped: {} | errors: {}",
+        "valid members: {} | authentik users: {} | added: {} | removed: {} | created: {} | attr updated: {} | name updated: {} | left unknown: {} | ambiguous: {} | skipped: {} | errors: {}",
         members.len(),
         users.len(),
         c("add"),
@@ -696,8 +782,9 @@ pub async fn run(pool: &PgPool, http: &reqwest::Client, opts: &AkOpts) -> Result
         c("attr_updated"),
         c("name_updated"),
         c("left_unknown"),
+        c("skipped_ambiguous"),
         c("skipped_inactive") + c("skipped_ambiguous") + c("skipped_existing_username"),
-        c("error"),
+        c("error") + c("ambiguous_unmatched"),
     );
     entries.push(Entry {
         action: "run",
