@@ -307,40 +307,43 @@ table.conn td.empty { text-align: center; padding: 16px 0; }
 /* The lease's own hostname, when it disagrees with the flake's name for the
    address.  Smaller and dimmer than the row: two claims, one of them quieter. */
 .lease-name { font-size: 11px; }
-/* The Servers tab on a phone.  Nine columns do not fit a 390px screen, and a
-   table that scrolls sideways through nine columns is not a format, it is a
-   maze — so below the breakpoint each row becomes a labelled card.  Every cell
-   names itself from `data-col` (emitted beside each `td` in servers.rs), not
-   from `nth-child`, because a column reorder would otherwise silently label
-   every field with its neighbour's name.  The label is a fact about the
-   column, so it travels with the cell. */
+/* Every table screen on a phone.  A table that scrolls sideways through nine
+   columns is not a format, it is a maze — so below the breakpoint each row of a
+   `table.conn.stack` becomes a labelled card.  The `stack` class is the table's
+   opt-in (connections, leases, servers and the uplink's three all carry it);
+   a wide table that is *not* marked keeps the plain scroll wrapper instead.
+   Every cell names itself from `data-col` (emitted beside each `td` in the
+   panel's module), not from `nth-child`, because a column reorder would
+   otherwise silently label every field with its neighbour's name.  The label is
+   a fact about the column, so it travels with the cell. */
 @media (max-width: 760px) {
-  table.conn.servers { font-size: 13px; }
-  table.conn.servers thead { display: none; }
-  table.conn.servers, table.conn.servers tbody { display: block; }
-  table.conn.servers tr {
+  table.conn.stack thead { display: none; }
+  table.conn.stack, table.conn.stack tbody { display: block; }
+  table.conn.stack tr {
     display: block; border: 1px solid var(--border); border-radius: 10px;
     background: var(--panel2); padding: 6px 12px; margin-bottom: 10px;
   }
-  table.conn.servers tr:hover { background: var(--panel3); }
-  table.conn.servers tbody tr:hover td { background: transparent; }
-  table.conn.servers td {
+  table.conn.stack tr:hover { background: var(--panel3); }
+  table.conn.stack tbody tr:hover td { background: transparent; }
+  table.conn.stack td {
     display: grid; grid-template-columns: 84px minmax(0, 1fr); column-gap: 10px;
-    border: 0; padding: 3px 0;
+    border: 0; padding: 3px 0; overflow-wrap: anywhere;
   }
-  table.conn.servers td::before {
+  table.conn.stack td::before {
     content: attr(data-col);
     font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em;
     color: var(--muted); font-weight: 600; padding-top: 3px;
   }
-  table.conn.servers td.num { text-align: left; }
+  table.conn.stack td.num { text-align: left; }
   /* The empty state spans the card and has no column name to return. */
-  table.conn.servers td[colspan] { display: block; }
-  table.conn.servers td[colspan]::before { content: ""; padding: 0; }
-  /* The health column's fixed min-width was for a desktop column; the card gives
-     it the full row.  Sparklines redraw on resize via `store.redraw`, so they
-     do not need a nudge here. */
-  table.conn.servers .health { min-width: 0; }
+  table.conn.stack td[colspan] { display: block; }
+  table.conn.stack td[colspan]::before { content: ""; padding: 0; }
+  /* Two desktop-column widths were chosen for a nine-column row, not for a card:
+     the Servers health cell's `min-width` (its sparklines redraw on resize via
+     `store.redraw`, so they do not need a nudge) and the rate bar's share-of-the
+     busiest row, which measures against a column the card no longer has. */
+  table.conn.stack .health { min-width: 0; }
+  table.conn.stack .bar { display: none; }
 }
 /* A rate's share of the busiest row, behind the number, so the table can be scanned for
    the fat cell instead of read line by line.  Decorative, and `aria-hidden` upstream. */

@@ -144,7 +144,7 @@ pub fn ConnectionsPanel(store: Store) -> Element {
                         store.edit_controls(|c| c.min_age = v);
                     },
                     for (v, l) in AGE_OPTIONS {
-                        option { value: "{v}", selected: v == controls.min_age, "{l}" }
+                        option { key: "{v}", value: "{v}", selected: v == controls.min_age, "{l}" }
                     }
                 }
             }
@@ -158,20 +158,9 @@ pub fn ConnectionsPanel(store: Store) -> Element {
                         store.edit_controls(|c| c.sort = v);
                     },
                     for (v, l) in SORT_OPTIONS {
-                        option { value: "{v}", selected: v == controls.sort, "{l}" }
-                    }
-                }
-            }
-            label {
-                class: "ctl",
-                select {
-                    value: "{controls.sort}",
-                    onchange: move |e| {
-                        let v = e.value();
-                        store.edit_controls(|c| c.sort = v);
-                    },
-                    for (v, l) in SORT_OPTIONS {
-                        option { value: "{v}", selected: v == controls.sort, "{l}" }
+                        // Keyed on the value: the options are a fixed table, so the value
+                        // is the option's identity and the diff has somewhere stable to land.
+                        option { key: "{v}", value: "{v}", selected: v == controls.sort, "{l}" }
                     }
                 }
             }
@@ -196,6 +185,9 @@ pub fn ConnectionsPanel(store: Store) -> Element {
             input {
                 class: "ctl q",
                 type: "search",
+                // The placeholder is a hint, not a name: a search box labelled only by its
+                // placeholder announces nothing to a screen reader once text is in it.
+                aria_label: "search connections by name, address or port",
                 placeholder: "name, address, port…",
                 value: "{controls.q}",
                 oninput: move |e| {
@@ -243,7 +235,7 @@ pub fn ConnectionsPanel(store: Store) -> Element {
         div {
             class: "conn-scroll",
             table {
-                class: "conn",
+                class: "conn stack",
                 thead {
                     tr {
                         th { "Device" }
@@ -334,6 +326,9 @@ fn host_chip(h: &HostAgg) -> Element {
 
     rsx! {
         span {
+            // Keyed on the address: the chips are top talkers, so the list reorders
+            // whenever the rates do, and the address is the chip's identity.
+            key: "{addr}",
             class: "chip",
             span { class: "who", "{who}" }
             if named { " " span { class: "muted mono", "{addr}" } }
@@ -384,9 +379,14 @@ fn conn_row(c: &ConnRow, max: f64) -> Element {
     };
 
     rsx! {
+        // `data-col` is the mobile stacking's label — the sheet's `@media` block
+        // restacks each row into a card and names every cell from this attribute,
+        // rather than an `nth-child` a column reorder would silently break. It is a
+        // fact about the column, so it travels with the cell.
         tr {
             class: "{row_class}",
             td {
+                "data-col": "Device",
                 span { class: "kind k-{c.kind}", title: "{c.kind} connection", "{kind_label(&c.kind)}" }
                 " "
                 if dev_name.is_empty() {
@@ -398,6 +398,7 @@ fn conn_row(c: &ConnRow, max: f64) -> Element {
                 }
             }
             td {
+                "data-col": "Peer",
                 if peer_name.is_empty() {
                     span { class: "mono", "{peer_addr}" }
                 } else {
@@ -407,6 +408,7 @@ fn conn_row(c: &ConnRow, max: f64) -> Element {
                 }
             }
             td {
+                "data-col": "Service",
                 for (i, s) in svc.iter().enumerate() {
                     if i > 0 {
                         span { class: "muted", "·" }
@@ -415,9 +417,10 @@ fn conn_row(c: &ConnRow, max: f64) -> Element {
                     "{s}"
                 }
             }
-            td { class: "num muted", "{fmt_dur(Some(c.age))}" }
+            td { class: "num muted", "data-col": "Age", "{fmt_dur(Some(c.age))}" }
             td {
                 class: "num",
+                "data-col": "Down",
                 {rate_bar(c.down_bps, max, "down")}
                 "{fmt_rate(c.down_bps)}"
                 br {}
@@ -425,6 +428,7 @@ fn conn_row(c: &ConnRow, max: f64) -> Element {
             }
             td {
                 class: "num",
+                "data-col": "Up",
                 {rate_bar(c.up_bps, max, "up")}
                 "{fmt_rate(c.up_bps)}"
                 br {}

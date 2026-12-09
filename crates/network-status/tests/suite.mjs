@@ -585,34 +585,63 @@ await run('the servers tab shows the evidence, its one wake button, and no power
   assert.equal(controls, 0, 'the Servers tab offers no power, restart or fleet control (§8)');
 });
 
-// 13c — the Servers tab at phone width.  Nine columns do not fit a 390px screen,
-// and the sheet's `@media` block restacks each row into a labelled card, so what
-// is pinned is the restack's three facts: the column header is gone, every cell
-// has come back with its column's name from `data-col` (a `::before` carrying it),
-// and the page does not scroll sideways — a phone that has to pan across nine
-// columns has not been given a format.  The viewport is reset afterwards, because
-// the painted check below asserts page width against the viewport it runs in.
-await run('the servers table restacks into labelled cards at phone width', async () => {
+// 13c — every table screen at phone width.  A table that scrolls sideways through
+// nine columns is not a format, it is a maze, so the sheet's `@media` block
+// restacks each row of a `table.conn.stack` into a labelled card, and every table
+// screen carries the class (connections, leases, servers, and the uplink's three).
+// What is pinned is the restack's facts, per tab: the column header is gone, every
+// data cell has come back with its column's name from `data-col` (a `::before`
+// carrying it), the empty state spans the card, and the page does not scroll
+// sideways — a phone that has to pan across nine columns has not been given a
+// format.  One labelled cell must exist *across* the four screens, because a
+// table with no rows proves nothing: the connection table is honestly empty on a
+// box that will not let the test account read `/proc/net/nf_conntrack`, while the
+// lease, server and wan fixtures guarantee rows on the other three.  The viewport
+// is reset afterwards, because the painted check below asserts page width against
+// the viewport it runs in.
+await run('every table restacks into labelled cards at phone width', async () => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const [servers] = await tabsByName('Servers');
-  await servers.click();
-  const shape = await until('the servers table at 390px', async () =>
-    page.evaluate(() => {
-      const t = document.querySelector('[role=tabpanel]:not([hidden]) table.conn.servers');
-      if (!t) return null;
-      const first = t.querySelector('tbody td');
-      return {
-        thead: getComputedStyle(t.querySelector('thead')).display,
-        label: first?.dataset.col,
-        pseudo: getComputedStyle(first, '::before').content,
-        scroll: document.documentElement.scrollWidth,
-        view: window.innerWidth,
-      };
-    }));
-  assert.equal(shape.thead, 'none', 'the column header is gone — the card names its own fields');
-  assert.equal(shape.label, 'Server', 'the cells carry their column name in data-col');
-  assert.match(shape.pseudo, /Server/, 'and the sheet renders it from attr(data-col), not a hand-written nth-child label');
-  assert.ok(shape.scroll <= shape.view + 2, `the page is ${shape.scroll}px wide in a ${shape.view}px viewport — the stacked rows must fit the phone`);
+  let labelledTotal = 0;
+  for (const label of ['Uplink', 'Connections', 'DHCP leases', 'Servers']) {
+    const [tab] = await tabsByName(label);
+    await tab.click();
+    const shape = await until(`${label} at 390px`, async () =>
+      page.evaluate(() => {
+        const panel = document.querySelector('[role=tabpanel]:not([hidden])');
+        const tables = [...panel.querySelectorAll('table.conn.stack')];
+        if (!tables.length) return null;
+        const problems = [];
+        let labelled = 0;
+        for (const t of tables) {
+          if (getComputedStyle(t.querySelector('thead')).display !== 'none') {
+            problems.push('a table kept its column header — the card must name its own fields');
+          }
+          for (const td of t.querySelectorAll('tbody td')) {
+            if (td.hasAttribute('colspan')) {
+              // The empty state spans the card and has no column name to return.
+              if (getComputedStyle(td).display !== 'block') problems.push('the empty state does not span the card');
+              continue;
+            }
+            const col = td.dataset.col;
+            if (!col) {
+              problems.push('a cell has no data-col');
+              continue;
+            }
+            const content = getComputedStyle(td, '::before').content;
+            if (!content || !content.includes(col)) {
+              problems.push(`the "${col}" cell is not labelled from its data-col`);
+            } else {
+              labelled += 1;
+            }
+          }
+        }
+        return { problems, labelled, scroll: document.documentElement.scrollWidth, view: window.innerWidth };
+      }));
+    assert.deepEqual(shape.problems, [], `${label}: the restack is wrong`);
+    labelledTotal += shape.labelled;
+    assert.ok(shape.scroll <= shape.view + 2, `${label}: the page is ${shape.scroll}px wide in a ${shape.view}px viewport — the stacked rows must fit the phone`);
+  }
+  assert.ok(labelledTotal > 0, 'no table restacked into a labelled card — the fixture rows proved nothing');
   await page.setViewportSize({ width: 1280, height: 720 });
 });
 

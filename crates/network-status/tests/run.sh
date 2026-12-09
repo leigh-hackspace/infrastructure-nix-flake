@@ -131,8 +131,54 @@ printf '%s\n' \
   'duid 00:01:00:01:32:6b:9c:78:00:25:90:d3:f0:ea' \
   '1900000000 aa:bb:cc:dd:ee:ff 10.3.2.99 <img/onerror=x> *' \
   '1900000001 aa:bb:cc:dd:ee:02 10.9.9.9 tailnet-node *' > "$LEASES"
+
+# The WAN supervisor's status file, as a fixture — the same reasoning as the lease file:
+# `/run/wan-manager/status.json` is a fact about whichever box runs the suite, and without
+# a file the Uplink tab renders its "waiting for the first tick" state and its three tables
+# never draw.  The shape is the daemon's own (`wan-manager`'s status, read verbatim at
+# `/api/wan`), and it carries the pair the tab exists for: one selected path and one
+# *rejected* one with a reason, plus a wifi adapter and a tethered device so all three
+# tables render.  `ts` is written as this run's clock so the tab's own staleness arithmetic
+# sees a fresh sample.
+WAN="$WORKDIR/wan-status.json"
+NOW=$(date +%s)
+cat > "$WAN" <<EOF
+{
+  "ts": $NOW, "uptime_secs": 3600, "ticks": 12, "state": "ok",
+  "ssid": "fixture-hotspot", "interval_secs": 10,
+  "selected": {"role": "egress", "interface": "ppp0", "kind": "pppoe"},
+  "tunnel": {"role": "tunnel", "interface": "tun0", "kind": "aaisp"},
+  "candidates": [
+    {"interface": "ppp0", "kind": "pppoe", "link": true, "addresses": ["10.3.4.12"],
+     "gateway": "10.3.4.1", "eligible": true, "score": 9.5,
+     "gateway_ok": true, "internet_ok": true, "internet_via": "icmp",
+     "latency_ms": 14.2, "throughput_bps": 52000000, "throughput_ts": $NOW, "failures": 0},
+    {"interface": "wlx9cefd1234567", "kind": "wifi", "link": true,
+     "addresses": ["192.168.1.55"], "gateway": "192.168.1.1",
+     "eligible": false, "reason": "hotspot drops ICMP under load, and the margin is below the return threshold",
+     "score": 4.0, "gateway_ok": true, "internet_ok": true, "internet_via": "tcp",
+     "latency_ms": 80.0, "throughput_bps": 9000000, "throughput_ts": $NOW, "failures": 2}
+  ],
+  "wifi": [
+    {"interface": "wlx9cefd1234567", "associated_bssid": "5c:f0:a5:12:34:56",
+     "signal_dbm": -58, "chosen_bssid": "5c:f0:a5:12:34:56",
+     "aps": [
+       {"bssid": "5c:f0:a5:12:34:56", "signal_dbm": -58},
+       {"bssid": "00:11:22:33:44:55", "signal_dbm": -77},
+       {"bssid": "a4:2b:b0:9e:f1:02", "signal_dbm": -81}
+     ]}
+  ],
+  "usb": {
+    "ok": true, "diagnosis": "no tethered device",
+    "devices": [{"path": "1-1.2", "vendor": "0e8d", "product": "2001", "name": "rtl0",
+                 "driver": "mt76_usb", "netdev": "wlan1"}],
+    "kernel_failures": []
+  },
+  "repairs": []
+}
+EOF
 "$BIN" --local --bind 127.0.0.1 --port "$PORT" --interval 1 \
-  --leases-file "$LEASES" --vlan vlan226=10.3.2.0/24 --local-prefix 127.0.0.0/8 \
+  --leases-file "$LEASES" --wan-status "$WAN" --vlan vlan226=10.3.2.0/24 --local-prefix 127.0.0.0/8 \
   --servers "testbox=127.0.0.1" --status-port 8088 --status-timeout 1 \
   --health-port 9100 --health-refresh 30 --health-load-factor 2 --health-mem-pct 10 \
   --wake "testbox=aa:bb:cc:dd:ee:ff" --wake-token "suite-token" > "$LOG_SERVER" 2>&1 &

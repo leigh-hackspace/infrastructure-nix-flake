@@ -166,7 +166,7 @@ pub fn LeasesPanel(store: Store) -> Element {
                         store.edit_lease_controls(|c| c.sort = v);
                     },
                     for (v, l) in SORT_OPTIONS {
-                        option { value: "{v}", selected: v == controls.sort, "{l}" }
+                        option { key: "{v}", value: "{v}", selected: v == controls.sort, "{l}" }
                     }
                 }
             }
@@ -179,18 +179,21 @@ pub fn LeasesPanel(store: Store) -> Element {
                         let v = e.value();
                         store.edit_lease_controls(|c| c.vlan = v);
                     },
-                    option { value: "", selected: controls.vlan.is_empty(), "every VLAN" }
+                    option { key: "", value: "", selected: controls.vlan.is_empty(), "every VLAN" }
                     // The router's whole VLAN list, not just the ones with leases: a VLAN
                     // whose leases have all lapsed must still be selectable, or the filter
                     // would silently answer "nobody" instead of "nobody right now".
                     for v in vlans {
-                        option { value: "{v}", selected: v == controls.vlan, "{v}" }
+                        option { key: "{v}", value: "{v}", selected: v == controls.vlan, "{v}" }
                     }
                 }
             }
             input {
                 class: "ctl q",
                 type: "search",
+                // The placeholder is a hint, not a name: a search box labelled only by its
+                // placeholder announces nothing to a screen reader once text is in it.
+                aria_label: "search leases by name, address, MAC or VLAN",
                 placeholder: "name, address, MAC, VLAN…",
                 value: "{controls.q}",
                 oninput: move |e| {
@@ -255,7 +258,7 @@ pub fn LeasesPanel(store: Store) -> Element {
         div {
             class: "conn-scroll",
             table {
-                class: "conn leases",
+                class: "conn leases stack",
                 thead {
                     tr {
                         th { "Device" }
@@ -411,24 +414,29 @@ fn lease_row(l: &LeaseRow, now: i64) -> Element {
         "(no name)".to_string()
     };
 
+    // `data-col` is the mobile stacking's label (the sheet's `@media` block restacks
+    // each row into a card and names every cell from this attribute, rather than an
+    // `nth-child` a column reorder would silently break).
     rsx! {
         tr {
             class: "{row_class}",
             td {
+                "data-col": "Device",
                 span { title: if l.generated { "dnsmasq's own router-advertisement row, not a client's lease" } else { "" }, "{name}" }
                 if let Some(ident) = ident {
                     " "
                     span { class: "muted mono addr", "{ident}" }
                 }
             }
-            td { class: "mono", "{l.ip}" }
-            td { span { class: "muted mono", "{where_}" } }
+            td { class: "mono", "data-col": "Address", "{l.ip}" }
+            td { "data-col": "Where", span { class: "muted mono", "{where_}" } }
             td {
                 class: "num left-cell",
+                "data-col": "Left",
                 "{fmt_left(left)}"
                 LeaseProgress { pct, lapsed: left < 0 }
             }
-            td { class: "num muted", "{fmt_time(l.expires)}" }
+            td { class: "num muted", "data-col": "Expires", "{fmt_time(l.expires)}" }
         }
     }
 }

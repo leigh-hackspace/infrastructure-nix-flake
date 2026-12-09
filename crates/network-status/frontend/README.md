@@ -39,6 +39,8 @@ The page is **tabbed** — `Overview`, `Uplink`, `Connections`, `DHCP leases`, `
 
 The lease table's countdown is computed against the **router's** clock: `/api/leases` carries the `now` it read, `state.rs` keeps the offset from the browser's clock, and `Store::router_now` is the only place either is read. A browser whose clock is hours fast would otherwise draw every lease as already lapsed.
 
+Every data table carries the `stack` class and a `data-col` beside each `td`: below 760 px the sheet's `@media` block restacks each row into a card whose cells name their column from that attribute (never `nth-child`, which a reorder would silently mislabel). A new table joins the pattern by carrying both; the phone-width check in `tests/suite.mjs` walks every table screen at 390 px and refuses a table that opted in but did not restate, or restacked without labelling.
+
 ## What the port preserved, and the three things it changed
 
 Preserved, because these are the behaviours the imperative version guaranteed and a reactive rewrite loses first:

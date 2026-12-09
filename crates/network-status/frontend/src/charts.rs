@@ -149,10 +149,13 @@ pub fn BwCard(store: Store) -> Element {
                 class: "chart-head",
                 h2 { "Bandwidth" }
                 select {
+                    // Named like the other controls: the placeholder-less select beside an
+                    // `h2` announces only its options, which is not the question it answers.
+                    aria_label: "which interface the chart shows",
                     value: "{selected}",
                     onchange: move |e| store.selected.set(e.value()),
                     for (name, label) in opts {
-                        option { value: "{name}", selected: name == *selected, "{label}" }
+                        option { key: "{name}", value: "{name}", selected: name == *selected, "{label}" }
                     }
                 }
                 span {

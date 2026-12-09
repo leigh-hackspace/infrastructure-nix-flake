@@ -84,10 +84,14 @@ pub fn WanPanel(store: Store) -> Element {
             div { class: "panel-error", "the supervisor's status file is unreadable right now, so this is the last tick it wrote — {e}" }
         }
 
+        // Every table here joins the mobile stacking (`stack` + `data-col`, the sheet's
+        // `@media` block): ten ranked columns are the widest row on the page, and the
+        // question an outage asks — "why did it not use the phone" — is answered one
+        // candidate at a time, which is exactly the shape a card gives.
         h2 { "Candidates, ranked" }
         div { class: "conn-scroll",
           table {
-            class: "conn",
+            class: "conn stack",
               thead {
                   tr {
                       th { "interface" }
@@ -105,15 +109,16 @@ pub fn WanPanel(store: Store) -> Element {
               tbody {
                   for c in w.candidates.iter() {
                       tr {
-                          td { class: "mono", "{c.interface}" }
-                          td { span { class: "kind", "{c.kind}" } }
-                          td { if c.link { span { class: "up", "up" } } else { span { class: "muted", "down" } } }
-                          td { class: "mono",
+                          td { class: "mono", "data-col": "interface", "{c.interface}" }
+                          td { "data-col": "kind", span { class: "kind", "{c.kind}" } }
+                          td { "data-col": "link", if c.link { span { class: "up", "up" } } else { span { class: "muted", "down" } } }
+                          td { class: "mono", "data-col": "address / gateway",
                               {c.addresses.join(", ")}
                               if let Some(g) = &c.gateway { span { class: "muted", " via {g}" } }
                           }
-                          td { if c.gateway_ok { span { class: "up", "ok" } } else { span { class: "muted", "silent" } } }
+                          td { "data-col": "gateway", if c.gateway_ok { span { class: "up", "ok" } } else { span { class: "muted", "silent" } } }
                           td {
+                              "data-col": "internet",
                               if c.internet_ok {
                                   span { class: "up", "ok" }
                                   // Which transport answered. A phone hotspot drops ICMP
@@ -128,8 +133,8 @@ pub fn WanPanel(store: Store) -> Element {
                                   span { class: "muted", "no" }
                               }
                           }
-                          td { class: "num", "{ms(c.latency_ms)}" }
-                          td { class: "num",
+                          td { class: "num", "data-col": "latency", "{ms(c.latency_ms)}" }
+                          td { class: "num", "data-col": "throughput",
                               "{fmt_rate(c.throughput_bps)}"
                               // The last good sample is kept across a failed probe
                               // on purpose, so it has to carry its own age or it
@@ -140,8 +145,9 @@ pub fn WanPanel(store: Store) -> Element {
                                   }
                               }
                           }
-                          td { class: "num", {format!("{:.1}", c.score)} }
+                          td { class: "num", "data-col": "score", {format!("{:.1}", c.score)} }
                           td {
+                              "data-col": "verdict",
                               if c.eligible {
                                   span { class: "chip", "viable" }
                               } else {
@@ -160,7 +166,7 @@ pub fn WanPanel(store: Store) -> Element {
         } else {
             div { class: "conn-scroll",
               table {
-                class: "conn",
+                class: "conn stack",
                   thead {
                       tr {
                           th { "interface" }
@@ -174,12 +180,12 @@ pub fn WanPanel(store: Store) -> Element {
                   tbody {
                       for a in w.wifi.iter() {
                           tr {
-                              td { class: "mono", "{a.interface}" }
-                              td { class: "mono", {a.associated_bssid.clone().unwrap_or_else(|| "–".into())} }
-                              td { class: "num", {a.signal_dbm.map(|s| format!("{s} dBm")).unwrap_or_else(|| "–".into())} }
-                              td { class: "mono", {a.chosen_bssid.clone().unwrap_or_else(|| "–".into())} }
-                              td { class: "muted", {a.error.clone().unwrap_or_default()} }
-                              td { class: "mono", {a.aps.iter().map(|b| format!("{} {}dBm", b.bssid, b.signal_dbm.unwrap_or(0))).collect::<Vec<_>>().join("; ")} }
+                              td { class: "mono", "data-col": "interface", "{a.interface}" }
+                              td { class: "mono", "data-col": "associated BSSID", {a.associated_bssid.clone().unwrap_or_else(|| "–".into())} }
+                              td { class: "num", "data-col": "signal", {a.signal_dbm.map(|s| format!("{s} dBm")).unwrap_or_else(|| "–".into())} }
+                              td { class: "mono", "data-col": "chosen BSSID", {a.chosen_bssid.clone().unwrap_or_else(|| "–".into())} }
+                              td { class: "muted", "data-col": "error", {a.error.clone().unwrap_or_default()} }
+                              td { class: "mono", "data-col": "BSSes offering {w.ssid}", {a.aps.iter().map(|b| format!("{} {}dBm", b.bssid, b.signal_dbm.unwrap_or(0))).collect::<Vec<_>>().join("; ")} }
                           }
                       }
                   }
@@ -192,7 +198,7 @@ pub fn WanPanel(store: Store) -> Element {
         if !w.usb.devices.is_empty() {
             div { class: "conn-scroll",
               table {
-                class: "conn",
+                class: "conn stack",
                   thead {
                       tr {
                           th { "usb path" }
@@ -205,11 +211,11 @@ pub fn WanPanel(store: Store) -> Element {
                   tbody {
                       for d in w.usb.devices.iter() {
                           tr {
-                              td { class: "mono", "{d.path}" }
-                              td { class: "mono", "{d.vendor}:{d.product}" }
-                              td { "{d.name}" }
-                              td { class: "mono", {d.driver.clone().unwrap_or_else(|| "–".into())} }
-                              td { class: "mono", {d.netdev.clone().unwrap_or_else(|| "–".into())} }
+                              td { class: "mono", "data-col": "usb path", "{d.path}" }
+                              td { class: "mono", "data-col": "vendor:product", "{d.vendor}:{d.product}" }
+                              td { "data-col": "name", "{d.name}" }
+                              td { class: "mono", "data-col": "driver", {d.driver.clone().unwrap_or_else(|| "–".into())} }
+                              td { class: "mono", "data-col": "netdev", {d.netdev.clone().unwrap_or_else(|| "–".into())} }
                           }
                       }
                   }

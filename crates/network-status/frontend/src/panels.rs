@@ -165,8 +165,8 @@ pub fn Issues(store: Store) -> Element {
 
     rsx! {
         div {
-            for (level, mark, message) in rows {
-                div { class: "issue {level}", "{mark} {message}" }
+            for (i, (level, mark, message)) in rows.into_iter().enumerate() {
+                div { key: "{i}", class: "issue {level}", "{mark} {message}" }
             }
         }
     }

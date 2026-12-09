@@ -343,17 +343,24 @@ fn wake_cell(
 
 #[component]
 pub fn ServersPanel(store: Store) -> Element {
-    let servers_ref = store.servers.read();
-    let err_ref = store.servers_err.read();
-    let err = err_ref.clone();
-    let data = servers_ref.clone();
-    let now = data.as_ref().map(|d| d.now).unwrap_or(0);
     // Which row has a POST in flight, and the last answer each row got.  Both are
-    // local to the panel: the poll replaces `data` every 5 s, and a wake's receipt
+    // local to the panel: the poll replaces the data every 5 s, and a wake's receipt
     // is not something the backend re-reports, so it lives here for as long as the
-    // tab is mounted.
+    // tab is mounted.  Declared before the reads below because a hook must run on
+    // every render, including the `None` one — and `use_signal` is already a hook,
+    // so it is called at the top, never inside another hook (trap 1 of
+    // `docs/component-library.md`).
     let pending = use_signal(|| Option::<String>::None);
     let msg = use_signal(|| Option::<(String, String)>::None);
+
+    // The borrow the other panels use, not a clone: `ServersResponse` holds a row per
+    // server and copying all of it on every render is work the render never reads.
+    // The borrow lives for this render only; the poll's `set` runs between renders.
+    let data_ref = store.servers.read();
+    let data = &*data_ref;
+    let err_ref = store.servers_err.read();
+    let err = &*err_ref;
+    let now = data.as_ref().map(|d| d.now).unwrap_or(0);
 
     let Some(d) = data else {
         return rsx! {
@@ -393,7 +400,7 @@ pub fn ServersPanel(store: Store) -> Element {
             div {
                 class: "conn-scroll",
                 table {
-                    class: "conn servers",
+                    class: "conn stack",
                     thead {
                         tr {
                             th { "Server" }
@@ -418,7 +425,11 @@ pub fn ServersPanel(store: Store) -> Element {
                             }
                         }
                         for s in d.servers.iter() {
+                            // Keyed on the server's name: the row carries the wake state's
+                            // canvas and pending flag, so its identity has to survive a
+                            // reorder rather than be re-bound by position.
                             tr {
+                                key: "{s.name}",
                                 // `data-col` is the mobile stacking's label (the sheet's
                                 // `@media` block restacks each row into a card and names
                                 // every cell from this attribute, rather than an
