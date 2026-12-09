@@ -208,6 +208,29 @@ pub fn render(s: &Snapshot) -> String {
         &format!("context {}", k(s.bank.context_tokens)),
         "streaming.lastResize · allocation.contextWindowTokens",
     ));
+    // The column people asked for, restored — but <b>measured</b>, not `input.tokens ÷
+    // prompt.ms`. That derivation spread 741–472,918 tok/s because the numerator is the
+    // whole prompt while `prompt.ms` on a cache hit is only the uncached suffix, and the
+    // log has no field to reconcile them (`prefill.rs` has the key dump). The card says
+    // what produced the number and when, so it cannot be read as a per-request rate.
+    let prefill = if s.prefill.asked_unix == 0 {
+        "—".to_string()
+    } else {
+        format!("{}", s.prefill.tokps)
+    };
+    let prefill_note = if s.prefill.asked_unix == 0 {
+        "no probe yet · the unit opts in with --prefill-probe-every".to_string()
+    } else {
+        format!(
+            "probed {} tokens in {} ms, {} · {}{}",
+            k(s.prefill.tokens),
+            s.prefill.elapsed_ms,
+            ago(s.prefill.asked_unix, s.generated_unix),
+            esc(&s.prefill.completion_id),
+            if s.prefill.error.is_empty() { String::new() } else { format!(" · last pass failed: {}", esc(&s.prefill.error)) }
+        )
+    };
+    out.push_str(&card(&prefill, "prefill tok/s (probed)", &prefill_note));
     out.push_str("</div>");
 
     // --- The box --------------------------------------------------------------

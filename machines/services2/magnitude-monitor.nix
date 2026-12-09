@@ -88,6 +88,18 @@ in {
       '';
     };
 
+    prefillProbeEverySeconds = lib.mkOption {
+      type = lib.types.int;
+      default = 900;
+      description = ''
+        Seconds between <i>measured</i> prefill probes (`max_tokens: 1`, uncached, timed
+        client-side). The engine log cannot state a prefill rate — `prompt.ms` counts only
+        the uncached suffix while `input.tokens` counts the whole prompt — so the number on
+        the page comes from this probe. Each pass costs about 2 s of inference; `0`
+        disables it and the page then shows a dash rather than a stale figure.
+      '';
+    };
+
     port = lib.mkOption {
       type = lib.types.port;
       default = 8214;
@@ -149,6 +161,13 @@ in {
             "/var/lib/magnitude-monitor"
             "--history-days"
             "${toString cfg.historyDays}"
+            # The prefill rate is <i>probed</i>, not derived: `input.tokens ÷ prompt.ms`
+            # spread 741–472,918 tok/s because the log has no cached-token field (see
+            # `crates/magnitude-monitor/src/prefill.rs`). The probe spends GPU time — one
+            # `max_tokens: 1` completion per cadence, ~1.7 s at 2K tokens — so the flag
+            # defaults to `0` (never) in the binary and this unit opts in.
+            "--prefill-probe-every"
+            "${toString cfg.prefillProbeEverySeconds}"
             "--log"
             cfg.log
             "--curl"

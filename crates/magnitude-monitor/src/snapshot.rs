@@ -66,6 +66,28 @@ pub struct Snapshot {
     /// separate from the engine reads because it can fail independently.
     pub requests_asked_unix: u64,
     pub log_path: String,
+    /// The probed prefill rate, or the last known one with `error` explaining the pass
+    /// that could not refresh it (rule 31: keep the last known value and say which you
+    /// are serving).
+    pub prefill: Prefill,
+}
+
+/// The probed prefill rate — see `prefill.rs` for why this is measured rather than
+/// derived from `input.tokens ÷ prompt.ms` (which spread 741–472,918 tok/s).
+#[derive(Debug, Clone, Default)]
+pub struct Prefill {
+    /// When the probe ran; `0` means no probe has ever completed, which the page renders
+    /// as a dash rather than as `0 tok/s`.
+    pub asked_unix: u64,
+    /// `usage.prompt_tokens` — the engine's own count for the prompt it processed.
+    pub tokens: u64,
+    pub elapsed_ms: u64,
+    /// `tokens ÷ elapsed`, the headline number.
+    pub tokps: u64,
+    pub completion_id: String,
+    /// The last probe's failure, kept so the page says *why* the number is stale instead
+    /// of silently showing an older one.
+    pub error: String,
 }
 
 impl Snapshot {
@@ -98,13 +120,21 @@ impl Snapshot {
             requests,
             requests_asked_unix: now,
             log_path: log_path.to_string(),
+            prefill: Prefill::default(),
         }
     }
 
     /// The row `--probe` prints: what the bank holds, not how the pass felt.
     pub fn one_line(&self) -> String {
+        // `—` when no probe has ever completed, never `0 tok/s`: a zero would read as a
+        // measured rate of zero, which is a different claim.
+        let prefill = if self.prefill.asked_unix == 0 {
+            "—".to_string()
+        } else {
+            format!("{} tok/s", self.prefill.tokps)
+        };
         format!(
-            "host {:.0}/{} slots ({:.1} GB) · device {:.0}/{} ({:.1} GB) · disk {:.2} GB · {} · {} requests",
+            "host {:.0}/{} slots ({:.1} GB) · device {:.0}/{} ({:.1} GB) · disk {:.2} GB · prefill {prefill} · {} · {} requests",
             self.bank.host_slots,
             self.bank.host_ceiling,
             self.bank.host_bytes as f64 / 1e9,
@@ -223,6 +253,17 @@ impl Snapshot {
                 ]),
             ),
             (
+                "prefill".into(),
+                common_json::object(vec![
+                    ("asked_unix".into(), gi(self.prefill.asked_unix)),
+                    ("tokens".into(), gi(self.prefill.tokens)),
+                    ("elapsed_ms".into(), gi(self.prefill.elapsed_ms)),
+                    ("tokps".into(), gi(self.prefill.tokps)),
+                    ("completion_id".into(), gs(&self.prefill.completion_id)),
+                    ("error".into(), gs(&self.prefill.error)),
+                ]),
+            ),
+            (
                 "requests".into(),
                 common_json::array(self.requests.iter().map(req_json)),
             ),
@@ -284,6 +325,14 @@ impl Snapshot {
             generated_unix: u(&["generated_unix"]),
             log_path: s(&["log_path"]),
             requests_asked_unix: u(&["requests_asked_unix"]),
+            prefill: Prefill {
+                asked_unix: u(&["prefill", "asked_unix"]),
+                tokens: u(&["prefill", "tokens"]),
+                elapsed_ms: u(&["prefill", "elapsed_ms"]),
+                tokps: u(&["prefill", "tokps"]),
+                completion_id: s(&["prefill", "completion_id"]),
+                error: s(&["prefill", "error"]),
+            },
             bank: Bank {
                 host_slots: u(&["bank", "host_slots"]),
                 host_ceiling: u(&["bank", "host_ceiling"]),

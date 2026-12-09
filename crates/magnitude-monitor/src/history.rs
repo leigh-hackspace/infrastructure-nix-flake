@@ -117,6 +117,47 @@ pub fn append_newest_request(dir: &str, s: &Snapshot) -> Result<(), String> {
     append_line(&path, &render_json(&line))
 }
 
+/// One `prefill` line whenever a probe actually ran (`asked_unix != 0`), so the series is
+/// the measured rate with its own `tokens`/`elapsed_ms` — the inputs, not just the
+/// quotient, so a later reader can tell a 1.7K-token probe from a 6.5K one.
+pub fn append_prefill(dir: &str, s: &Snapshot) -> Result<(), String> {
+    if s.prefill.asked_unix == 0 {
+        return Ok(());
+    }
+    let path = day_path(dir, s.prefill.asked_unix);
+    if last_prefill_asked(&path) == s.prefill.asked_unix {
+        return Ok(());
+    }
+    let line = object([
+        ("kind".into(), string("prefill")),
+        ("asked_unix".into(), number_from_int(s.prefill.asked_unix)),
+        ("tokens".into(), number_from_int(s.prefill.tokens)),
+        ("elapsed_ms".into(), number_from_int(s.prefill.elapsed_ms)),
+        ("tokps".into(), number_from_int(s.prefill.tokps)),
+        ("completion_id".into(), string(&s.prefill.completion_id)),
+    ]);
+    append_line(&path, &render_json(&line))
+}
+
+/// The `asked_unix` of the last `prefill` line today, so a probe is recorded once per pass
+/// even though `--probe` rewrites the snapshot every minute.
+fn last_prefill_asked(path: &str) -> u64 {
+    let Ok(bytes) = fs::read(path) else { return 0 };
+    let Ok(text) = std::str::from_utf8(&bytes) else { return 0 };
+    for line in text.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(Json::Obj(map)) = common_json::parse(trimmed) else { continue };
+        if map.get("kind").and_then(|v| v.as_str()) != Some("prefill") {
+            continue;
+        }
+        return map.get("asked_unix").and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
+    }
+    0
+}
+
 /// The `id` of the last `request` line in a day file, or `None` when the file has none or
 /// does not exist. Reading the tail is the cheap way for a stateless oneshot to know what
 /// it wrote last.
@@ -275,6 +316,14 @@ mod tests {
             }],
             requests_asked_unix: 1796821932,
             log_path: "/dev/null".into(),
+            prefill: crate::snapshot::Prefill {
+                asked_unix: 1796821900,
+                tokens: 1664,
+                elapsed_ms: 1610,
+                tokps: 1033,
+                completion_id: "chatcmpl-icn-59".into(),
+                error: String::new(),
+            },
         }
     }
 

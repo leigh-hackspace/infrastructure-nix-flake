@@ -29,6 +29,7 @@
 mod engine;
 mod history;
 mod page;
+mod prefill;
 mod requests;
 mod snapshot;
 
@@ -64,6 +65,8 @@ fn usage() -> ! {
   --history DIR        append one JSONL line per pass to DIR/history-YYYY-MM-DD.jsonl
                        (no default: absent means keep no history)
   --history-days N     prune whole day files older than N (default 90)
+  --prefill-probe-every N  probe the prefill rate every N seconds (default 0 = never;
+                       the probe spends GPU time, so the unit opts in explicitly)
   --help
 "
     );
@@ -86,7 +89,7 @@ fn load(path: &str) -> Option<snapshot::Snapshot> {
     snapshot::Snapshot::from_json(&text).ok()
 }
 
-fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, timeout_s: u64, max_rows: usize, history_dir: &str, history_days: u64) -> i32 {
+fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, timeout_s: u64, max_rows: usize, history_dir: &str, history_days: u64, prefill_every_s: u64) -> i32 {
     let now = epoch();
     let previous = load(state);
     let meminfo = snapshot::meminfo();
@@ -107,7 +110,7 @@ fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, time
         notes.push(format!("log: {err}"));
     }
 
-    let snap = match (engine.as_ref(), previous) {
+    let mut snap = match (engine.as_ref(), previous) {
         (Some(e), _) => snapshot::Snapshot::from_engine(e, meminfo, rows.unwrap_or_default(), log, now),
         (None, Some(old)) => {
             // Carry the engine's blocks with their own `asked_unix`; refresh the wall-clock
@@ -134,6 +137,34 @@ fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, time
         }
     };
 
+    // The prefill probe is a *third* independent read, and the most expensive one: it
+    // spends GPU time, so it runs on its own cadence kept in the snapshot (a oneshot
+    // timer has no memory). Carried like the other blocks — the last measured rate stays
+    // on the page with `prefill.error` naming the pass that failed, rather than dropping
+    // to a dash that would look like a measurement of zero.
+    if prefill::due(snap.prefill.asked_unix, prefill_every_s, now) {
+        match engine::discover(ss, proc_root)
+            .and_then(|ep| prefill::ask(curl, &ep, &snap.bank.model_id, &prefill::nonce(now), timeout_s, now))
+        {
+            Ok(sample) => {
+                snap.prefill = snapshot::Prefill {
+                    asked_unix: sample.asked_unix,
+                    tokens: sample.tokens,
+                    elapsed_ms: sample.elapsed_ms,
+                    tokps: sample.tokps,
+                    completion_id: sample.completion_id,
+                    error: String::new(),
+                };
+            }
+            Err(err) => {
+                notes.push(format!("prefill: {err}"));
+                if snap.prefill.asked_unix != 0 {
+                    snap.prefill.error = err;
+                }
+            }
+        }
+    }
+
     if let Err(err) = atomic_write(state, &snap.to_json()) {
         eprintln!("magnitude-monitor: {err}");
         return 1;
@@ -145,6 +176,9 @@ fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, time
     // same split `notes` already uses for the engine and the log.
     if !history_dir.is_empty() {
         if let Err(err) = history::append_bank(history_dir, &snap) {
+            notes.push(format!("history: {err}"));
+        }
+        if let Err(err) = history::append_prefill(history_dir, &snap) {
             notes.push(format!("history: {err}"));
         }
         if let Err(err) = history::append_newest_request(history_dir, &snap) {
@@ -232,13 +266,16 @@ fn main() {
     // path. The module names `/var/lib/magnitude-monitor` explicitly.
     let history_dir = arg(&argv, "--history", Some(""));
     let history_days: u64 = arg(&argv, "--history-days", Some("90")).parse().unwrap_or(90);
+    // `0` (the default) means "never probe": the probe spends GPU time, so it is opt-in
+    // per unit rather than per binary — the same default-off discipline as `--history`.
+    let prefill_every_s: u64 = arg(&argv, "--prefill-probe-every", Some("0")).parse().unwrap_or(0);
 
     if state.is_empty() || log.is_empty() {
         eprintln!("magnitude-monitor: --state and --log are both required");
         std::process::exit(2);
     }
     if argv.iter().any(|a| a == "--probe") {
-        std::process::exit(cmd_probe(&state, &log, &curl, &ss, &proc_root, timeout_s, max_rows, &history_dir, history_days));
+        std::process::exit(cmd_probe(&state, &log, &curl, &ss, &proc_root, timeout_s, max_rows, &history_dir, history_days, prefill_every_s));
     }
     if argv.iter().any(|a| a == "--status") {
         std::process::exit(cmd_status(&state));
