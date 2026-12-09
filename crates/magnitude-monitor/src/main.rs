@@ -1,0 +1,223 @@
+//! magnitude-monitor: what Magnitude is running at, on one page.
+//!
+//! Every number here is *asked*, never copied. The flake supplies where to ask (the
+//! engine's own app API on loopback, and the engine's own log path); the expert-bank
+//! slots, the disk spill, the per-request `tok/s` and the CPU-site jobs come out of the
+//! engine, because those are the facts that moved under a live session on 2026-12-09 and
+//! a hand-copied dashboard would have kept asserting the old ones (AGENTS.md rule 31).
+//!
+//! Three modes, for the reason `llm-hub` states and this crate inherits: the two jobs
+//! fail differently, so one process would mix them.
+//!
+//! * `--probe` asks the app API, reads the log's tail, writes `--state` atomically,
+//!   prints one line, and exits **0 even with a dead engine** — it runs from a timer, and
+//!   a failed unit there buys nothing except hiding the line that says which read failed.
+//!   A failed read carries the last good block forward, with *its* `asked_unix`, so the
+//!   page can label it `last reported` rather than present a stale number as live.
+//! * `--serve` answers `GET /` (the page) and `GET /state` (the same facts, machine-shaped),
+//!   reading the file per request so a wedged probe cannot take the page down.
+//! * `--status` prints the probe's line from the file, having asked nobody — for a poller
+//!   or a person standing on the box.
+//!
+//! The bind is refused unless it is loopback (`common_service::is_loopback`): the page
+//! reads nothing secret, but the engine it reads is the one holding the box's inference
+//! traffic, and the front door is the only thing that should reach this socket.
+
+mod engine;
+mod page;
+mod requests;
+mod snapshot;
+
+use common_service::arg;
+use common_service::is_loopback;
+use std::io::Write;
+use std::net::TcpListener;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn usage() -> ! {
+    println!(
+        "magnitude-monitor {VERSION} — what Magnitude is running at, on one page.
+
+  --probe              ask the engine, read the log, write --state, print one line, exit 0
+  --serve              answer GET / (the page) and GET /state (the same facts)
+  --status             print that line from --state, without asking
+  --state PATH         state file (required; written by --probe, read by the others)
+  --log PATH           the engine's log (required; ~/.magnitude/logs/inference.log)
+  --bind ADDR          --serve bind, loopback only (default 127.0.0.1)
+  --port N             --serve port (default 8214)
+  --curl PATH          curl to ask with (default curl; the unit names it absolutely)
+  --ss PATH            ss to find the supervisor's port with (default ss)
+  --proc PATH          /proc to discover the supervisor in (default /proc)
+  --timeout SECONDS    per request (default 15)
+  --max-requests N     rows kept in the requests table (default 30)
+  --help
+"
+    );
+    std::process::exit(0);
+}
+
+/// Write, then rename. A page must never read a half-written file.
+fn atomic_write(path: &str, text: &str) -> Result<(), String> {
+    let tmp = format!("{path}.tmp");
+    {
+        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{tmp}: {e}"))?;
+        f.write_all(text.as_bytes()).map_err(|e| format!("{tmp}: {e}"))?;
+        f.flush().map_err(|e| format!("{tmp}: {e}"))?;
+    }
+    std::fs::rename(&tmp, path).map_err(|e| format!("{path}: {e}"))
+}
+
+fn load(path: &str) -> Option<snapshot::Snapshot> {
+    let text = std::fs::read_to_string(path).ok()?;
+    snapshot::Snapshot::from_json(&text).ok()
+}
+
+fn cmd_probe(state: &str, log: &str, curl: &str, ss: &str, proc_root: &str, timeout_s: u64, max_rows: usize) -> i32 {
+    let now = epoch();
+    let previous = load(state);
+    let meminfo = snapshot::meminfo();
+
+    // Two independent reads, carried independently: the socket can be down while the log
+    // is readable, and the reverse. Each block keeps the stamp of the pass that measured it.
+    let engine = engine::ask(curl, ss, proc_root, timeout_s, now);
+    // One read of each source, then split the outcome into "the value" and "why not", so a
+    // growing log cannot be observed twice with different lengths.
+    let engine_note = engine.as_ref().err().cloned();
+    let engine = engine.ok();
+    let rows_result = requests::read(log, max_rows);
+    let row_note = rows_result.as_ref().err().cloned();
+    let rows = rows_result.ok();
+
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(err) = &row_note {
+        notes.push(format!("log: {err}"));
+    }
+
+    let snap = match (engine.as_ref(), previous) {
+        (Some(e), _) => snapshot::Snapshot::from_engine(e, meminfo, rows.unwrap_or_default(), log, now),
+        (None, Some(old)) => {
+            // Carry the engine's blocks with their own `asked_unix`; refresh the wall-clock
+            // fact (meminfo) and the log rows, which did not fail.
+            notes.insert(0, format!("engine: {}", engine_note.unwrap_or_else(|| "read failed".into())));
+            let mut s = old;
+            s.generated_unix = now;
+            s.meminfo = meminfo;
+            s.log_path = log.to_string();
+            if let Some(r) = rows {
+                s.requests = r;
+                s.requests_asked_unix = now;
+            }
+            s
+        }
+        (None, None) => {
+            // Nothing to carry: there is no page to lie with, so say so and leave the
+            // unit's journal holding why. A zeroed snapshot would look like an idle engine.
+            eprintln!(
+                "magnitude-monitor: nothing to report — {}",
+                notes.first().cloned().unwrap_or_else(|| engine_note.unwrap_or_else(|| "engine read failed".into()))
+            );
+            return 1;
+        }
+    };
+
+    if let Err(err) = atomic_write(state, &snap.to_json()) {
+        eprintln!("magnitude-monitor: {err}");
+        return 1;
+    }
+
+    let mut line = format!("magnitude-monitor: {}", snap.one_line());
+    if !notes.is_empty() {
+        line.push_str(&format!(" (carried: {})", notes.join(", ")));
+    }
+    println!("{line}");
+    0
+}
+
+fn cmd_status(state: &str) -> i32 {
+    match load(state) {
+        Some(s) => {
+            println!("magnitude-monitor: {}", s.one_line());
+            0
+        }
+        None => {
+            eprintln!("magnitude-monitor: {state} is missing or unreadable — has --probe run?");
+            1
+        }
+    }
+}
+
+fn cmd_serve(bind: &str, port: u16, state: &str) -> i32 {
+    if !is_loopback(bind) {
+        eprintln!("magnitude-monitor: refusing to bind {bind} — the page is reached through the front door");
+        return 2;
+    }
+    let listener = match TcpListener::bind(format!("{bind}:{port}")) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("magnitude-monitor: cannot bind {bind}:{port}: {e}");
+            return 1;
+        }
+    };
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let Some(req) = common_web::read_request(&mut stream) else { continue };
+        let path = req.path().split('?').next().unwrap_or("/").to_string();
+        let text = std::fs::read_to_string(&state).unwrap_or_default();
+        let reply = match path.as_str() {
+            "/" | "/index.html" => match snapshot::Snapshot::from_json(&text) {
+                Ok(s) => common_web::Reply::text(200, &page::render(&s)),
+                Err(_) => common_web::Reply::text(503, "magnitude-monitor: no snapshot yet — has `--probe` run?"),
+            },
+            "/state" => common_web::Reply::new(200, "application/json", text.into_bytes()),
+            "/healthz" => common_web::Reply::text(200, "ok\n"),
+            _ => common_web::Reply::text(404, "not found\n"),
+        };
+        let _ = common_web::write_response(
+            &mut stream,
+            reply.status,
+            &reply.content_type,
+            &reply.body,
+            &reply.headers,
+        );
+    }
+    0
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.iter().any(|a| a == "--help") {
+        usage();
+    }
+    let state = arg(&argv, "--state", None);
+    let log = arg(&argv, "--log", None);
+    let bind = arg(&argv, "--bind", Some("127.0.0.1"));
+    let port: u16 = arg(&argv, "--port", Some("8214")).parse().unwrap_or(8214);
+    let curl = arg(&argv, "--curl", Some("curl"));
+    let ss = arg(&argv, "--ss", Some("ss"));
+    let proc_root = arg(&argv, "--proc", Some("/proc"));
+    let timeout_s: u64 = arg(&argv, "--timeout", Some("15")).parse().unwrap_or(15);
+    let max_rows: usize = arg(&argv, "--max-requests", Some("30")).parse().unwrap_or(30);
+
+    if state.is_empty() || log.is_empty() {
+        eprintln!("magnitude-monitor: --state and --log are both required");
+        std::process::exit(2);
+    }
+    if argv.iter().any(|a| a == "--probe") {
+        std::process::exit(cmd_probe(&state, &log, &curl, &ss, &proc_root, timeout_s, max_rows));
+    }
+    if argv.iter().any(|a| a == "--status") {
+        std::process::exit(cmd_status(&state));
+    }
+    if argv.iter().any(|a| a == "--serve") {
+        std::process::exit(cmd_serve(&bind, port, &state));
+    }
+    usage();
+}

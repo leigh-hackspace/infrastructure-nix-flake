@@ -341,6 +341,22 @@ in {
         silently on the CPU.'';
     };
 
+    # The Magnitude residency & speed page (`machines/services2/magnitude-monitor.nix`) — the
+    # second `*.int` name of rule 14, kept off `magnitude.int` above because that one is the
+    # inference proxy the agent dials and this one is a render loopback on 127.0.0.1:8214.
+    #
+    # `strataBearer` is off because the monitor holds no key and serves no engine API: it
+    # reads the instance token from `/proc/<pid>/environ` on the box at ask time and prints
+    # nothing secret, so the door forwards no credential and a default `lan` ACL is the row.
+    "magnitude-status.int.leighhack.org" = {
+      upstream = "http://${hosts.services2}:8214";
+      note = ''
+        Expert-bank residency (host/device slots, `diskBytes`) and per-request decode with the
+        SSD-bytes-per-token column that answers whether a request reached the drive at all; the
+        number that settled the "is RAM actually being used" question. Rendered from a timer's
+        read, so each block carries the minute it was asked.'';
+    };
+
     "strata2.int.leighhack.org" = {
       upstream = "http://${hosts.aibox}:8080";
       bodySize = "1024M";

@@ -1,0 +1,30 @@
+# What Magnitude is running at, on one page: the expert bank's slots, the bytes still on
+# the drive, and every finished request's `tok/s` and SSD-per-token.
+#
+# House style is zero external crates, like `llm-hub` — the in-tree four do the work:
+#
+# * `common-rs/web` serves the page and `/state` (`read_request` + `Reply`), because the
+#   bind is loopback-only and the front door is the only thing that reaches it.
+# * `common-json` for the state file and for parsing the engine's two JSON answers. There
+#   is no `serde_json`: `Json::get`/`as_array` are the whole walker, and the trap that
+#   `at(&["instances", "0", …])` silently returns `None` on an array is documented in
+#   `src/engine.rs`.
+# * `common-service` for argv and the loopback gate.
+#
+# The engine's app API is the only thing here that needs a credential, and it is read out
+# of `/proc` at run time (never configured, never in `argv`) — see `src/engine.rs`'s
+# header for why the port and the token cannot be written into the flake.
+
+[package]
+name = "magnitude-monitor"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "magnitude-monitor"
+path = "src/main.rs"
+
+[dependencies]
+common-json = { path = "../common-rs/json" }
+common-service = { path = "../common-rs/service" }
+common-web = { path = "../common-rs/web" }

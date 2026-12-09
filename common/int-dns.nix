@@ -106,6 +106,10 @@
     "llm"
     "login"
     "magnitude"
+    # The engine's residency & speed page on services2, kept off `magnitude.int` because
+    # that name is the inference proxy the agent dials — the page is a render loopback on
+    # 127.0.0.1:8214 (`machines/services2/magnitude-monitor.nix`).
+    "magnitude-status"
     "mcp"
     "monster"
     "network-info"

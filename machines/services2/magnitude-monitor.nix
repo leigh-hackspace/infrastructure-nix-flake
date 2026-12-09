@@ -1,0 +1,179 @@
+# MODULE — the Magnitude residency & speed page (crates/magnitude-monitor), the one
+# place that renders the expert bank, the per-request decode and the SSD-per-token
+# number that says whether a request reached the drive at all.
+#
+# WHY THE PROBE RUNS AS `leigh-admin`, not root
+#
+# Finding the app's port means reading the inference supervisor's `/proc/<pid>/environ`
+# for `MAGNITUDE_ICN_AUTH_TOKEN` (`crates/magnitude-monitor/src/engine.rs` explains why
+# that and only that — the token is bound to a per-boot instance id, so no file on disk
+# holds a reusable secret).  `/proc/<pid>/environ` is `0400` and owned by the process's
+# user: **only root or `leigh-admin` can read it**, and `leigh-admin` is the narrower of
+# the two and already owns `~/.magnitude/logs/inference.log`.  So both units are
+# `User=leigh-admin` and the state lives in `StateDirectory=magnitude-monitor`, which
+# systemd creates owned by that user — no root file for the page to be granted read on
+# (rule 28's question never arises) and no secret in any store path.
+#
+# WHY TWO UNITS, AND WHY NEITHER ONE IS THE OTHER'S FAILURE MODE
+#
+# `--probe` is a timer and `--serve` is a service, so a hung engine read cannot take the
+# page down and a page crash cannot stop the history.  The serve unit reads only the
+# state file, never the socket, so `ss -ltnp` and `curl` run on exactly one schedule.
+# When the timer's read fails, the snapshot keeps the block's own `asked_unix` and the
+# page says so (rule 31: keep the last known value and name which of the two you are
+# serving).
+#
+# WHY LOOPBACK, AND WHY THE NAME IS NOT `magnitude.int`
+#
+# The server binds 127.0.0.1 and refuses any other bind; the front door is the only
+# path in (`common/front-door.nix`'s row, `strataBearer = false` because the monitor
+# holds no key and serves no engine API).  `magnitude.int` stays the inference proxy's
+# name, which is what the agent dials — the page is `magnitude-status.int`, a second row
+# in `common/int-dns.nix` (rule 14), because repointing an inference name at a render
+# loopback would take down the box's main job.
+{
+  config,
+  lib,
+  pkgs,
+  CRANE,
+  ...
+}: let
+  cfg = config.services.magnitude-monitor;
+
+  monitor = CRANE.crate {
+    pname = "magnitude-monitor";
+    version = "0.1.0";
+    member = "magnitude-monitor";
+    # `common-web` for the page server and the `--status` client; `common-json` for the
+    # parser the snapshot reader shares with the engine's own answers; `common-service`
+    # for `arg` and `is_loopback`.
+    #
+    # **All three, named, because `sharedCrates` is hand-maintained and transitive**
+    # (`docs/building-rust-code.md`): `cargo build` in the workspace resolves a path
+    # dependency whatever this list says, so `main.rs` importing `common_service::arg`
+    # built clean locally and failed under crane with `no arg in the root` — the one
+    # difference between the two build systems that this list is the only guard on.
+    sharedCrates = ["json" "web" "service"];
+  };
+
+  # The paths the crate takes as absolute arguments (never PATH), like every other unit
+  # here.  `ss` is `iproute2`; `curl` is the only child process the probe runs.
+  curl = "${pkgs.curl}/bin/curl";
+  ss = "${pkgs.iproute2}/bin/ss";
+in {
+  options.services.magnitude-monitor = {
+    enable = lib.mkEnableOption "the Magnitude residency & speed page";
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8214;
+      description = "Loopback port the page listens on (the front door proxies it).";
+    };
+
+    log = lib.mkOption {
+      type = lib.types.str;
+      default = "/home/leigh-admin/.magnitude/logs/inference.log";
+      description = "The engine's request log — the only source of per-request decode and SSD-per-token.";
+    };
+
+    probeIntervalSec = lib.mkOption {
+      type = lib.types.int;
+      default = 60;
+      description = "Seconds between bank reads. Bounded by the crate's own --timeout.";
+    };
+  };
+
+  config = lib.mkMerge [
+    # This machine-specific module exists for the service; on by default.
+    {services.magnitude-monitor.enable = true;}
+
+    (lib.mkIf cfg.enable {
+      # The file both units share: written by the timer, read by the server. Owned by
+      # `leigh-admin`, and it holds no secret — the token is read from `/proc` at ask
+      # time and is never written anywhere (see the crate's `engine.rs`).
+      systemd.services.magnitude-monitor-probe = {
+        description = "Magnitude expert-bank and VRAM residency probe";
+        after = ["magnitude.service" "network-online.target"];
+        wants = ["magnitude.service" "network-online.target"];
+        requires = ["magnitude.service"];
+        serviceConfig = {
+          Type = "oneshot";
+          User = "leigh-admin";
+          # `users`, not `leigh-admin`: there is **no group of that name on this box** (the
+          # user's primary group is `users`, which is why `magnitude.nix` says the same), so
+          # `Group = "leigh-admin"` failed activation with `216/GROUP` — `Failed to determine
+          # credentials for group 'leigh-admin': Unknown group` — after a clean build.
+          Group = "users";
+          StateDirectory = "magnitude-monitor";
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          # The engine's own `Restart=always` is the recovery; this unit's only job is to
+          # record what it saw, including `http_status` when the socket answers wrongly.
+          TimeoutStartSec = 45;
+          # `--state` is a required argument here, never a default: an agent that forgets
+          # it silently writes the crate's `/var/lib/…` path, which this unit's
+          # `StateDirectory` does own but which is not where a hand-run probe should write.
+          ExecStart = lib.concatStringsSep " " [
+            "${monitor}/bin/magnitude-monitor"
+            "--probe"
+            "--state"
+            "/var/lib/magnitude-monitor/snapshot.json"
+            "--log"
+            cfg.log
+            "--curl"
+            curl
+            "--ss"
+            ss
+            "--timeout"
+            "12"
+          ];
+        };
+      };
+
+      systemd.timers.magnitude-monitor-probe = {
+        description = "Periodic Magnitude expert-bank residency read";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnBootSec = "30";
+          OnUnitActiveSec = "${toString cfg.probeIntervalSec}s";
+          # A box that was down through a drift event should still record the first
+          # reading it can get, rather than waiting a full interval after boot.
+          Persistent = true;
+        };
+      };
+
+      systemd.services.magnitude-monitor-serve = {
+        description = "Magnitude residency & speed page (loopback; the front door is the path in)";
+        after = ["magnitude-monitor-probe.service" "network-online.target"];
+        wants = ["magnitude-monitor-probe.service" "network-online.target"];
+        serviceConfig = {
+          User = "leigh-admin";
+          Group = "users";
+          StateDirectory = "magnitude-monitor";
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectSystem = "strict";
+          # A render loop is the only thing this process does, so a crash is a bug and
+          # forever is the right restart policy.
+          Restart = "always";
+          RestartSec = "5";
+          ExecStart = lib.concatStringsSep " " [
+            "${monitor}/bin/magnitude-monitor"
+            "--serve"
+            "--state"
+            "/var/lib/magnitude-monitor/snapshot.json"
+            "--log"
+            cfg.log
+            "--port"
+            (toString cfg.port)
+          ];
+        };
+      };
+
+      systemd.services.magnitude-monitor-serve.wantedBy = ["multi-user.target"];
+      # The probe is deliberately **not** `wantedBy multi-user.target`: the timer owns it
+      # (`OnBootSec=30`, `Persistent=true`), so a stage-2 start would be a second read per
+      # boot racing the first sample into the same file.
+    })
+  ];
+}
