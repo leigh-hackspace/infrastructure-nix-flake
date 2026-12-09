@@ -40,7 +40,7 @@ That last row is the reason the kernel was not bumped. A kernel change here is a
 
 `machines/services2/nic.nix`, imported from `machines/services2/default.nix`:
 
-1. **`lan-single-queue.service`** — one shot, ordered `before = network-pre.target` (which `systemd-networkd.service` is ordered after, verified with `systemctl show systemd-networkd.service -p After`). It runs `ethtool -L lan combined 1` while the device is still down, because changing ring geometry needs the interface down — and doing it *there* means the pin is in effect before networkd starts DHCP, so the deployment costs **no flap on the wire**. It also does a best-effort `ethtool --set-eee lan eee off`.
+1. **`lan-single-queue.service`** — one shot, ordered `before = network-pre.target` (which `systemd-networkd.service` is ordered after, verified with `systemctl show systemd-networkd.service -p After` — and see the amendment below: an `After=` edge is not an *activator*, and for two days that made this unit inert). It runs `ethtool -L lan combined 1` while the device is still down, because changing ring geometry needs the interface down — and doing it *there* means the pin is in effect before networkd starts DHCP, so the deployment costs **no flap on the wire**. It also does a best-effort `ethtool --set-eee lan eee off`.
 2. **`lan-single-queue-check.service`** — after networkd, asks the device for its current `Combined:` count and **fails** unless it is 1. A queue count is not visible in any rendered config (it is a driver register), so a guard that reads configuration would be checking nothing; this one reads the register and lands in `systemctl --failed`. `common/wake-on-lan.nix`'s header records the alternative — a unit that was installed and "enabled" on a box where the command never ran.
 3. `machines/services2/networking.nix`: `KeepConfiguration = "dynamic"` on `vlan225`, so a future carrier flap keeps the lease instead of throwing the address and default route away and spending 3 s getting them back.
 
@@ -78,3 +78,27 @@ sudo ip link set lan up
 ```
 
 That was not automated. An unsupervised timer that bounces the only uplink is a decision about this box's availability that belongs to whoever owns it, not to a unit file — and if the pin holds, the trigger never fires.
+
+## Amended 2026-12-09: it shipped inert — an `After=` edge is not an activator
+
+The box was switched, confirmed, rebooted into the generation carrying this module, and **wedged anyway**: `ethtool -l lan` reported the stock `Combined: 2`, the journal logged **103 `NETDEV WATCHDOG … transmit queue 1`** events that boot, and the `DHCPDISCOVER` loop the whole file is about was still running at ~12 cycles/hour. Nothing was red. The module was correct about *ordering* and wrong about *activation*, and the guard was designed to be silent in exactly that case.
+
+**The mechanism.** `wantedBy = [ "network-pre.target" ]` means "start me when that target is reached". `network-pre.target` is a **passive** target: it has no `[Install]` section, so it is only ever reached if some unit pulls it into the transaction with `Wants=`. Nothing did. Measured on the live box:
+
+```text
+systemctl show network-pre.target  →  ActiveState=inactive  SubState=dead  Refs=
+systemd-networkd.service -p Wants  →  (no network-pre.target; it is in After= only)
+lan-single-queue.service -p WantedBy → network-pre.target
+```
+
+An unreached target wants nothing, so the unit was never started. This is the same trap `nic.nix`'s own header names for the *device* unit — "ordering alone does not pull the device into the transaction, hence `Requires=`" — reproduced one layer up, against the target.
+
+**How to tell "never ran" from "ran and exited".** A `Type=oneshot` with `RemainAfterExit=true` that executed reports `active (exited)`. One that never executed reports `ActiveState=inactive SubState=dead Result=success` with **`ExecMainStartTimestamp=` empty** — the empty timestamp is the receipt, and `Result=success` is not evidence of anything: it is the default for a unit that had no process to fail.
+
+**Why nothing paged.** `lan-single-queue-check` is gated by `ConditionPathExists=/run/lan-single-queue/attempted`, and that stamp is written by the pin unit's `ExecStartPre` — which never ran. So the guard was **skipped, not failed**, which was the right verdict for "the pin has not been attempted in this boot" (the 2026-12-07 incident below forced that choice: a guard that asserts a post-boot fact must not fail during a `switch`). The blind spot is that "never attempted" has a second cause nobody considered: *the activator is broken*. `systemctl --failed` was empty, `systemctl is-system-running` was fine, and the box kept wedging.
+
+**What shipped to fix it** (`machines/services2/nic.nix`): `systemd.services.systemd-networkd.wants = [ "network-pre.target" ];`. networkd already carries `After=network-pre.target`, so adding the missing `Wants=` makes networkd's own transaction pull the target in — and the target's `WantedBy` reverse-dependency then pulls this unit, which is `Before=` the target, so it still runs with `lan` down and networkd still starts after it. No extra flap, same ordering guarantee, one line.
+
+**Re-verify with** (all on the box): `systemctl show network-pre.target -p ActiveState` → `active`; `systemctl show lan-single-queue.service -p ExecMainStartTimestamp` → **not empty**; `ethtool -l lan` → `Combined: 1`; `systemctl --failed` → empty *and* `lan-single-queue-check` actually ran (a green `--failed` is not proof, since a skipped guard also leaves it empty); `journalctl -b -k | grep -c 'NETDEV WATCHDOG'` → **0**, because removing queue 1 leaves no queue to wedge.
+
+**The general lesson, for any unit ordered before a target it does not own:** `wantedBy = [ "some-passive.target" ]` is inert unless a unit in the boot transaction `Wants=` that target. Prove it with `systemctl show <target> -p ActiveState -p Refs` on a booted box — `Refs=` empty is the signature of a target nothing reaches, and `WantedBy` pointing at one is a unit file that installs, enables, renders, and never executes.

@@ -42,6 +42,35 @@
 # and waits; if the device never appears the unit fails, and `networkd` still comes up
 # (it only *Wants* `network-pre.target`), which is the failure mode we want — a loud boot,
 # not a stalled one.
+#
+# **`network-pre.target` is a *passive* target, so something has to pull it in — and this is
+# the half that was wrong for two days.** `WantedBy = [ "network-pre.target" ]` says "start
+# me when that target is reached"; it does nothing at all if the target is never reached, and
+# a passive target is only reached if some unit `Wants=` it. On this box none did — measured
+# 2026-12-09 on the live box: `systemctl show network-pre.target` reports `ActiveState=inactive
+# SubState=dead Refs=` (empty), and `Wants=` for `network-pre.target` is in **no** unit's
+# properties, `systemd-networkd.service` among them: it has the target in `After=` only, which
+# is an ordering edge and pulls nothing. So the target sat unreached, nothing wanted this unit,
+# and `ethtool -L … combined 1` never ran on a box booted into the generation that ships it:
+# `lan-single-queue.service` read `ActiveState=inactive SubState=dead Result=success`
+# with `ExecMainStartTimestamp=` **empty** — the signature of a unit that was never executed,
+# not of one that ran and exited — while `ethtool -l lan` reported the stock `Combined: 2` and
+# the journal logged 103 `transmit queue 1` watchdog events. The guard was *skipped*, not
+# failed, exactly as designed, because its `ConditionPathExists` stamp is written by
+# `ExecStartPre`, which never ran; so `systemctl --failed` was empty and nothing was red.
+# This is the same trap this file's own header names for the device unit — ordering is not
+# activation — one layer up: the target needed a `Wants=` just as the device did. The fix is
+# the `systemd.services.systemd-networkd.wants` line below: `networkd` already orders
+# `After=network-pre.target`, so making it *want* the target pulls the target (and so this
+# unit, which is `Before=` it) into networkd's own transaction, before the link is configured
+# and with no extra flap on the wire.
+#
+# **Re-verify with:** on the box, `systemctl show network-pre.target -p ActiveState` (`active`,
+# not `inactive`), `systemctl show lan-single-queue.service -p ExecMainStartTimestamp` (**not
+# empty**), `ethtool -l lan | awk '/Current/{f=1} f&&/Combined/{print}'` (`Combined: 1`),
+# `systemctl is-system-running` / `systemctl --failed` (the guard green, nothing red) and
+# `journalctl -b | grep -c 'transmit queue'` (**0** — the pin removes queue 1 entirely, so
+# there is no queue left to wedge).
 {
   config,
   lib,
@@ -92,6 +121,14 @@
     fi
   '';
 in {
+  # The activator. `network-pre.target` has no `[Install]` section of its own and is not
+  # `Wanted=` by anything upstream here, so it is only ever reached when a unit that must run
+  # *after* it also asks for it. `networkd` is that unit: it already carries
+  # `After=network-pre.target` (this module's whole ordering argument rests on that fact), and
+  # `Wants=` turns the ordering edge into a real dependency — which is what makes the target
+  # active, and so what makes the `WantedBy` above mean anything.
+  systemd.services.systemd-networkd.wants = ["network-pre.target"];
+
   systemd.services.lan-single-queue = {
     description = "Pin ${iface} to one combined queue before networkd configures it";
 
