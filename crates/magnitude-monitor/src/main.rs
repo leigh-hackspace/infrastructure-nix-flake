@@ -19,9 +19,12 @@
 //! * `--status` prints the probe's line from the file, having asked nobody — for a poller
 //!   or a person standing on the box.
 //!
-//! The bind is refused unless it is loopback (`common_service::is_loopback`): the page
-//! reads nothing secret, but the engine it reads is the one holding the box's inference
-//! traffic, and the front door is the only thing that should reach this socket.
+//! The bind is the LAN address, like every other front-door page here (`frigate-monitor`
+//! does the same), and the gate is `common/front-door.nix`'s `lan` ACL rather than the
+//! socket. It used to *refuse* a non-loopback bind — which made the declared URL a
+//! permanent 502, because the front door runs on `gw`, another box, and a router cannot
+//! reach a `127.0.0.1` listener. The page reads nothing secret (the engine token is read
+//! from `/proc` at ask time and never rendered), so the row's ACL is the right gate.
 
 mod engine;
 mod page;
@@ -29,7 +32,6 @@ mod requests;
 mod snapshot;
 
 use common_service::arg;
-use common_service::is_loopback;
 use std::io::Write;
 use std::net::TcpListener;
 
@@ -51,7 +53,7 @@ fn usage() -> ! {
   --status             print that line from --state, without asking
   --state PATH         state file (required; written by --probe, read by the others)
   --log PATH           the engine's log (required; ~/.magnitude/logs/inference.log)
-  --bind ADDR          --serve bind, loopback only (default 127.0.0.1)
+  --bind ADDR          --serve bind (default 0.0.0.0; the front door's lan ACL is the gate)
   --port N             --serve port (default 8214)
   --curl PATH          curl to ask with (default curl; the unit names it absolutely)
   --ss PATH            ss to find the supervisor's port with (default ss)
@@ -155,10 +157,6 @@ fn cmd_status(state: &str) -> i32 {
 }
 
 fn cmd_serve(bind: &str, port: u16, state: &str) -> i32 {
-    if !is_loopback(bind) {
-        eprintln!("magnitude-monitor: refusing to bind {bind} — the page is reached through the front door");
-        return 2;
-    }
     let listener = match TcpListener::bind(format!("{bind}:{port}")) {
         Ok(l) => l,
         Err(e) => {
@@ -198,7 +196,7 @@ fn main() {
     }
     let state = arg(&argv, "--state", None);
     let log = arg(&argv, "--log", None);
-    let bind = arg(&argv, "--bind", Some("127.0.0.1"));
+    let bind = arg(&argv, "--bind", Some("0.0.0.0"));
     let port: u16 = arg(&argv, "--port", Some("8214")).parse().unwrap_or(8214);
     let curl = arg(&argv, "--curl", Some("curl"));
     let ss = arg(&argv, "--ss", Some("ss"));

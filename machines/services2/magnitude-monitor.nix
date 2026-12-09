@@ -23,14 +23,20 @@
 # page says so (rule 31: keep the last known value and name which of the two you are
 # serving).
 #
-# WHY LOOPBACK, AND WHY THE NAME IS NOT `magnitude.int`
+# WHY THE BIND IS THE LAN ADDRESS, AND WHY THE NAME IS NOT `magnitude.int`
 #
-# The server binds 127.0.0.1 and refuses any other bind; the front door is the only
-# path in (`common/front-door.nix`'s row, `strataBearer = false` because the monitor
-# holds no key and serves no engine API).  `magnitude.int` stays the inference proxy's
+# The server binds `0.0.0.0` and the gate is `common/front-door.nix`'s `lan` ACL, exactly
+# like `machines/aibox/frigate-monitor.nix`.  It did not used to: the binary *refused* a
+# non-loopback bind (`--bind 0.0.0.0` exited 2, "the page is reached through the front
+# door"), and that sentence was true of a same-box proxy and false of this one — the front
+# door runs on `gw`, so the row's `http://10.3.1.21:8214` could only ever answer 502.  The
+# rule-24 rows, the DNS table and the `asked_unix` provenance were all correct; the socket
+# behind them was unreachable, which no eval can see and only a request to the URL can.
+# The page renders no secret (the token is read from `/proc` at ask time and never
+# printed), so the row's ACL is the gate.  `magnitude.int` stays the inference proxy's
 # name, which is what the agent dials — the page is `magnitude-status.int`, a second row
-# in `common/int-dns.nix` (rule 14), because repointing an inference name at a render
-# loopback would take down the box's main job.
+# in `common/int-dns.nix` (rule 14), because repointing an inference name at a monitor
+# would take down the box's main job.
 {
   config,
   lib,
@@ -63,6 +69,12 @@
 in {
   options.services.magnitude-monitor = {
     enable = lib.mkEnableOption "the Magnitude residency & speed page";
+
+    bind = lib.mkOption {
+      type = lib.types.str;
+      default = "0.0.0.0";
+      description = "Address the page listens on — routable from the front door, which holds the gate.";
+    };
 
     port = lib.mkOption {
       type = lib.types.port;
@@ -160,6 +172,8 @@ in {
           ExecStart = lib.concatStringsSep " " [
             "${monitor}/bin/magnitude-monitor"
             "--serve"
+            "--bind"
+            cfg.bind
             "--state"
             "/var/lib/magnitude-monitor/snapshot.json"
             "--log"
