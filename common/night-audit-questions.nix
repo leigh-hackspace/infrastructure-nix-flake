@@ -147,12 +147,12 @@
 
   questionUrls = map (q: q.url) questions;
 
-  # The model, as a **menu key** — `services2/qwen4-35b-a3b-balanced`, the qwen4 quality row: services2's
-  # CUDA/sm_86 engine answers `qwen4-35b-a3b-compact` at 262,144 context (`https://llm.int…/v1/models`
+  # The model, as a **menu key** — `services2/qwen3.8-flash-next-q2_0`, the 180B at 2-bit on the
+  # RTX 3060: services2's CUDA/sm_86 engine answers it at 262,144 context (`https://llm.int…/v1/models`
   # → 200 unkeyed on the LAN; its public twin `llm.leighhack.org` answers 401 without the key, so the
-  # `*.int` row is the only one this pass can dial at all), while the same family on
-  # services4 is `iq1s` at 8,192 and ~3.8 tok/s, and the same string on aibox is the `ultra` pack.
-  # So the box half is the whole of the choice, and it is the reason this is not a model id:
+  # `*.int` row is the only one this pass can dial at all), while the *same pack id* on services3 is a
+  # different box, a Pascal card and 24.0 tok/s. So the box half is the whole of the choice, and it is
+  # the reason this is not a model id:
   # `common/llm-plans.nix`'s header says “**Never a model id** … The one exception is `pack` … it
   # is the *join key* the box's own pack file uses”, and `common/check-llm-plans.nix` refuses a
   # row whose pack is not in that file — the assertion `machines/gw/llm-hub.nix` already carries
@@ -160,12 +160,18 @@
   # hand-copied id `docs/pi-agent-models.md` records as deleted; the id itself stays the engine's
   # to state, and the hub translates the key into a card switch before it forwards.
   #
+  # **Moved 2026-12-10** from `services2/qwen4-35b-a3b-balanced`, which was one of the six rows
+  # taken off the menu that day (`common/llm-plans.nix`'s "What the menu carries today"): this key
+  # is asserted against `plans.order` below, so a parked row is an evaluation failure rather than a
+  # 03:19 404 — which is exactly the trap the check exists for, and the reason the key had to move
+  # with the table rather than stay describing the box's old quality row.
+  #
   # Bound in the `let` (not the result attrset) so the `assert` below can name it — a sibling
   # attribute is not in scope inside its own attrset — and the key is checked against `plans.order`
   # rather than trusted: a rename in `common/llm-plans.nix` fails the evaluation here, not the
   # 03:19 pass, where the change gate would report a narrative that never happened as "nothing
   # moved".
-  modelKey = "services2/qwen4-35b-a3b-balanced";
+  modelKey = "services2/qwen3.8-flash-next-q2_0";
 
   hubId = "llm-hub";
 in {

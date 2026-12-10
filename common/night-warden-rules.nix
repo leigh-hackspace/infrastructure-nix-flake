@@ -97,7 +97,13 @@
   smartUrl = "http://${hosts.${hostname}}:9633/metrics";
   hubUrl = "https://llm.int.leighhack.org/v1/models";
 
-  rules = [
+  # The rule list, minus any rule this box's tables cannot answer. The filter is what makes the
+  # `llm/undeclared` row's own `note` true: it is emitted **only** for a box with a plan row, so a
+  # box whose menu row was parked on 2026-12-10 (`common/llm-plans.nix`) does not grow a rule that
+  # could only ever answer `ok` — which is exactly what `./check-warden-rules.nix`'s `emptySource`
+  # check refuses. Before 2026-12-10 the note described an intention and the list was unconditional;
+  # services4 losing its row is the first state where the two could disagree.
+  rules = builtins.filter (r: r.id != "llm/undeclared" || declaredModels != []) [
     {
       id = "self/passAgeS";
       family = "self";

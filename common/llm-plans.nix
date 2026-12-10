@@ -12,9 +12,36 @@
 # services2 at 262144 tokens and on services3 at 131072 (measured 2026-11-28,
 # `docs/llm-hub.md` §1), `qwen4-35b-a3b-iq1s` answers 8192 on services4, and services3's
 # Q2_0 row was raised from 131072 to 262144 on 2026-12-10 (`machines/services3/README.md`). So a menu keyed by model cannot state which window you get, and a client
-# cannot ask. Keying by box and rendering `services2/qwen3.8-flash-next-coder-iq1m` makes
-# every row unambiguous by construction, and it is the same key the state file already
-# uses for the same reason.
+# cannot ask. Keying by box and rendering `services2/qwen3.8-flash-next-q2_0` makes every row
+# unambiguous by construction — and the two live `q2_0` rows are the proof: one pack id, one
+# engine, one model, two boxes, and a bare name is a 404 naming both. It is the same key the
+# state file already uses for the same reason.
+#
+# ## What the menu carries today (2026-12-10), and where the rest is
+#
+# Three rows: `services2/qwen3.8-flash-next-q2_0`, `services3/qwen3.8-flash-next-q2_0` and
+# `aibox/qwen3.8-flash-next-iq2xs`. The other six (`services2/qwen4-35b-a3b-nvfp4`,
+# `services2/inkling-2-mini`, `services2/qwen3.8-flash-next-coder-iq1m`,
+# `services2/qwen4-35b-a3b-balanced`, `aibox/qwen4-35b-a3b-ultra`,
+# `services4/qwen4-35b-a3b-iq1s`) were taken off on 2026-12-10 at the operator's request —
+# **not** because a measurement invalidated them, so nothing here says they are bad. The rows
+# are deleted, not parked as a `parked = true` half-row, because
+# `common/check-llm-plans.nix` refuses an `order` that omits a `combos` key (two rows with one
+# qualified id, or a row no scan order reaches, are the same bug) and the alternative was a new
+# flag in the guard for a state nobody had to invent. The full text of every parked row — its
+# `note`, its measured `loadMs`, the comments that say which module owns the sizing — is in
+# `git show d2fcb03 -- common/llm-plans.nix`, and re-enabling one is that row pasted back into
+# both `order` and `combos`.
+#
+# Parking a row does **not** stop the box serving its pack. Each box's engine still answers
+# `/v1/models` for whatever it is resident on, so a displaced boot pack now lands on the menu's
+# *unplanned* half (`aibox/qwen4-35b-a3b-ultra`, `services2-magnitude/hf:…`,
+# `services4/qwen4-35b-a3b-iq1s`) as `state: "unplanned — offered by no row, not routable"` —
+# §8's outer join refusing to under-report, and `docs/llm-hub.md` §8 carries the client-visible
+# consequence. Two guards moved with the rows, because both read this table rather than a copy:
+# `common/night-audit-questions.nix`'s `modelKey` had to name a surviving row (its own check
+# refuses a key `order` does not carry), and `common/night-warden-rules.nix`'s `llm/undeclared`
+# rule is now emitted only for a box with a row, which is what its `note` always claimed.
 #
 # ## The router makes no decisions, so this file holds none
 #
@@ -56,113 +83,28 @@ let
   # Menu order, left to right. A scan order for a person, not a preference — nothing reads
   # this list to choose.
   order = [
-    # The default first: it is what boot starts (`machines/services2/magnitude.nix`), and a
-    # person scanning the menu should meet the row their agent is already on.
-    "services2/qwen4-35b-a3b-nvfp4"
-    "services2/inkling-2-mini"
-    "services2/qwen3.8-flash-next-coder-iq1m"
-    "services2/qwen4-35b-a3b-balanced"
     # The same pack id as the row below it, on a different card — the collision §8 of
     # `docs/llm-hub.md` is built on, in its newest pair: asking the router for a bare
-    # `qwen3.8-flash-next-q2_0` is now a 404 naming both boxes, and `<box>/<pack>` is the only
+    # `qwen3.8-flash-next-q2_0` is a 404 naming both boxes, and `<box>/<pack>` is the only
     # way to name one. Listed next to its twin so the pair is visible on the page.
     "services2/qwen3.8-flash-next-q2_0"
     "services3/qwen3.8-flash-next-q2_0"
-    "aibox/qwen4-35b-a3b-ultra"
     "aibox/qwen3.8-flash-next-iq2xs"
-    "services4/qwen4-35b-a3b-iq1s"
   ];
 
   combos = {
-    # ── services2, the RTX 3060: one card, five packs, switched on request ─────────────
+    # ── services2, the RTX 3060 ─────────────────────────────────────────────────────────
     #
-    # Two of the fleet's boxes are switchable now, and for the same reason: one card, two
-    # packs that each want all of it. services2's Coder pack and Inkling's SQ-10 pack each
-    # want the whole 12 GiB (measured 2026-11-30 with an ad-hoc CUDA build of
-    # `strata-inkling` at the `strata-inkling` input: SQ-10 loads all 3,072 experts into
-    # VRAM in ~1.8 s, trunk 1.87 GB, 1,814 MiB free afterwards, and decodes 56–79 tok/s
-    # against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
+    # The box's controller still declares five packs (`machines/services2/llm-node-packs.nix`:
+    # the NVFP4 Magnitude row, Inkling's SQ-10, the 1-bit Coder pack, Balanced and this one),
+    # and `llm-node ensure` can still move the card to any of them — only one of them is on the
+    # menu as of 2026-12-10. That is not the box's shape changing: two of the fleet's boxes are
+    # switchable, and for the same reason — one card, packs that each want all of it. services2's
+    # Coder pack and Inkling's SQ-10 pack each want the whole 12 GiB (measured 2026-11-30 with an
+    # ad-hoc CUDA build of `strata-inkling` at the `strata-inkling` input: SQ-10 loads all 3,072
+    # experts into VRAM in ~1.8 s, trunk 1.87 GB, 1,814 MiB free afterwards, and decodes 56–79
+    # tok/s against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
     # want the whole iGPU and most of its 59 GiB of RAM (2026-12-05, `machines/aibox/STRATA.md`).
-
-    # **The box's inference default since 2026-12-08: Magnitude, not the strata engines.**
-    # A second engine that spreads the model across VRAM, RAM and SSD and predicts the experts
-    # it will need next; measured on this card (`machines/services2/STRATA.md`): prefill ~1,340
-    # at a 4.5K prompt and ~1,370 at 25K (against 305), decode 23-43 (a wash), a 150K prompt
-    # read in 216 s, and a growing conversation re-read in 0.8 s. The pack is the vendor's own
-    # NVFP4 build, so its quality table is not Balanced's — that comparison is the argument
-    # `STRATA.md` still owes, not something this table may claim.
-    #
-    # Switchable, and by the box's own controller: this is a pack *provided by* a unit
-    # (`machines/services2/llm-node.nix`), so `llm-node ensure qwen4-35b-a3b-nvfp4` starts
-    # `magnitude.service`, and the other three packs on this card each stop it before they
-    # take the GPU — one owner at a time, from either direction.
-    "services2/qwen4-35b-a3b-nvfp4" = {
-      box = "services2";
-      # The box's own name for the row, and the authority is its pack file
-      # (`machines/services2/llm-node-packs.nix`) — a pack id must not contain `/`, because
-      # the qualified menu id is `<box>/<pack>` and the router splits it once.
-      pack = "qwen4-35b-a3b-nvfp4";
-      # The card this row's facts come from (`common/llm-hub-endpoints.nix`): the box now
-      # answers twice, and this row's engine is not the strata controller's menu.
-      card = "services2-magnitude";
-      # …and the engine's own name for the same model, because Magnitude calls it after the
-      # GGUF it read: `hf:<owner>/<repo>/<path>.gguf`. This is the second join key
-      # (`plan.rs::Combo::model_id`) and never a claim about what is loaded — a value that
-      # does not match shows as `absent` on the next pass.
-      modelId = "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf";
-      title = "Qwen4-35B-A3B (NVFP4) on the RTX 3060 — Magnitude, tiers across VRAM, RAM and SSD";
-      note = "Magnitude 0.3.24 (pinned) since 2026-12-10; RAM tier full (`host_slots=256`) with the SSD out of decode (`req_ssd_bytes_request_total=0`, `drive_busy_fraction=0.000`); prefill ~1,300 tok/s on a short prompt and ~1,040 at 57K, decode 24-28 at 900 tokens, and **no cross-request prefix cache on CUDA** so every turn is cold-priced by length (`machines/services2/magnitude.nix`); `/props` is 403, so the window is read from `context_length` and thinking from `reasoning.default_enabled` (`crates/common-rs/llm`)";
-      switchable = true;
-      via = "magnitude.int.leighhack.org";
-      # The unit's own start: ~45 GB read from SSD, kernels compiled and tuned on the first
-      # start after an update, then the model pinned. Measured 2026-12-08: ~2 min warm.
-      loadMs = 180000;
-    };
-
-    "services2/inkling-2-mini" = {
-      box = "services2";
-      pack = "inkling-2-mini";
-      # The name a human reads; the qualified id above is the machine's name for it.
-      title = "Inkling 2 Mini (SQ-10) — Thinking Machines 26.4B looped MoE";
-      note = "Inkling on the RTX 3060; `machines/services2/llm-node.nix`";
-      switchable = true;
-      via = "strata.int.leighhack.org";
-      # Measured 2026-11-30: experts 1.46 s + trunk 0.33 s to a loaded engine.
-      loadMs = 2000;
-    };
-
-    "services2/qwen3.8-flash-next-coder-iq1m" = {
-      box = "services2";
-      pack = "qwen3.8-flash-next-coder-iq1m";
-      title = "Qwen3.8-Flash-Next Coder (IQ1_M) — the coding engine";
-      # The row pi and the Slack bot dial today (`common/llm-endpoints.nix`, first in
-      # `agentOrder`), now also reachable by name through the router.
-      note = "CUDA 13 / sm_86, the tuned engine; `machines/services2/strata.nix`";
-      switchable = true;
-      via = "strata.int.leighhack.org";
-      # `machines/services2/strata.nix`: 55 s to `ready:` after a unit start on this box.
-      # Not the "~3 minutes" in `strata-package.nix`'s prose, which is the full pack
-      # preparation path rather than a service start.
-      loadMs = 55000;
-    };
-
-    # The quality row on the same card, and the box's boot pack since 2026-12-08. Upstream names
-    # Balanced the 24 GB pack and this is a 12 GB card: the engine pins 10.09 GiB of the experts
-    # in RAM and keeps 8.11 GiB in VRAM, so it runs, at a measured cost — decode 26.5-28.5 tok/s
-    # against Compact's 63-68, prefill 305-310 against ~1,100 (`machines/services2/STRATA.md`).
-    # What it buys is the number that predicts a re-derived belief: it "changes a sure word" in
-    # 0.13 % of cases against Compact's 3.69 %.
-    "services2/qwen4-35b-a3b-balanced" = {
-      box = "services2";
-      pack = "qwen4-35b-a3b-balanced";
-      title = "Qwen4-35B-A3B (Balanced) on the RTX 3060 — quality row, experts tiered into RAM";
-      note = "CUDA 13 / sm_86, strata-q4-lite; 18.20 GiB of experts, 8.11 GiB on the card and 10.09 GiB pinned in RAM, PLE 10.7 GiB locked — ~21 GiB of this box's 30.7 GiB. Decode 26.5-28.5 tok/s, prefill 305-310 tok/s, **65536** context (Compact reaches 262144 by keeping its experts on the card; this row cannot). 96.788 % next-token agreement, 0.13 % sure-word changes.";
-      switchable = true;
-      via = "strata.int.leighhack.org";
-      # Cold start measured 2026-12-08: 18.20 GiB of experts read and tiered, then the 10.7 GiB
-      # PLE table locked; `/health` answered at ~2.5 min. A wait, not a promise.
-      loadMs = 240000;
-    };
 
     # **The same pack on the small-RAM box, and the row that proves the file tier is a real
     # option.** services3 (below) holds this model's whole 31.6 GiB arena in RAM because it has
@@ -222,20 +164,12 @@ let
       loadMs = 0;
     };
 
-    "aibox/qwen4-35b-a3b-ultra" = {
-      box = "aibox";
-      pack = "qwen4-35b-a3b-ultra";
-      title = "Qwen4-35B-A3B (Ultra) on the Radeon iGPU";
-      # The pack id is the menu's join key, not a claim about the model: since 2026-12-05
-      # the box serves Strata's Qwen4 engine (strata-q4-lite, the `.strata` Ultra pack +
-      # PLE Q8_0 + MTP) as its boot pack, beside the 125B flash-next pack it served until
-      # then — one card, two packs, moved on request (`machines/aibox/llm-node.nix`).
-      note = "Qwen4 via Strata's strata-q4-lite, HIP / gfx1030; the box's boot pack; `machines/aibox/strata.nix`";
-      switchable = true;
-      via = "strata2.int.leighhack.org";
-      loadMs = 15000;
-    };
-
+    # aibox keeps its controller (`machines/aibox/llm-node-packs.nix` declares two packs), so
+    # this row stays `switchable = true` even though the menu no longer names the other one: the
+    # flag is the box's shape, and `llm-node ensure` can still move the card. The pack the box
+    # *boots* on (`qwen4-35b-a3b-ultra`) is off the menu since 2026-12-10, so until something
+    # dials this row the card reports Ultra and the menu's unplanned half lists it — see the
+    # header, and `machines/aibox/STRATA.md` for which pack is the unit and which the child.
     "aibox/qwen3.8-flash-next-iq2xs" = {
       box = "aibox";
       pack = "qwen3.8-flash-next-iq2xs";
@@ -246,30 +180,6 @@ let
       # 23 s measured to a healthy endpoint on 2026-12-05 (the compat receipt, STRATA.md);
       # the bound carries the first-start-after-a-bump GEMM warm on top.
       loadMs = 45000;
-    };
-
-    # The CPU-only card, listed so its measured window reaches a client instead of being
-    # reported as `unplanned — not routable` with no `meta` at all (which is what left
-    # `services4/qwen4-35b-a3b-iq1s` reading as `contextWindow: null` in pi's file).
-    #
-    # `switchable = false` is the guard's rule, not a preference: services4 has no
-    # `./llm-node-packs.nix`, so it has no controller and nothing to switch. Its engine is
-    # a unit, its `--ctx-size 8192` is the only context it ever sets, and `docs/llm-hub.md`
-    # §1 measured both of its sources agreeing — so the row's window is the engine's own,
-    # reported live on every pass, with no memory and no declaration involved.
-    #
-    # Being on the menu is not being chosen. `common/llm-endpoints.nix` keeps this box out
-    # of `agentOrder` because ~3.8 tok/s on 12 AVX2 threads is not what a bot should land
-    # on while a 3060 and a 1080 Ti answer; a person who types `services4/…` has made the
-    # choice the router's whole no-decisions rule defers to.
-    "services4/qwen4-35b-a3b-iq1s" = {
-      box = "services4";
-      pack = "qwen4-35b-a3b-iq1s";
-      title = "Qwen4-35B-A3B (IQ1_S) on services4 — CPU only";
-      note = "No GPU (`--n-gpu-layers 0`): ~56B total params, ~3.8B active, decoding on AVX2-only Haswell-E at ~3.8 tok/s; `machines/services4/llm-qwen4.nix`";
-      switchable = false;
-      via = "qwen4.int.leighhack.org";
-      loadMs = 0;
     };
   };
 in {
@@ -283,8 +193,9 @@ in {
       map (key: {
         inherit key;
         box = combos.${key}.box;
-        # Empty for every row whose box answers on one endpoint; services2's Magnitude row
-        # names its own card because that box now has two engines.
+        # Empty for every row whose box answers on one endpoint; a Magnitude row would name
+        # its own card because that box has two engines (`plan.rs::Combo::card`), and no live
+        # row needs it since 2026-12-10.
         card = combos.${key}.card or "";
         addr = HOSTS.${combos.${key}.box} or combos.${key}.box;
         pack = combos.${key}.pack;
