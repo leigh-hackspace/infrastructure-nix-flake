@@ -8,11 +8,13 @@
 #
 # ## The join, and why the row is keyed by box
 #
-# `qwen3.8-flash-next-coder-iq1m` is not a name with one answer: it answers on services2 at
-# 262144 tokens and on services3 at 131072 (measured 2026-11-28, `docs/llm-hub.md` §1). So a
-# menu keyed by model cannot state which window you get, and a client cannot ask. Keying by
-# box and rendering `services2/qwen3.8-flash-next-coder-iq1m` makes every row unambiguous by
-# construction, and it is the same key the state file already uses for the same reason.
+# A pack name is not a name with one answer: `qwen3.8-flash-next-coder-iq1m` answered on
+# services2 at 262144 tokens and on services3 at 131072 (measured 2026-11-28,
+# `docs/llm-hub.md` §1), and the two boxes still disagree about the window for every pack
+# they share. So a menu keyed by model cannot state which window you get, and a client
+# cannot ask. Keying by box and rendering `services2/qwen3.8-flash-next-coder-iq1m` makes
+# every row unambiguous by construction, and it is the same key the state file already
+# uses for the same reason.
 #
 # ## The router makes no decisions, so this file holds none
 #
@@ -60,7 +62,7 @@ let
     "services2/inkling-2-mini"
     "services2/qwen3.8-flash-next-coder-iq1m"
     "services2/qwen4-35b-a3b-balanced"
-    "services3/qwen3.8-flash-next-coder-iq1m"
+    "services3/qwen3.8-flash-next-q2_0"
     "aibox/qwen4-35b-a3b-ultra"
     "aibox/qwen3.8-flash-next-iq2xs"
     "services4/qwen4-35b-a3b-iq1s"
@@ -159,11 +161,27 @@ let
 
     # ── the boxes that hold one pack: nothing to switch, so nothing to wait for ────────
 
-    "services3/qwen3.8-flash-next-coder-iq1m" = {
+    # The network's big-model row on an NVIDIA card, and the only menu entry that serves the
+    # full 180B Qwen3.8-Flash-Next at 2-bit. services3 took it from Coder IQ1_M on 2026-12-10:
+    # the 1-bit pack's 23.4 GiB arena was sized for this box's old `mem=30G` cap, and with the
+    # cap off (`machines/services3/bad-ram.nix`'s `cap = null`, 39 GiB live) the 2-bit pack both
+    # fits and wins — measured on this card, same engine derivation: decode 27.1 tok/s against
+    # 17.6-21, prefill 493 at 73,534 tokens against 507 at 77,612, needle HIT at 23,512 and
+    # 73,534. `machines/services3/strata.nix` owns the sizing, the two margins and the
+    # Magnitude refusal that rules out the other engine for this card.
+    #
+    # **Not switchable, and that is the box's shape, not a preference:** services3 has no
+    # `./llm-node-packs.nix` and therefore no controller, so there is nothing to move the card
+    # to and `common/check-llm-plans.nix`'s rule (`switchable` is a property of the box) decides
+    # the flag. A second pack here would need the controller services2 and aibox run — and both
+    # packs want all 11 GiB, so "offer both" would mean "move the card".
+    "services3/qwen3.8-flash-next-q2_0" = {
       box = "services3";
-      pack = "qwen3.8-flash-next-coder-iq1m";
-      title = "Qwen3.8-Flash-Next Coder (IQ1_M) on the GTX 1080 Ti";
-      note = "CUDA 12.8 / sm_61 (Pascal), the same pack as services2, slower; `machines/services3/strata.nix`";
+      # Must equal the engine's `model_name` in `machines/services3/strata.nix`, because that is
+      # what the engine lists in `/v1/models` and `plan.rs` joins on it.
+      pack = "qwen3.8-flash-next-q2_0";
+      title = "Qwen3.8-Flash-Next (Q2_0, 180B) on the GTX 1080 Ti";
+      note = "CUDA 12.8 / sm_61 (Pascal), the full model at 2-bit — not the 1-bit Coder fine-tune; 31.6 GiB of experts, 4.6 GiB on the card, 30.2 GiB resident in RAM (N of N lendable slots, so nothing reads the NVMe mid-prompt), 131072 context verified at 73,534 tokens; decode 27.1 tok/s, prefill 493; `machines/services3/strata.nix`";
       switchable = false;
       via = "strata3.int.leighhack.org";
       loadMs = 0;

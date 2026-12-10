@@ -1,6 +1,6 @@
 # services3
 
-The sixth configuration in this flake and the fourth deployable box. **On the bench, on Wi-Fi, and since 2026-11-21 the network's third Strata engine** — Qwen3.8-Flash-Next Coder on the GTX 1080 Ti, `strata3.int.leighhack.org`. It was llama.cpp (Vulkan) from 2026-11-12 to that day; one GPU cannot serve two engines, so `./llama.nix` is parked and its measurements are kept below under "History".
+The sixth configuration in this flake and the fourth deployable box. **On the bench, on Wi-Fi, and since 2026-11-21 the network's third Strata engine** — and since **2026-12-10** it serves the **full 180B Qwen3.8-Flash-Next at Q2_0** on the GTX 1080 Ti, `strata3.int.leighhack.org`. It was llama.cpp (Vulkan) from 2026-11-12 to 2026-11-21; one GPU cannot serve two engines, so `./llama.nix` is parked and its measurements are kept below under "History". It served the 1-bit **Coder IQ1_M** pack from 2026-11-21 to 2026-12-10, and [2026-12-10: the full 2-bit model](#2026-12-10-the-full-2-bit-model) owns why that changed and what it measured.
 
 This file owns the measured hardware, the two things that make the box different from the other services boxes, the engine's sizing on *this* card, the move to VLAN 225, and what was deliberately left behind when it came off its previous fleet.
 
@@ -10,7 +10,7 @@ Nothing here is a guess unless it says it is. Everything under "Measured" was re
 
 | | |
 | --- | --- |
-| Board / CPU | ASUS Z170 PRO GAMING, i7-6700 (Skylake 4c/8t, `kvm-intel`), **40 GiB RAM** — `MemTotal: 41999736 kB`, measured 2026-11-21. Earlier versions of this file (and of ./hardware-configuration.nix) said 16 GiB, which is how the box arrived and was never re-measured; the difference is what makes the Coder pack fit. **Since 2026-11-25 the box reports ~29.5 GiB, not 40**: `./bad-ram.nix` caps usable RAM with `mem=30G` to exclude the proven-bad DIMM_A2's fault window, so 40 GiB is the *installed* capacity and every `MemTotal` in this file from before that date is an uncapped one |
+| Board / CPU | ASUS Z170 PRO GAMING, i7-6700 (Skylake 4c/8t, `kvm-intel`), **40 GiB RAM** — `MemTotal: 41999736 kB`, measured 2026-11-21. Earlier versions of this file (and of ./hardware-configuration.nix) said 16 GiB, which is how the box arrived and was never re-measured; the difference is what makes the big pack fit. **`mem=30G` is off**: `./bad-ram.nix`'s `cap` defaults to `null`, so the box reports what its DIMMs give — `MemTotal: 40998676 kB` (**39.09 GiB**), re-read 2026-12-10, with the 272 measured-bad pages reserved by the patched kernel (the `services3-bad-ram: reserved 272 measured-bad pages` line in `journalctl -k -b`). So every `MemTotal` in this file written between 2026-11-25 and 2026-12-10 (~28.46–29.5 GiB) is a capped one and is history, and the 2026-11-21 figure above is an uncapped one that is 1 GiB off the modern read for the reason row 14 gives |
 | RAM / DIMMs | **40 GiB of a 64 GiB board maximum, on four slots, all four full** — `sudo dmidecode -t memory` 2026-11-22: `Maximum Capacity: 64 GiB`, two `Kingston KHX2400C12D4/4GX` **4 GiB** DDR4-2400 and two `Kingston KTP9W1-MIE` **16 GiB** (all four seated, `MemTotal: 40999748 kB` read today. The Board/CPU row above records `41999736 kB` on 2026-11-21, which is **above** what 40 GiB of DIMMs can report once the kernel and firmware take their reservation, so that older figure is the suspect one — 1 GiB apart, two reads, and the open item says which is which (unless a stick was changed on the bench between the two and nobody wrote it down). So **64 GiB is a purchase, not a rearrangement**: the slots are full and the headroom is two new 16 GiB sticks, with the two 4 GiB ones as what gets thrown away. `dmidecode` is in `common/tools.nix`, so this is one command on any box, not a guess. The sibling box cannot take RAM at all — `machines/services2/STRATA.md` and `docs/follow-ups.md` read its board as *two* slots, both filled with 16 GiB DDR4-3200 (M378A2K43DB1-CVF) at 2933, max 128 GiB, so its own headroom is a 2×32 swap. And its RAM must not be robbed for this one: `setup.py`'s `low_ram_needed` verdict and the KV trade are what make the Coder pack fit there at all. **Closed 2026-11-25, and the stick set is not what this row says**: `dmidecode` reads A1/B1 as Corsair `CMK16GX4M4A2800C16` 4 GiB (the 4 GiB pair was swapped on the bench), and **DIMM_A2 (`49216745`) is the proven-bad part — removed, manually tested, and now back in the box** under the `mem=30G` cap (`./bad-ram.nix`; B2 `54896945` and the 4 GiB pair are good). So this row's "four slots, all four full" stands again, but the capacity is trimmed on purpose |
 | GPU | **exactly one, and it is a GTX 1080 Ti (GP102/Pascal on `01:00.0`** (+ its HDMI audio function `01:00.1`), driven by this flake on `nvidia 580.178.04` — ./nvidia.nix. Re-measured 2026-11-12 because "why is the 1060 missing?" was asked: `lspci -nn -d 10de:` lists those two functions and nothing else, NVML reports `GPU 0` only with `/dev/nvidia0` the sole card node, and `llama-server --list-devices` prints one line. **There is no second GPU in this box.** The network's GTX 1060 lived in **aibox** and was physically removed on 2026-09-02 (its llama.cpp verdicts were negative; the write-up is in git history) |
 | No iGPU either | `lspci -nn \| grep -ciE 'intel.*(vga\|display\|3d)'` = **0** — the i7-6700's HD Graphics 530 has no display function on this bus (disabled in the firmware), which is why `vulkaninfo` shows the NVIDIA ICD and Mesa's `llvmpipe` and nothing in between. An earlier version of this file and of ./llama.nix asserted the iGPU was a second Vulkan device; it had never been measured |
@@ -28,11 +28,11 @@ Nothing here is a guess unless it says it is. Everything under "Measured" was re
 
 ## What it runs
 
-**Strata** — `./strata.nix` (service + engine flags) and `./strata-package.nix` (the CUDA 12.8 / sm_61 build), serving the **Coder IQ1_M** pack on the GTX 1080 Ti at `10.3.1.22:8080`, behind the door name `strata3.int.leighhack.org`. It is the network's third Strata instance and the same model file services2 serves. The sizing, the VRAM budget, the exact flags and the hand-run pack preparation are in `./strata.nix`'s header; `docs/services.md` has the contract table and the four checks that answer something.
+**Strata** — `./strata.nix` (service + engine flags) and `./strata-package.nix` (the CUDA 12.8 / sm_61 build), serving **Qwen3.8-Flash-Next Q2_0 — the full 180B model at 2-bit** — on the GTX 1080 Ti at `10.3.1.22:8080`, behind the door name `strata3.int.leighhack.org`. It is the network's third Strata instance and, since 2026-12-10, the only one serving this model at this tier: services2 still serves the 1-bit Coder fine-tune and aibox the IQ2_XS one. The sizing, the VRAM budget, the exact flags and the hand-run pack preparation are in `./strata.nix`'s header; `docs/services.md` has the contract table and the four checks that answer something.
 
 Nothing else on this box competes for the card or the RAM. `common/base.nix` and the shared `commonModules` (sops, podman, crane args, build delegation to aibox, the NAS client with no exports declared, the tool set, the users) are unchanged from every services box, `common/exporters.nix` puts `node`/`systemd`/`smartctl` on `:9100`/`:9558`/`:9633`, and `programs.pi-agent.enable` is config plus a timer. The `llama-server` unit that used to be the box's job is gone from the module list and `./llama.nix` begins with its PARKED notice.
 
-What this box pays for itself now, and why it matters more here than elsewhere: since 2026-11-23 nothing delegates (`common/nix-gc.nix`'s header), so every build is local — 8 threads of Skylake, and a Wi-Fi dongle as the only uplink, so a compile is work done by the machine that is also carrying its own ssh, and a CUDA engine build is exactly that kind of compile (nvcc, ~30 minutes of device code). Before that date the build went to aibox and only the delta crossed the dongle; now the whole compile happens here, so **budget it**: a `strata` input bump or a nixpkgs bump on this box is a window, not a `just switch`, and `systemctl stop strata` first (its ~23 GiB of resident experts is RAM a compile wants and nothing caps this box's `nix-daemon`). Substitution is unaffected, so a config-only switch still costs what it always did.
+What this box pays for itself now, and why it matters more here than elsewhere: since 2026-11-23 nothing delegates (`common/nix-gc.nix`'s header), so every build is local — 8 threads of Skylake, and a Wi-Fi dongle as the only uplink, so a compile is work done by the machine that is also carrying its own ssh, and a CUDA engine build is exactly that kind of compile (nvcc, ~30 minutes of device code). Before that date the build went to aibox and only the delta crossed the dongle; now the whole compile happens here, so **budget it**: a `strata` input bump or a nixpkgs bump on this box is a window, not a `just switch`, and `systemctl stop strata` first (its ~31.6 GiB of resident experts is RAM a compile wants and nothing caps this box's `nix-daemon`). Substitution is unaffected, so a config-only switch still costs what it always did.
 
 ## The two things that make it different from the other services boxes
 
@@ -94,6 +94,53 @@ because the box's previous flake declared that account and this one did not, and
 
   <numbers> && sudo nix-collect-garbage -d`. That destroys the rollback path to the
   folding configuration, so it is a decision, not housekeeping.
+
+## 2026-12-10: the full 2-bit model — Q2_0 replaces Coder IQ1_M
+
+The box now serves **Qwen3.8-Flash-Next Q2_0** — the full 180B model at 2 bits, 61.9 GiB across two shards — instead of the 1-bit **Coder IQ1_M** fine-tune it served since 2026-11-21. The menu row is `services3/qwen3.8-flash-next-q2_0` and the model id the engine reports is that exact string, because `common/llm-plans.nix`'s `pack` is the join key `crates/llm-hub/src/plan.rs` matches against `/v1/models`.
+
+**Why now, in one sentence: the 1-bit pack was sized for a RAM cap this box no longer runs under.** `./strata.nix`'s own first version wrote that the Coder arena's 23.4 GiB "is the only pack that leaves ~10 GB for the OS on this machine — the full model's Q2_0 arena is 34 GiB and does not fit beside anything". That was true under `mem=30G`. With `./bad-ram.nix`'s `cap = null` and the 272 measured-bad pages reserved by the patched kernel, the box reports **39 GiB live**, so the 31.6 GiB arena fits and the ranking inverted.
+
+Measured on this card the same day, same engine derivation (`.#strata-cuda12`), same `STRATA_DENSE_F32=1` and `--spec 4 --spec-min-p 0.5`:
+
+| | **Q2_0 (deployed)** | Coder IQ1_M (before) | aibox IQ2_XS 125B |
+| --- | ---: | ---: | ---: |
+| decode | **27.1 tok/s** | 17.6–21 | 9.4–9.6 |
+| prefill, 4.7K | 502 tok/s | 464–471 | 82.5 cold |
+| prefill, 73K | **493** (73,534 tok / 149 s) | 507 at 77,612 | ~46 |
+| needle, 23,512 / 73,534 | **HIT / HIT** | HIT at 77,612 | — |
+| "two rivers of Zurich" | `Limmat, Sihl` ✓ | — | — |
+| load to `ready:` | ~50 s | ~55 s | 23 s |
+| RAM at rest | 35 GiB used, **4.0 GiB available** | 29 GiB used | ~50 GiB |
+| VRAM | 10,859 / 11,264 MiB | 10,879 / 11,264 | — (GTT) |
+| context | **131072, verified at 73,534** | 131072 | 131072 |
+
+So this is **not** a quality-for-speed trade — it is the better model *and* the faster one on this card: +30 % decode, prefill within 3 %, and the fleet's fastest big-model prefill and decode as measured on their own boxes (aibox's row is a different card, so the two columns are not an A/B).
+
+**The SSD-overflow hypothesis, measured and set aside.** The expectation was that a model this size would stream its overflowed experts off the NVMe, Magnitude-style, and that this box's fast PC601 would make that viable. The engine's own sizing says it does not happen at all:
+
+```
+strata: prefill plan inputs: 31.6 GiB experts, 4.6 GiB in the GPU caches,
+                           30.2 GiB RAM copy (2513 lend slots kept), file tier 0.0 GiB
+strata: FileExpertSource: 2513 of the prompt path's 2513 lendable slots keep their experts in RAM too
+```
+
+N of N — the same top-of-ladder state the Coder pack always reached here. The **first** request faults the resident arena in from disk (`the OS read 69182.7 MB from storage (1573 major faults)`) and **every request after it** reads `0.0 MB of expert reads; 0 major faults`. What makes a 180B model viable on an 11 GB card is the **RAM**, not the SSD; the drive only matters at first touch. Re-verify with `sudo grep -a 'lendable slots' /var/lib/strata/strata.log | tail -1` and the `prefill plan inputs` line beside it.
+
+**Why Magnitude was not the answer** (the engine built for exactly this shape, and now running on services2): it refuses this card by design. Measured 2026-12-10 on this box with the driver shim in place — the `libcuda.so.1` in `~/.magnitude/releases/…/runtime/` trick from `machines/services2/magnitude.nix`, without which the engine silently runs on CPU — `magnitude hardware` answers:
+
+```
+GPU unavailable: unsupported device: NVIDIA GeForce GTX 1080 Ti:
+  compute capability 6.1 is below the sm_80 emission floor
+```
+
+and `magnitude devices list` says `No devices detected` on a box whose Vulkan ICD enumerates the card as device 0 — its Vulkan backend does not claim NVIDIA devices, and its CUDA floor is Ampere by design (bf16 kernels), not by omission. Upstream issue #191 (sm_60/61/70 builds) is open and unreleased, so no version pin fixes it. Strata's `sm_61` CUDA build is therefore the only engine that puts a big model on this card today. Re-verify with: install the CLI (`curl -fsSL https://magnitude.dev/install.sh | sh`), apply the shim, run `magnitude hardware` — ten minutes, and it is the gate to re-check after any Magnitude release.
+
+**The two margins, and the one line to widen each.** RAM: 4.0 GiB available against the engine's own `memory guard: … floor 2560 MiB` — ~1.4 GiB of real slack, the tightest number here, and acceptable only because nothing else on this box wants GBs (aibox's OOM history is the counter-example). VRAM: `646 MiB of VRAM free with everything loaded`, with the 12-token verify window capturing at **546 MiB** — 34 MiB above the engine's own 512 MiB paging guard. No `LOW: requests may stall` line and no GPU paging across a 73,534-token request, but thinner than the Coder pack ever ran. `--max-context 65536` (halves the KV, ~0.9 GiB back) or `--vram-reserve-mib 512` are both one line and neither is measured; if a longer request ever prints `LOW:`, that is the dial, not a reboot.
+
+**What it did not need**: no new unit, no `./llm-node-packs.nix`, no controller. One card still holds one engine, so `switchable = false` stays (`common/check-llm-plans.nix`'s rule: `switchable` is a property of the box) — and offering *both* packs would mean moving the card, which is the `crates/llm-node` services2 and aibox run, not a flag. The Coder pack's 54 GB of GGUF and `/srv/strata/pack/coder-iq1m` are still on disk as the rollback: `git revert` of `./strata.nix` plus a switch.
+
+**One build fix this required**: `./strata-package.nix` gained the `makeFlags = [ "strata" "strata-device" ]` move aibox made on 2026-12-05 and `docs/follow-ups.md` told the CUDA siblings to copy "before bumping either". At the current `strata` lock the default `all` target dies linking `native_expert_down_ref_test` (`ggml.h: No such file or directory`) — the sibling of the `pinned_shared_test` failure that item documents.
 
 ## The engine (2026-11-21): Strata on a Pascal card
 
@@ -230,7 +277,7 @@ Status: PASS - please verify no corrected errors
 
 **Earning the top 10 GiB back is a measurement, not a config change.** The cap fences a *measured window*; a cell below it that flips under a pattern nobody tried is still live. With the page reservation deployed (above), the way back is `infra.badRam.cap = null` — no `mem=` at all — after an uncapped `stressapptest -M 34000 -s 7200` on the patched kernel, and then the cap stays null for good. If that run finds anything, its addresses go into `./bad-ram-pages.txt` (which regenerates the patch *and* moves the cap's floor) rather than being fenced by hand. The old 30-minute `slub_debug=F` / 6.12-LTS discriminators are gone with the question — the fault is identified.
 
-Re-verify with: `grep MemTotal /proc/meminfo` (29840200 kB, not ~39 GiB), `sudo grep "System RAM" /proc/iomem | tail -1` (must end below `0x780000000`), `sudo journalctl -k -b | grep 'bad-ram: reserved'` (272 pages, the patched kernel's own line), `systemctl status bad-ram-cap-check.service`, `sudo journalctl -k | grep -c 'Hardware Error'` (0), and `sudo dmidecode -t memory` for which slots are populated.
+Re-verify with: `grep MemTotal /proc/meminfo` (**40998676 kB** — ~39 GiB, because `./bad-ram.nix`'s `cap` is `null`; a `29840200 kB` read would mean the `mem=30G` belt is back on), `sudo journalctl -k -b | grep 'bad-ram: reserved'` (272 pages, the patched kernel's own line — this is the load-bearing guard now that no `mem=` window excludes the fault range), `sudo grep "System RAM" /proc/iomem | tail -1` (only constrained while a cap is set), `systemctl status bad-ram-cap-check.service`, and `sudo dmidecode -t memory` for which slots are populated.
 
 The model data is at `/srv/strata` (the wiped NVMe) and is prepared by hand once — `./strata.nix`'s header holds the exact commands (`iq_pack.py`, then the MTP tools if `useMtp` is ever turned on). A **missing pack does not crash-loop**: the unit has `ConditionPathExists` on `index.txt`, so it stays inactive rather than restarting forever, and the door answers 502 until the pack exists.
 

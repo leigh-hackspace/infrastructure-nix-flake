@@ -32,14 +32,16 @@
 # ## `agentOrder`, and why the order is a decision
 #
 # First answer wins, so this is the quality ordering as much as the resilience one.
-# Measured 2026-11-16 with `just slack-agent-probe` and `just slack-agent-ask` and
-# re-measured 2026-11-21 when services3 changed engine: services2 answers the
-# tool-calling benchmark correctly; aibox is a bigger general model with twice the
-# context and, since 2026-11-23, the box whose RAM is no longer shared with the fleet's
-# builds (machines/aibox/STRATA.md is the record of what that sharing cost the engine), and
-# services3 now serves **the same Coder pack as services2** on an 11 GB
-# Pascal card — same answers, ~18 tok/s decode against services2's ~45, and a first
-# token that can take minutes, so it is the third arm and not the first. `zen3` is
+# Measured 2026-11-16 with `just slack-agent-probe` and `just slack-agent-ask`,
+# re-measured 2026-11-21 when services3 changed engine, and re-read 2026-12-10 when
+# that box moved off the 1-bit Coder pack: services2 answers the tool-calling
+# benchmark correctly; aibox is a bigger general model with twice the context and,
+# since 2026-11-23, the box whose RAM is no longer shared with the fleet's builds
+# (machines/aibox/STRATA.md is the record of what that sharing cost the engine); and
+# services3 is the **27 tok/s 180B at 2-bit** on an 11 GB Pascal card — no longer a
+# copy of services2's pack (`machines/services3/strata.nix` owns why, with the
+# measured comparison), still slower than services2 and still a first token that can
+# take minutes at long context, so it is the third arm and not the first. `zen3` is
 # excluded from the agent because it is off-network and unreachable from several of
 # these boxes by design.
 let
@@ -109,11 +111,15 @@ let
       baseUrl = "https://strata3.int.leighhack.org/v1";
       note = ''
         `machines/services3/strata.nix`, door row `strata3.int.leighhack.org`
-        (`strataBearer`, like the other two). The same Coder IQ1_M pack as
-        `strata-services2` on a Pascal card, in place of that box's llama.cpp since
-        2026-11-21 — so it is the same answers, slower, and the row that was
-        `llama-services3` (a Vulkan llama-server that no longer runs, at a name that
-        now 502s) is retired rather than repointed.'';
+        (`strataBearer`, like the other two). The **full 180B Qwen3.8-Flash-Next at
+        Q2_0** since 2026-12-10 — *not* the same pack as `strata-services2`, which
+        still serves the 1-bit Coder fine-tune; this box took the 2-bit model from it
+        after the `mem=30G` cap came off, and it measures faster as well as better
+        (27.1 tok/s decode against the 1-bit pack's 17.6–21 on this same card). Still
+        the slowest of the three engines and the one whose first token can take minutes
+        at long context. In place of that box's llama.cpp since 2026-11-21 — so the row
+        that was `llama-services3` (a Vulkan llama-server that no longer runs, at a name
+        that now 502s) stays retired rather than repointed.'';
     };
 
     # The mirror of the hub's `services4` card, at the byte-identical address the hub

@@ -116,6 +116,22 @@ in
     # is why `install -Dm755 strata` below still finds the binary in `build/`.
     cmakeDir = "../engine";
 
+    # Build only the targets this package ships, never the default `all`: the test
+    # targets are registered OUTSIDE every STRATA_BUILD_TESTS guard
+    # (engine/cmake/strata_gpu_engine.cmake, Linux-only), so `all` dies linking them.
+    # Measured 2026-12-10 at this input's rev `7f7dda38`: `native_expert_down_ref_test`
+    # failed at `ggml.h: No such file or directory` — the sibling of the
+    # `pinned_shared_test` link error docs/follow-ups.md predicted, and the same
+    # makeFlags move services2's package already carries (copied there 2026-12-05 per
+    # that item's "before bumping either"). The two names below are exactly what
+    # installPhase installs unconditionally; `libstrata_kq.so` is the `if [ -e ]`
+    # conditional beside it, and the serve/prep wrappers are makeWrapper scripts,
+    # not make targets.
+    makeFlags = [
+      "strata"
+      "strata-device"
+    ];
+
     nativeBuildInputs = [
       cmake
       pkg-config

@@ -64,7 +64,7 @@ let
     "services3" = {
       name = "services3 — GTX 1080 Ti";
       baseUrl = "https://strata3.int.leighhack.org/v1";
-      note = "CUDA 12.8 / sm_61 (Pascal), the same pack as services2, slower; `machines/services3/strata.nix`";
+      note = "CUDA 12.8 / sm_61 (Pascal), the full 180B at 2-bit since 2026-12-10; `machines/services3/strata.nix`";
     };
 
     # No card at all, so `name` says what the box has instead — which is the only honest

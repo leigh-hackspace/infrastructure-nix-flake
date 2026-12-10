@@ -189,7 +189,7 @@ Strata (`github.com/Niko1221/Strata`) is not a crate and not llama.cpp: it is it
 | --- | --- | --- | --- | --- |
 | aibox | full 125B, IQ2_XS | **HIP/gfx1030** (Radeon iGPU) + optional ROCm 10 runtime | `.#strata` | `machines/aibox/STRATA.md` |
 | services2 | **Coder** IQ1_M | **CUDA 13.0/sm_86** (RTX 3060) | `.#strata-cuda` | `machines/services2/STRATA.md` |
-| services3 | **Coder** IQ1_M | **CUDA 12.8/sm_61** (GTX 1080 Ti, Pascal, `-DSTRATA_EXPERIMENTAL_SM60=ON`) | `.#strata-cuda12` | `machines/services3/README.md` |
+| services3 | **Q2_0** (full 180B, 2-bit) | **CUDA 12.8/sm_61** (GTX 1080 Ti, Pascal, `-DSTRATA_EXPERIMENTAL_SM60=ON`) | `.#strata-cuda12` | `machines/services3/README.md` |
 
 The third row is not a copy of the second: **CUDA 13 cannot compile for Pascal at all** (`nvcc` fails CMake's compiler test with `compute_70`), so services3 builds the CUDA 12 branch upstream ships for exactly these cards, one arch (`61`). That is the whole reason `strata-package.nix` exists three times instead of once with `cudaPackages` as an argument — and it is why `nix flake update strata` moves all three engines in the same switch while the *toolkit* stays each box's own choice.
 
@@ -205,7 +205,7 @@ Because the engine's Python layer is *copied into the store by hand* in each `st
 
 ## `machines/services3/strata.nix` + `strata-package.nix` — Strata (CUDA 12.8 / sm_61)
 
-services3's engine, and the network's third Strata instance: the **Coder IQ1_M** pack (the same file services2 serves) on a **GTX 1080 Ti** (GP102, Pascal, compute capability 6.1) in a box with 40 GB of RAM and 11 GB of VRAM. It replaced that box's llama.cpp on **2026-11-21** — one GPU, one engine — and `machines/services3/llama.nix` is parked with its measurements intact.
+services3's engine, and the network's third Strata instance: the **Q2_0** pack — the **full 180B model at 2 bits**, not the 1-bit Coder fine-tune services2 serves — on a **GTX 1080 Ti** (GP102, Pascal, compute capability 6.1) in a box with 39 GiB of live RAM and 11 GB of VRAM. It replaced that box's llama.cpp on **2026-11-21** — one GPU, one engine — and `machines/services3/llama.nix` is parked with its measurements intact; it took the 2-bit model over the 1-bit Coder pack on **2026-12-10**, measured (`machines/services3/README.md`).
 
 Why it is a different build rather than an argument to services2's: CUDA 13 dropped Pascal and Volta, so `nvcc` cannot emit `sm_61`. The toolkit here is **CUDA 12.8** (12.9 clashes with glibc >= 2.43 in the toolkit's math headers, and this box runs glibc 2.44) and the tree is built with `-DSTRATA_EXPERIMENTAL_SM60=ON` — upstream's opt-in path for GPUs below compute capability 7.5, which is the community shape the GTX 10 series runs under.
 
