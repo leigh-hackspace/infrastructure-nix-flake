@@ -21,7 +21,11 @@ and neither half is ours — `docs/follow-ups.md` has the open item.
 at engine start (`sm120_series.hpp`), so an arm is a switch, not an argument to this
 tool: the flip lives in `strata.nix`, and this prints one comparable line per arm.
 Run it once per arm and diff the lines. Both arms send a **fixed-seed** prompt, so the
-only difference between two lines is the engine's config.
+only difference between two lines is the engine's config. `argv[3]` is `max_tokens`
+(default 4000): a ceiling below ~2k is swallowed whole by reasoning, and this tool's
+first run measured exactly that on `aibox/qwen4-35b-a3b-ultra` — `finish=length`, an
+empty `content`, `loops=0`. That is a ceiling artefact, not a loop, and reading it as
+either would be a wrong verdict about the model.
 
 **What the line is for, and why speed is not the deciding column.** Three numbers, in
 the order the decision turns on them:
@@ -54,8 +58,8 @@ import urllib.request
 
 base = (sys.argv[1] if len(sys.argv) > 1 else "https://strata.int.leighhack.org").rstrip("/")
 arm = sys.argv[2] if len(sys.argv) > 2 else "unlabelled"
+max_tokens = int(sys.argv[3]) if len(sys.argv) > 3 else 4000
 key = os.environ.get("STRATA_BENCH_KEY")
-MAX_TOKENS = 600            # reasoning + the answer; a small ceiling would end real loops as "length"
 
 # Fixed seed, fixed text: two arms must send byte-identical prompts, so the only
 # variable is what the engine resolved at start. One coding task and one explanatory
@@ -69,7 +73,7 @@ PROMPT = (
 )
 
 payload = {"messages": [{"role": "user", "content": PROMPT}],
-           "max_tokens": MAX_TOKENS}
+           "max_tokens": max_tokens}
 headers = {"content-type": "application/json"}
 if key:
     headers["authorization"] = "Bearer " + key
@@ -90,21 +94,42 @@ try:
         return hashlib.md5(s.encode()).hexdigest()[:12]
 
     def rate(key_name):
+        # The decode rate is `predicted_per_second`, not `decode_per_second` — the
+        # engine's own `timings` keys are cache_n, draft_n, draft_n_accepted,
+        # predicted_{n,ms,per_second,per_token_ms}, prompt_{n,ms,per_second,
+        # per_token_ms} (measured live 2026-12-11). Asking for a key that does not
+        # exist prints `-`, which reads as "the engine reported nothing".
         v = t.get(key_name)
         return ("%.1f" % v) if isinstance(v, (int, float)) else "-"
 
-    print("%-16s finish=%-8s loops=%-4d md5=content:%s reasoning:%s  "
+    def rate_any(names):
+        for n in names:
+            v = t.get(n)
+            if isinstance(v, (int, float)):
+                return "%.1f" % v
+        return "-"
+
+    # draft_n / draft_n_accepted are the drafter's own counters: a non-zero pair is
+    # the receipt that MTP is dispatching, which no banner reports.
+    print("%-16s finish=%-8s loops=%-4d draft=%s/%s md5=content:%s reasoning:%s  "
           "prompt_n=%s prompt/s=%s decode/s=%s  think=%d" % (
               arm,
               choice.get("finish_reason"),
               reasoning.lower().count("hmm"),
+              t.get("draft_n", "-"), t.get("draft_n_accepted", "-"),
               md5(content), md5(reasoning),
               t.get("prompt_n"),
-              rate("prompt_per_second"), rate("decode_per_second"),
+              rate("prompt_per_second"), rate_any(["predicted_per_second", "decode_per_second"]),
               len(reasoning)))
     if not content.strip():
         # The thinking budget ate the turn: an empty `content` is a turn an agent
         # cannot act on, which is the failure mode, whatever the rates say.
-        print("  WARNING: empty `content` — this turn produced nothing to act on")
+        # Measured 2026-12-11 on `aibox/qwen4-35b-a3b-ultra` at max_tokens 600:
+        # `finish=length`, `content` md5 d41d8cd98f00 (the empty string),
+        # reasoning 2,373 chars, loops=0 -- a ceiling, not a loop.
+        print("  WARNING: empty `content` after %d tokens of budget -- this turn "
+              "produced nothing to act on (raise argv[3] or raise the engine's "
+              "thinking budget; `loops=0` says it is the ceiling, not a loop)" % max_tokens)
+        print("  timings keys seen: %s" % ",".join(sorted(t)))
 except Exception as e:                                                       # noqa: BLE001
     print("%-16s FAILED after %.0fs: %s" % (arm, time.time() - t0, e))
