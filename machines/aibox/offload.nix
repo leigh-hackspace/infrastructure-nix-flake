@@ -150,7 +150,7 @@ in {
           for u in $stopped; do systemctl start "$u" 2>&1 | tail -2 || true; done
           systemctl set-property nix-daemon.service "MemoryMax=$mem_max" "MemoryHigh=$mem_high" || true
           printf 'infra-offload: %s parked -> restored; nix-daemon MemoryMax back to %s (high %s); build rc=%s\n' \
-            "${stopped:-none}" "$mem_max" "$mem_high" "$rc"
+            "''${stopped:-none}" "$mem_max" "$mem_high" "$rc"
           exit "$rc"
         }
         trap restore EXIT INT TERM
