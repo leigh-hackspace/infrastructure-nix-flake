@@ -65,7 +65,18 @@
 # **RAM:** 35 GiB used, **4.0 GiB available** against the engine's own
 # `memory guard: … floor 2560 MiB` — ~1.4 GiB of real slack. This box runs nothing
 # else that wants GBs (unlike aibox, which has an OOM history from exactly this
-# kind of co-residency), but it is the tightest number here.
+# kind of co-residency), but it is the tightest number here. Measured again at
+# 13:19 with real agent traffic: **2.30 GiB available — *below* that 2560 MiB
+# floor, i.e. negative slack**, which is why the conversation cache below now buys
+# its RAM from the expert complement (`STRATA_RESIDENT_HEADROOM_GIB`, in
+# `engineArgs`' block) instead of asking for a park the floor cannot admit.
+# **Measured on the box after that purchase (2026-12-10, 13:31 start):** the
+# complement `30.23 GiB of experts in RAM` → **`27.21 GiB`** (`resident 27.21 GiB,
+# pinned 27.00 GiB`), `prefill plan inputs: … 27.2 GiB RAM copy (165 lend slots
+# kept) … 6.0 GiB available for the page cache`, and `MemAvailable` settling at
+# **3.70 GiB** under load — above the 2560 MiB floor with ~1.2 GiB of margin, and
+# enough to admit the 1.87 GiB snapshot the log then restored.
+# Re-verify with: `free -b | awk '/Mem:/{print $7/2**30}' && sudo grep -a 'resident RAM:\|prefill plan inputs' /var/lib/strata/strata.log | tail -2`.
 #
 # **VRAM:** `646 MiB of VRAM free with everything loaded`, and the 12-token verify
 # window captures at **546 MiB** — above the engine's 512 MiB paging guard by 34
@@ -266,44 +277,94 @@
       "4"
       "--spec-min-p"
       "0.5"
-      # **The conversation cache (parking): `--conversation-cache-mib 8192`, explicit, with the
-      # RAM ceiling written down next to it.** Left to itself the engine sizes the budget as
-      # *40 % of (free RAM − 2560 MiB floor), and turns the whole cache **off** when that lands
-      # under 1024* — which is what this box hit: `conversation cache off: not enough free RAM to
-      # park conversations (--conversation-cache-mib N asks for one anyway)` at request time, on a
-      # boot whose load-time line said `sized from the free RAM: 3584 MiB for up to 4 parked
-      # conversations`. The two readings are the same rule measured at two moments: at load
-      # `MemAvailable` was still 36.7 GiB (`memory guard: … available 36.7 GiB`) because the
-      # 30.23 GiB resident complement has not been faulted in yet, and by the first request it is
-      # ~3.9 GiB. Naming the number skips the auto-verdict — `docs/DETAILS.md`: "`0` turns it off
-      # … `--conversation-cache-mib N` in the run config's `args` (0 included) … keep their
-      # meaning", and the serve layer's own hint to an operator is `8192`.
+      # **The conversation cache (parking), bought with the expert complement.** The ranking is
+      # the operator's, stated 2026-12-10: *"conversation parking is more important than raw
+      # speed. if ram must be sacrificed, so be it"*. So this block spends RAM (headroom, below)
+      # and pays for it in prompt reads — the opposite of every other trade this file makes.
       #
-      # **8192 is a ceiling, not an allocation — and that is the part not to misread.** Nothing is
-      # reserved at start; the engine still "refuses a park that would leave less than the floor
-      # free", so on this box each individual park is bounded by live `MemAvailable` minus 2560
-      # MiB (~1.4 GiB today, i.e. roughly a 70K-token turn at the measured ~20 KiB/token), not by
-      # 8 GiB. It is written high because the cap costs nothing at the cap and becomes real the
-      # moment RAM frees up — a quieter box, a smaller conversation mix, or the two new 16 GiB
-      # DIMMs `./README.md` already names as the only way to 64 GiB. Do not read it as 8 GiB held
-      # against the arena.
+      # **Proven on the box the day it shipped (2026-12-10, 13:31 start, two alternating
+      # conversations through `/v1/chat/completions`):**
       #
-      # **And it demonstrably works when it fits** — the 2026-11-22 finding that this box "parks
-      # and never restores" is closed with receipts in `docs/follow-ups.md`: `restored 79143 tokens
-      # (live) in 142.7 ms`, `parked 110861 tokens … reused_kv_bytes=1124421120` (~1.05 GiB read
-      # back), `borrowed 10207 tokens from a parked conversation, which stays parked, in 56.6 ms`.
+      #   * `parked 82927 tokens in 877.3 ms; parked=1 bytes=2006081564 evictions=0 snapshot_bytes=2006081564`
+      #     — a **1.87 GiB** snapshot admitted, where the 04:15 run refused 1.4 GiB with `short by
+      #     2034 MiB`; then `restored 82927 tokens (live) in 147.2 ms` and
+      #     `prompt 83754 tokens = 82927 reused + 827 read in 3275 ms` against the same prompt's
+      #     cold `0 reused + 82826 read in 175090 ms` — **175 s → 3.3 s, a 53x return.**
+      #   * `parked 84112 … reused_kv_bytes=1178184192` (~1.1 GiB read back) and `restored 11949
+      #     tokens (checkpoint) in 70.5 ms`, with `parked=2 … evictions=0` — both conversations
+      #     held at once, nothing evicted, which is what the 04:15 run's `evictions 0 → 5` was.
       #
-      # `--conversation-cache-min-tokens 1024` is the guard beside it: park only conversations of
-      # at least N tokens, so a short side request cannot take one of the 4 slots from a long
-      # agent history — today's log had `parked 119 tokens` and `parked 85 tokens` beside `parked
-      # 110861 tokens`. It costs no RAM and cannot slow a request; it only declines a park.
-      # Re-verify with: `sudo grep -a 'conversation cache' /var/lib/strata/strata.log | tail -5`
-      # — a `restored N tokens` line or nonzero `reused_kv_bytes` is the proof, and `off:` should
-      # no longer appear now that the budget is named.
+      # **What `--conversation-cache-mib 8192` did, and did not, do.** Measured on the run that
+      # flag shipped into (`engine started` 04:15:44 → 13:19, 979 lines): it removed the
+      # `conversation cache off: not enough free RAM to park conversations` verdict — **0 lines
+      # this run, 9 on the run before** — and that is the whole of it. The same run parked 7
+      # times and **restored 0** (`restored `: 0, `borrowed `: 0, nonzero `reused_kv_bytes`: 0)
+      # while `evictions` climbed 0 → 5, because two gates it does not touch were shut:
+      #
+      #   * `skip parking (physical RAM admission; need 2372 MiB plus 2560 MiB floor, 2137 MiB
+      #     available … short by 2795 MiB, more than the 2 parked hold (1033 MiB), so none was
+      #     evicted)` × 4 — a park costs ~20.5 KiB/token on this pack (`parked 110861 tokens …
+      #     snapshot_bytes=2404410124` = 2.24 GiB) and must fit **above** the 2560 MiB floor,
+      #     while `MemAvailable` measured **2.30 GiB**: negative slack, so no snapshot of any
+      #     size is admissible and a ceiling cannot manufacture RAM.
+      #   * `the reply this request replaces is not parked (3278 tokens past the turn checkpoint
+      #     at 108957)` × 17 — the live conversation had advanced past the checkpoint its own
+      #     snapshot sits at, so there was no copy *of it* to supersede. Not a fault: a growing
+      #     turn is served by `--prompt-cache` (`prompt 53999 tokens = 53524 reused + 475 read
+      #     in 1913 ms … 6 checkpoints` — 99 % reuse with the conversation cache contributing
+      #     nothing), and the parked slots exist for the conversation you come **back** to.
+      #
+      # **The floor gates `restored` too, and that is what makes the headroom line mandatory.**
+      # `--help`: `--conversation-cache-min-free-mib N … RAM floor … when parking, saving **or
+      # restoring** a session`. So a full-window (131072-token) snapshot costs ~2.6 GiB to write
+      # *and* ~2.6 + 2.5 GiB available to read back. This box had 2.3, so the repair is real RAM
+      # (`STRATA_RESIDENT_HEADROOM_GIB` below), never a lower floor: with **no swap** on this box
+      # that floor is the only guard between a park and the OOM killer stopping a mid-request
+      # engine, so it stays at upstream's 2560, spelled rather than inherited. Re-verify with
+      # `sudo grep -aE 'conversation cache: (parked|restored|skip parking|evicted)' /var/lib/strata/strata.log | tail`.
       "--conversation-cache-mib"
       "8192"
+      # 2560 is upstream's default, spelled so that a refusal line's `plus 2560 MiB floor` reads
+      # as the config it names. It is deliberately **not** lowered to services2's 1024: that line
+      # exists because services2's slack (1 894–2 436 MiB) is *smaller than the default floor*, so
+      # nothing parks at any size. Here the headroom purchase puts available above floor + the
+      # biggest snapshot this window can produce, which buys the park without selling the guard.
+      # If `short by` survives at ~6 GiB available, the sessions are bigger than the arithmetic and
+      # `1024` is the last flag before the DIMMs (`./README.md`) — say so in the commit, because it
+      # spends the OOM margin on a swapless box.
+      "--conversation-cache-min-free-mib"
+      "2560"
+      # Park only conversations worth a slot (upstream 0 = park everything): today's log had
+      # `parked 119 tokens` and `parked 85 tokens` beside `parked 110861 tokens`, and with 4 slots
+      # an 85-token side request competes with a 110K agent history. Costs no RAM, cannot slow a
+      # request, only declines a park (`skip parking (629 tokens, below the 1024 minimum)`).
       "--conversation-cache-min-tokens"
       "1024"
+      # **The SSD tier — the half that stops an eviction being a loss, and the reason `evictions=5`
+      # was a bug report.** `--pack` sits at `/srv/strata/pack/q20-full`, not under `<data>/packs`,
+      # so the engine starts `conversation cache: no SSD tier: no data folder (--pack is not under
+      # <data>/packs; --conversation-spill-dir sets one)` and every `evicted 2 parked conversations
+      # to admit this snapshot` above threw that session away — which is one reason nothing came
+      # back to be `restored`. With the tier named, a park the RAM budget evicts, or a captured one
+      # the post-capture floor re-check refuses, becomes a session file that still restores.
+      #
+      # It is the second half of this change, never a substitute for the first: services2's code
+      # read (`conversation_memory.hpp:143` decides the park *pre-capture*; `ConversationSpill` is
+      # fed only by an eviction or a post-capture refusal, `machines/services2/STRATA.md`) is what
+      # says the disk cannot rescue a park the RAM cannot capture.
+      #
+      # `/srv/strata`, not services2's `/var/lib/strata`: this box's root filesystem has 51 GiB
+      # free and the NVMe 325 GB, and `RequiresMountsFor = dataRoot` already orders the unit after
+      # the mount. `12288` is ~4 full-window parks at the ~20.5 KiB/token this pack measures, on a
+      # drive measured at 2.50 GB/s (slower than services2's, so a restore from the tier costs more
+      # here). The tier is **not durable across a restart** — a start removes spill folders whose
+      # lock nobody holds (`clean_dead`) — so a deploy costs every parked session one full
+      # re-read; check for the `no SSD tier` line after any start, as its absence is the only
+      # proof the flag took.
+      "--conversation-spill-dir"
+      "${dataRoot}/conversation-spill"
+      "--conversation-spill-mib"
+      "12288"
     ]
     ++ lib.optionals useMtp [
       "--mtp"
@@ -348,6 +409,38 @@
       # upstream's measurement on another sm_61 card, unverified on ours".
       # Revert is deleting the line.
       env.STRATA_DENSE_F32 = "1";
+
+      # **The money for the parking block above: ~4 GiB out of the expert complement.**
+      # `--resident-experts` is documented as "the low-RAM PC's resident mode (setup): …
+      # 4 GiB headroom, plain mmap if it does not fit", and `--ram-keep-gib` names
+      # `STRATA_RESIDENT_HEADROOM_GIB` as the override that "decides the headroom instead".
+      # The default 4 is what left `MemAvailable` at 2.30–3.9 GiB against a 2560 MiB floor —
+      # i.e. every `skip parking … short by 2034-2795 MiB` line in the log above. 4 → 8 should
+      # land the `resident RAM: 30.23 GiB of experts in RAM` copy ~4 GiB lower and available
+      # at ~6 GiB, which clears floor + a 2.6 GiB full-window snapshot with ~1 GiB to spare.
+      #
+      # **The price, measured on the box rather than borrowed from services2: ~4 % of prefill.**
+      # Fewer resident experts means the prompt path reads them off the NVMe, and the engine says
+      # so at start: `FileExpertSource: 165 of the prompt path's 2513 lendable slots keep their
+      # experts in RAM too` and `WARNING: 2348 of 2513 lendable slots (93%) will read their
+      # experts from the pack during a long prompt … one measurement: 18% uncovered cost 26%`.
+      # services2 set the same 8 GiB and priced it at `943 tok/s against 1 200` (~21 %) on a
+      # faster drive. **Measured here, same day, on this 2.50 GB/s drive:** the first cold reads
+      # ran `prompt 11954 tokens = 0 reused + 11954 read in 23989 ms (498.3 tok/s)` and
+      # `prompt 82826 tokens = 0 reused + 82826 read in 175090 ms (473.0 tok/s)`, against the
+      # **493-502 tok/s** this file measured at 73K *before* the purchase — so the 93 % line's
+      # "26 %" cliff did not materialise on this box; **the cold-prefill cost is ~4 %.** What the
+      # purchase bought is in the next block: `175 090 ms → 3 275 ms` on the same conversation.
+      #
+      # **The two lines that decide whether it worked, in this order:**
+      #   sudo grep -aE 'resident RAM: [0-9.]+ GiB of experts|lendable slots|prefill plan inputs' /var/lib/strata/strata.log | tail -4
+      #   sudo grep -aE 'conversation cache: (parked|restored|skip parking|evicted)' /var/lib/strata/strata.log | tail
+      # A `restored N tokens` line with no `short by` = the trade is being paid for. `165 of 2513`
+      # is the receipt for the RAM, not a fault. `skip parking … short by` again at ~3.7 GiB
+      # available means the conversations outgrew the arithmetic; the answers are the two 16 GiB
+      # DIMMs `./README.md` names, or the floor line above going to 1024 — in that order, because
+      # the floor spends the OOM guard on a swapless box.
+      env.STRATA_RESIDENT_HEADROOM_GIB = "8";
     }
   );
 in {
