@@ -94,6 +94,20 @@ in {
         # The linger above is what makes this directory exist at boot; `systemctl --user`
         # finds the user manager through it and through nothing else.
         "XDG_RUNTIME_DIR=/run/user/1234"
+        # **`tar`, because the app's own updater shells out to it and this unit owns the
+        # PATH the updater inherits.** Measured 2026-12-10: `~/.magnitude/updates/outcome.json`
+        # reads `{"outcome":"failed","version":"0.3.24","from":"0.3.20","reason":"install"}`
+        # and `service.log` says why — `Could not unpack the update: … Command.spawn
+        # (tar -xzf …/.staging-0.3.24): Executable not found in $PATH: "tar"`. The download
+        # succeeds (`releases/artifacts/0.3.21`, `0.3.23`, `0.3.24` are all on disk); only the
+        # unpack fails, so the unit keeps serving 0.3.20 and re-attempts on every hold window,
+        # each attempt costing in-flight clients the ~10 s supervisor restart seen at 23:42.
+        # Four binaries, named and absolute-by-store, in the order the app needs them: `tar`
+        # and its `-z` filter `gzip`, the `coreutils` the staging directory swap uses, and
+        # `systemd` for the `systemctl --user` that starts the engine (the header above).
+        # Not `/run/current-system/sw/bin`: that would put every system tool on the engine's
+        # PATH, and this line's only job is to let the updater unpack.
+        "PATH=${pkgs.gnutar}/bin:${pkgs.gzip}/bin:${pkgs.coreutils}/bin:${pkgs.systemd}/bin"
       ];
       # `+` because step 0 is `llm-node stop`, which is root's: the controller's state file
       # is root-owned and its engine is a root child. Measured without the prefix on
