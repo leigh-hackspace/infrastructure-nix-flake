@@ -266,6 +266,43 @@
       "4"
       "--spec-min-p"
       "0.5"
+      # **The conversation cache (parking) — on by the engine's own sizing, with one guard added here.**
+      # Nothing in this argv asks for it: with no cache option set, the engine sizes it from the RAM
+      # left after the model loads and prints the number — measured 2026-12-10 on this unit:
+      # `conversation cache sized from the free RAM: 4096 MiB for up to 4 parked conversations`.
+      # And it **restores**, which the network's open finding said it never did on this box:
+      # `conversation cache: restored 79143 tokens (live) in 142.7 ms`, `parked 110861 tokens …
+      # reused_kv_bytes=1124421120` (~1.05 GiB read back) and `borrowed 10207 tokens from a parked
+      # conversation, which stays parked, in 56.6 ms` — 13 nonzero `reused_kv_bytes` lines in one
+      # day's log. `docs/follow-ups.md`'s "parks and never restores: `reused_kv_bytes = 0`" was
+      # measured 2026-11-22 on the 1-bit pack and is corrected there with these receipts.
+      #
+      # **The one flag added, and why it is free.** `--conversation-cache-min-tokens 1024` parks
+      # only conversations of at least N tokens, so a short side request cannot take a slot from a
+      # long agent history. It costs no RAM and cannot slow a request; it only declines a park.
+      # Today's log is the argument for it: `parked 119 tokens`, `parked 85 tokens` and
+      # `dropped 1 superseded copy` sit beside `parked 110861 tokens` — with only 4 slots, a
+      # 85-token title request competes with a 110K conversation for one of them.
+      #
+      # **Why nothing bigger is spelled here, and what would have to be paid for it.** The cache
+      # switches itself off under load, and the arithmetic says why: a 110,861-token conversation
+      # parks at `snapshot_bytes=2404410124` — **2.24 GiB for one agent turn** — while this box's
+      # `MemAvailable` sits ~572 MiB above the engine's own `--conversation-cache-min-free-mib 2560`
+      # floor (`conversation cache off: not enough free RAM to park conversations`). The 31.6 GiB
+      # expert arena and the park cache are drawing on the same 39 GiB, so *holding* parking for
+      # agent-sized turns means taking RAM out of the arena — `--resident-budget-gib`
+      # (`STRATA_RESIDENT_HEADROOM_GIB` upstream), which services2 priced at "91 % of lendable
+      # slots uncovered, a 61K prompt read at 943 tok/s against 1 200" on a box with a faster drive
+      # than this one's measured 2.50 GB/s. That trade is the operator's, not a default to slip in
+      # beside a pack change: `FileExpertSource: 2513 of 2513` (N of N) is this box's documented
+      # best, and this file's whole thesis is that RAM is what makes the 2-bit pack viable here.
+      # `--conversation-spill-dir` (the SSD tier) is **not** the one-line fix `docs/follow-ups.md`
+      # hypothesised: services2's receipt — "the SSD tier cannot rescue a park the RAM cannot
+      # capture" — is what today's `off: not enough free RAM to park` line demonstrates, since the
+      # refusal is on the park itself and there is nothing to spill. Re-verify with:
+      # `sudo grep -a 'conversation cache' /var/lib/strata/strata.log | tail -5`.
+      "--conversation-cache-min-tokens"
+      "1024"
     ]
     ++ lib.optionals useMtp [
       "--mtp"
