@@ -34,14 +34,16 @@
 # both `order` and `combos`.
 #
 # Parking a row does **not** stop the box serving its pack. Each box's engine still answers
-# `/v1/models` for whatever it is resident on, so a displaced boot pack now lands on the menu's
-# *unplanned* half (`aibox/qwen4-35b-a3b-ultra`, `services2-magnitude/hf:…`,
-# `services4/qwen4-35b-a3b-iq1s`) as `state: "unplanned — offered by no row, not routable"` —
-# §8's outer join refusing to under-report, and `docs/llm-hub.md` §8 carries the client-visible
-# consequence. Two guards moved with the rows, because both read this table rather than a copy:
-# `common/night-audit-questions.nix`'s `modelKey` had to name a surviving row (its own check
-# refuses a key `order` does not carry), and `common/night-warden-rules.nix`'s `llm/undeclared`
-# rule is now emitted only for a box with a row, which is what its `note` always claimed.
+# `/v1/models` for whatever it is resident on, so a displaced pack lands on the menu's *unplanned*
+# half as `state: "unplanned — offered by no row, not routable"` — §8's outer join refusing to
+# under-report. Measured on the live router after this deploy: `services2-magnitude/hf:…` and
+# `services4/qwen4-35b-a3b-iq1s` are listed that way today, and `aibox/qwen4-35b-a3b-ultra` joins
+# them the day aibox's card is on its boot pack (it was on the 125B when asked, so it was not
+# reported). `docs/llm-hub.md` §8 carries the client-visible consequence. Two guards moved with the
+# rows, because both read this table rather than a copy: `common/night-audit-questions.nix`'s
+# `modelKey` had to name a surviving row (its own check refuses a key `order` does not carry), and
+# `common/night-warden-rules.nix`'s `llm/undeclared` rule is now emitted only for a box with a row,
+# which is what its `note` always claimed.
 #
 # ## The router makes no decisions, so this file holds none
 #
@@ -167,9 +169,9 @@ let
     # aibox keeps its controller (`machines/aibox/llm-node-packs.nix` declares two packs), so
     # this row stays `switchable = true` even though the menu no longer names the other one: the
     # flag is the box's shape, and `llm-node ensure` can still move the card. The pack the box
-    # *boots* on (`qwen4-35b-a3b-ultra`) is off the menu since 2026-12-10, so until something
-    # dials this row the card reports Ultra and the menu's unplanned half lists it — see the
-    # header, and `machines/aibox/STRATA.md` for which pack is the unit and which the child.
+    # *boots* on (`qwen4-35b-a3b-ultra`) is off the menu since 2026-12-10, so whenever the card is
+    # on it the menu's unplanned half lists it — see the header, and `machines/aibox/STRATA.md` for
+    # which pack is the unit and which the child.
     "aibox/qwen3.8-flash-next-iq2xs" = {
       box = "aibox";
       pack = "qwen3.8-flash-next-iq2xs";
