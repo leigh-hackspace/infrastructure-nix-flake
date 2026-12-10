@@ -877,4 +877,65 @@ and every request ran on the CPU — 1 MiB of VRAM in use, ~3 tok/s, nothing wro
 
 **One card, two engines, and the arbitration is declared on both sides.** Magnitude's pack is `unit = "magnitude.service"` in `./llm-node.nix` (the controller's "handed back, not started" form), the three strata packs carry `stopUnits = [ "magnitude.service" ]`, and `magnitude.service`'s `ExecStartPre` runs `llm-node stop` first — with the `+` prefix, because that verb is root's and a refused stop leaves both engines resident on one card (measured). The model load is its own unit (`magnitude-model.service`) because a start-post step is capped at 90 s and the load takes 2 minutes; the engine unit stays `active` throughout, which is what the controller reads to decide the card has an owner.
 
+**And the arbitration had a third participant nobody declared: the monitor's timer.** Measured 2026-12-10 landing `qwen3.8-flash-next-q2_0` (the fourth strata pack, whose cold load is ~90 s): three `llm-node ensure` attempts stopped `magnitude.service`, began loading, printed `still starting (30 s)` … `(50 s)`, and died on a `lifeline.py` `request_stop` traceback — `SIGTERM` from `llm-node stop` — 30–60 s in, at the `magnitude-monitor-probe.timer`'s own period. The probe unit carried `requires = [ "magnitude.service" ]`, so the 60-second oneshot **started** the engine it was there to read; `magnitude.service`'s `ExecStartPre` step 0 then stopped the controller's child to free the card, which is the correct answer to a question the timer should never have asked. `./magnitude-monitor.nix` now declares `after` without `wants`/`requires`, and the module's own absent-engine rule ("when the timer's read fails, the snapshot keeps the block's own `asked_unix` and the page says so") is what a stopped engine records. **This is not a new-pack bug:** `inkling-2-mini` (2 s) and `qwen4-35b-a3b-balanced` (~2.5 min) carry the same `stopUnits`, and any load longer than `probeIntervalSec` was killable on the next tick — the row that exposed it is new, the trap is older. Re-verify with `systemctl show magnitude-monitor-probe.service -p Requires -p Wants` (neither names `magnitude.service`) and `sudo llm-node ensure qwen3.8-flash-next-q2_0 && sleep 120 && sudo llm-node status` (still `"loaded"`, `pid` unchanged).
+
 **What this section still owes:** a quality comparison against Balanced's published table (96.788 % next-token agreement, 0.13 % "changes a sure word"). The NVFP4 pack has no such table, so the argument for the operator's original trade is unmeasured for Magnitude — the two probes above are the whole of the evidence so far.
+
+## Flash-Next Q2_0 on the 3060: the 180B that does not fit, and the 12 % that lives on the NVMe (measured 2026-12-10, deployed)
+
+The full `Qwen3.8-Flash-Next-GSQ-RCO-Q2_0` — 180B at 2-bit, 61.9 GiB of GGUF in two shards, the same published set `machines/services3/strata.nix` runs — is now a switchable pack on this card (`./llm-node.nix`, `./llm-node-packs.nix`, `common/llm-plans.nix`'s `services2/qwen3.8-flash-next-q2_0`). services3 can serve it because 39 GiB of RAM is more than the arena; this box has 30.7 GiB, and the question this section answers is what it costs to run the model here anyway.
+
+**The arena is 31.6 GiB and the card holds 4.93 GiB of it.** `native_experts.txt`'s v3 header states the total: `33973862400` bytes of expert blobs across 512 experts × 49 layers. The engine's own sizing, from the deployed arm:
+
+```
+strata generate: low-VRAM card (11.7 GiB): automatic reserve 550 MiB (was 700 MiB) to expand the expert cache
+strata generate: expert cache auto: 5.72 GiB free, 550 MiB reserved (+0 MiB for the draft head, +256 MiB ...) -> 3831 slots
+FileExpertSource: RAM budget 23.49 GiB: 18243 of the 26.71 GiB of experts the GPU cache does not hold, by profile rank; the rest are read from the files
+strata: prefill plan inputs: 31.6 GiB experts, 4.9 GiB in the GPU caches, 23.5 GiB RAM copy (0 lend slots kept), file tier 3.2 GiB; 2.5 GiB available for the page cache; PCIe 13.4 GB/s; drive 2.50 GB/s
+strata serve: 643 MiB of VRAM free with everything loaded
+```
+
+so ~12 % of the arena is neither on the card nor pinned: it is read from the GGUF in place through the OS page cache, during decode. The engine says in its own words why it is not the whole resident mode: `WARNING: the whole resident RAM mode does not fit (FileExpertSource: resident complement 26.71 GiB exceeds available RAM (25.74 GiB) minus the 2 GiB safety headroom …); 23.49 GiB of the experts the GPU does not hold, the hottest by the expert profile, are kept in RAM and the rest are read from the model folder through the OS file cache`. That is the design, not a failure to be fixed — and the `(0 lend slots kept)` on the `prefill plan inputs` line is its price: none of the prompt path's slots are guaranteed a RAM copy, so a cold prompt reads experts off the disk (services3's `2513 of 2513` line is what the same flag buys on a box with room).
+
+**What the file tier costs, per 500-token request** — the honest number, off the same run:
+
+```
+strata serve: decode expert cache hit rate: 81.1% (195510 hits / 241157 lookups); 5563 more read by the GPU over PCIe or from another GPU (2.3% of all 246720 routed)
+strata serve: expert tiers: GPU 195510 hits this request; since the start RAM 114901 blobs, files 14004 blobs 15170.5 MB read (the GGUF in place)
+[strata] done: 500 tokens in 22 s (24.8 tok/s) (length, cancel=False), expert cache 84.7% hit (+1.4% of the routed experts over PCIe)
+```
+
+81–84 % of decode lookups land in VRAM, 1.5–2.3 % of all routed experts cross PCIe, and 6,500–14,000 blobs (10–15 GB) are read from the NVMe. It still decodes **21.4–30.7 tok/s at 262144 context**, which is the same pack's 27.1 tok/s on the 1080 Ti in the same ballpark — the 3060 is fast enough that the disk is worth paying.
+
+**Three arms were measured the same afternoon, engine 0.1.75.2 (the flake's pin), one pack, one card:**
+
+| `--max-context 262144` arm | expert cache | RAM complement | file tier | page cache | decode (tok/s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `--kv q4_0`, `STRATA_RESIDENT_HEADROOM_GIB=1` | 3,831 slots / 4.93 GiB | 24.14 GiB | 2.2–2.6 GiB | 0.0–2.0 GiB | **29.3–32.7** |
+| `--kv q4_0`, `STRATA_RESIDENT_HEADROOM_GIB=2` (**deployed**) | 3,831 slots / 4.93 GiB | 23.49 GiB | 3.2 GiB | 2.5 GiB | 21.4–30.7 |
+| `--kv int8 --kv-resident 32768` | 4,754 slots / 6.12 GiB | 20.98 GiB | 4.5 GiB | 0.1 GiB | 20.2–24.8 |
+
+`--kv int8 --kv-resident 32768` is the arm that looks right — it streams the KV off the card, wins 24 % more expert cache, and matches `./strata.nix`'s own 256K recipe for the Coder pack — and it loses the box: streaming the KV bought VRAM, and the VRAM went into the expert cache instead of the pinned arena, so the complement dropped to 20.98 GiB, the file tier grew to 4.5 GiB, and the run left **0.1 GiB of page cache**, which is the tier's own read-ahead budget. `q4_0` keeps 2.5 GiB for the page cache and reads less off the disk. That is also why `q4_0` is not the `q4_0` `./llm-node.nix` forbids on the Qwen4 row: that illegal-memory-access fault is in the `strata-q4-lite` binary's decode path, and this pack starts the plain CUDA `strata`, which this file has already seen answer at `q4_0` and 262144 on this very card (`./strata.nix:245`, 990/1055, 974 @184K).
+
+**The headroom is the number this box refuses to trade.** `STRATA_RESIDENT_HEADROOM_GIB=1` was 15 % faster — 29.3–32.7 against 21.4–30.7 — and it is not deployed, because `24.14 GiB` page-locked on a `30.7 GiB` box that also runs the observability stack and Magnitude leaves 1 GiB of margin above the arena, which is the margin an OOM kill reaches first. `4` and `8` were attempted and **never loaded**: `h4.log` and `h8.log` are a serve-layer `usage:` error, not a measurement, so nothing in this table is an extrapolation of them. Re-verify the deployed arm with `sudo grep -a 'room for the complement\|prefill plan inputs\|MiB of VRAM free' /var/lib/llm-node/flash-next-q2_0.log | tail -3`.
+
+**The prep, for whoever rebuilds the box.** Model data outside the store, exactly like every other pack here, and prepared once by hand:
+
+```bash
+STRATA=$(cd ~/Projects/infrastructure-nix-flake && nix build .#strata-cuda --no-link --print-out-paths)
+# 61.9 GiB of GGUF, sha256-checked against the engine tree's terminal/setup.py ISTA_FILES pins
+# BEFORE anything loaded them: shard 1 69820c02ec7d0b45ef2ebb19d6620299db749fe2aded7f39f93c6b88b199b720
+# (37,623,740,192 B), shard 2 316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113 (28,800,138,432 B).
+mkdir -p /home/leigh-admin/Models/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0
+sudo mkdir -p /home/leigh-admin/Strata/pack/q20-full   # /home/leigh-admin/Strata/pack is root-owned
+sudo chown leigh-admin /home/leigh-admin/Strata/pack/q20-full
+$STRATA/bin/strata-prep iq_pack.py \
+  --gguf /home/leigh-admin/Models/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-00001-of-00002.gguf \
+  --out /home/leigh-admin/Strata/pack/q20-full
+```
+
+`index.txt` is the sizing receipt (`align 64 pool 1485606400 tensors 1079`, i.e. 1.49 GB of dense tensors, `303 canonical tensors skipped: served natively`), and `native_experts.txt`'s v3 header is what makes `--native SHARD1` and `--spec T (T >= 2)` mandatory. The `conversions.json` `source_shards` list is the proof the tool found shard 2 beside shard 1 — it has to, because the expert offsets are absolute into shard 1 and the named shard beside it.
+
+**Deployed and measured through the flake's own config (2026-12-10 18:30 start, `llm-node ensure` over the router's ssh shape).** `ensure` answered `"loaded"` with the child's pid at +6 s and `/health` answered **200 at +77 s** — `{"status":"ok","max_context":262144,"model":"qwen3.8-flash-next-q2_0","images":false,"api_key":true,"loaded":true}` — with `3,831 slots / 4.9 GiB`, `room for the complement: 24.45 GiB (26.70 GiB available RAM minus 2 GiB headroom and a 0.25 GiB margin)`, `RAM budget 24.45 GiB: 18991 of the 26.71 GiB … by profile rank`, `file tier 2.3 GiB; 2.8 GiB available for the page cache` and **641 MiB of VRAM free**. The complement is not a constant: it is computed from `MemAvailable` at start, which is why the ad-hoc sweep's 23.49 GiB and this run's 24.45 GiB are both true. It then survived four `magnitude-monitor-probe` intervals (health 200 and an unchanged pid at +117, +157 and +197 s — the fix above, not a lucky tick) with `magnitude.service` staying `inactive` and one process on the card (11,352 MiB of 11,930). First real request through `/v1/chat/completions`: `prompt 67 tokens = 0 reused + 67 read in 2429 ms (27.6 tok/s), 73 generated in 3240 ms (22.5 tok/s), drafts accepted 11 of 21`, `expert cache 63.8 % hit (+5.3 % over PCIe)` — a cold cache's rate, below the warmed 81–84 % sweep numbers — and the answer was `The Limmat and the Sihl meet in Zurich.` **`MemAvailable` settled at 2 GiB under load**, which is *below* the 2560 MiB conversation-parking floor: parking is refused on this row, as the last paragraph says, and it is also the number to watch if anyone proposes lowering `STRATA_RESIDENT_HEADROOM_GIB`.
+
+**What this row does not claim.** No `--mtp` (the GSQ-RCO GGUF ships no MTP head, so the drafter is the prompt-lookup/suffix one the `--spec 4` window already drives — `suffix drafts: 11 windows, 9 of 24 drafts accepted`) and no `vision` block: the picture path would put an `mmproj` read beside 23.5 GiB of pinned arena on a 30 GiB box, and neither is measured. `--conversation-cache-mib 8192` is on the argv, and parking is probably **not** available: the run logs `conversation cache: no SSD tier: no data folder (--pack is not under <data>/packs; --conversation-spill-dir sets one)` and the pinned arena leaves `2.5 GiB available for the page cache` against upstream's `2560 MiB` parking floor, so expect `skip parking (physical RAM admission; …)` rather than a `restored` line — `--conversation-cache-min-free-mib` is the flag that would change the answer, unmeasured, and lowering it on this box spends the OOM margin. `./llm-node.nix` has no `sampling` block and no `arch` key either: the measured config had none, `grep 'inferred model family' /var/lib/strata/q20.log` is empty, and an `arch` nobody ran is a flag, not documentation.

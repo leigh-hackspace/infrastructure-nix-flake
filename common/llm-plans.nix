@@ -62,6 +62,11 @@ let
     "services2/inkling-2-mini"
     "services2/qwen3.8-flash-next-coder-iq1m"
     "services2/qwen4-35b-a3b-balanced"
+    # The same pack id as the row below it, on a different card — the collision §8 of
+    # `docs/llm-hub.md` is built on, in its newest pair: asking the router for a bare
+    # `qwen3.8-flash-next-q2_0` is now a 404 naming both boxes, and `<box>/<pack>` is the only
+    # way to name one. Listed next to its twin so the pair is visible on the page.
+    "services2/qwen3.8-flash-next-q2_0"
     "services3/qwen3.8-flash-next-q2_0"
     "aibox/qwen4-35b-a3b-ultra"
     "aibox/qwen3.8-flash-next-iq2xs"
@@ -69,7 +74,7 @@ let
   ];
 
   combos = {
-    # ── services2, the RTX 3060: one card, three packs, switched on request ─────────────
+    # ── services2, the RTX 3060: one card, five packs, switched on request ─────────────
     #
     # Two of the fleet's boxes are switchable now, and for the same reason: one card, two
     # packs that each want all of it. services2's Coder pack and Inkling's SQ-10 pack each
@@ -159,10 +164,40 @@ let
       loadMs = 240000;
     };
 
+    # **The same pack on the small-RAM box, and the row that proves the file tier is a real
+    # option.** services3 (below) holds this model's whole 31.6 GiB arena in RAM because it has
+    # 39 GiB live; services2 has 30.7 GiB and a far faster card, so it pins 23.5–24.5 GiB of the
+    # hottest experts page-locked (the complement is sized from `MemAvailable` at start, so it
+    # is a range, not a constant), lets 4.93 GiB live in VRAM (3,831 slots), and reads the
+    # remaining 2.3–3.2 GiB of the arena through the OS file cache during decode — a warmed run
+    # measures 81–84 % expert cache hit, `+1.5–2.3 % of the routed experts over PCIe`, 6,551 blob
+    # reads (9,982 MB) on one 500-token request. What that costs, measured on this card
+    # 2026-12-10 (engine 0.1.75.2, the flake's own pin): **21.4–30.7 tok/s at 262144** (22.5 on
+    # the first cold request off a `ready:` at 77 s), against the same pack's 27.1 tok/s at
+    # 131072 on the 1080 Ti. The RAM margin is `STRATA_RESIDENT_HEADROOM_GIB=2`; the `=1` arm
+    # measured 29.3–32.7 and is refused here for the reason `./llm-node-packs.nix` states, and
+    # `--kv int8 --kv-resident 32768` measured 20.2–24.8. `machines/services2/llm-node.nix` owns
+    # the sizing; `machines/services2/STRATA.md` owns the receipts.
+    "services2/qwen3.8-flash-next-q2_0" = {
+      box = "services2";
+      # Must equal the engine's `model_name` in `machines/services2/llm-node.nix`, because that
+      # is what the engine lists in `/v1/models` and `plan.rs` joins on it.
+      pack = "qwen3.8-flash-next-q2_0";
+      title = "Qwen3.8-Flash-Next (Q2_0, 180B) on the RTX 3060 — 24 GiB in RAM, the rest on the NVMe";
+      note = "CUDA 13 / sm_86, the full model at 2-bit with **262144** context on a 30 GiB box: 31.6 GiB of experts, 4.93 GiB in 3,831 VRAM slots, 23.5–24.5 GiB page-locked in RAM (`STRATA_RESIDENT_HEADROOM_GIB=2`), 2.3–3.2 GiB read off the NVMe through the page cache — decode **21.4–30.7 tok/s** once warm (22.5 on the first request), ~640 MiB of VRAM free, `ready:` 77 s, `machines/services2/llm-node.nix`. services3 holds the same arena entirely in RAM at 131072; this row is the 3060's answer for a box without the DIMMs. The `--kv q4_0` here is not the `q4_0` the Qwen4 row forbids: that fault is in the `strata-q4-lite` binary, and this pack starts the plain CUDA engine `./strata.nix` already ran at `q4_0`/262144 on this card.";
+      switchable = true;
+      via = "strata.int.leighhack.org";
+      # `ready:` measured **77 s** after `ensure` returned, on this row's own config through the
+      # router's ssh shape (2026-12-10). The bound is not that number: allocating 23.5–24.5 GiB
+      # of page-locked complement is what the engine itself bills as "1–3 minutes" on a box this
+      # full, and the bound is the wait `llm-node ensure` allows before calling the row failed.
+      loadMs = 240000;
+    };
+
     # ── the boxes that hold one pack: nothing to switch, so nothing to wait for ────────
 
-    # The network's big-model row on an NVIDIA card, and the only menu entry that serves the
-    # full 180B Qwen3.8-Flash-Next at 2-bit. services3 took it from Coder IQ1_M on 2026-12-10:
+    # The network's big-model row on an NVIDIA card. services3 took it from Coder IQ1_M on
+    # 2026-12-10:
     # the 1-bit pack's 23.4 GiB arena was sized for this box's old `mem=30G` cap, and with the
     # cap off (`machines/services3/bad-ram.nix`'s `cap = null`, 39 GiB live) the 2-bit pack both
     # fits and wins — measured on this card, same engine derivation: decode 27.1 tok/s against

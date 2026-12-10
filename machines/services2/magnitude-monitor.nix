@@ -129,9 +129,26 @@ in {
       # time and is never written anywhere (see the crate's `engine.rs`).
       systemd.services.magnitude-monitor-probe = {
         description = "Magnitude expert-bank and VRAM residency probe";
+        # `after`, and **not** `wants`/`requires` — measured 2026-12-10, in the one shape only
+        # a second engine on this card can expose. The probe's timer fires every
+        # `probeIntervalSec` (60 s), and a oneshot with `Requires=magnitude.service` *starts*
+        # its subject when it is stopped. `./llm-node.nix`'s packs carry
+        # `stopUnits = [ "magnitude.service" ]` precisely so one card has one owner, and
+        # `magnitude.service`'s own `ExecStartPre` step 0 is `+llm-node stop` (`./magnitude.nix`
+        # explains why that is not a `Conflicts=`) — so on the next tick the timer pulled
+        # Magnitude back up, Magnitude's pre-stop stopped the controller's child, and the pack
+        # the router had just asked for died 30–60 s into its load on `SIGTERM` from
+        # `llm-node stop` (three runs of `qwen3.8-flash-next-q2_0`, 2026-12-10; the same trap
+        # applies to `inkling-2-mini` and `qwen4-35b-a3b-balanced`, whose cold loads are also
+        # longer than one interval, so the row that exposed it is new but the bug is not).
+        # A monitor must observe its subject, never start it: the absent-engine path this
+        # module already documents — "when the timer's read fails, the snapshot keeps the
+        # block's own `asked_unix` and the page says so" (rule 31, above) — is exactly what a
+        # stopped engine should record. `after` stays, so a read that *does* happen still lands
+        # after the engine's own start.
         after = ["magnitude.service" "network-online.target"];
-        wants = ["magnitude.service" "network-online.target"];
-        requires = ["magnitude.service"];
+        wants = ["network-online.target"];
+        requires = [];
         serviceConfig = {
           Type = "oneshot";
           User = "leigh-admin";

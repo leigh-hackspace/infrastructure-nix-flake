@@ -89,6 +89,7 @@
   P = PACKS.packs;
   ink = P."inkling-2-mini";
   q4b = P."qwen4-35b-a3b-balanced";
+  q20 = P."qwen3.8-flash-next-q2_0";
 
   # The standalone Qwen4 host, on the CUDA backend — the build shape that makes
   # `STRATA_Q4_OPT` real (see ./strata-q4lite-package.nix's header for the gate and the 1-vs-0
@@ -354,7 +355,108 @@
     log = q4b.log;
   };
 
-  # The three packs, in the one form `crates/llm-node` reads. The Coder pack names a **unit**;
+  # **Qwen3.8-Flash-Next Q2_0 — the full 180B at 2-bit, on the file tier.** The same CUDA
+  # `strata` binary `./strata.nix` runs for the Coder pack (one derivation, one engine build —
+  # the same `strataPkg` call site), so the flags below are that pack's, re-sized for a model
+  # four times the size on a box with 30 GiB of RAM. `./llm-node-packs.nix` owns the paths and
+  # why each number is what it is; the receipts are `machines/services2/STRATA.md`, "Flash-Next
+  # Q2_0 on the 3060: the 180B that does not fit, and the 12 % that lives on the NVMe".
+  #
+  # `--expert-profile` is `expert-profile.bin`, the **full model's** profile — never
+  # `expert-profile-coder.bin`, which is the Coder fine-tune's (256 of 512 experts kept).
+  # `./strata.nix:220` passes the coder one; the two are not interchangeable and the wrong one
+  # is not a refusal, it is a wrong residency ranking — the experts kept page-locked are the
+  # ones the ranking believes are hot (`machines/services3/strata.nix` makes the same point for
+  # the same pack). Both ship in the package.
+  #
+  # No `--mtp` and no `vision` block: the GSQ-RCO GGUF ships no MTP head, so the drafter here is
+  # the prompt-lookup (suffix) one the `--spec` window already drives (`suffix drafts: 11
+  # windows, 9 of 24 drafts accepted`), and the picture path would cost a `mmproj` read beside a
+  # 23.5 GiB pinned arena on a 30 GiB box. Neither is measured, so neither is claimed.
+  q20Config = pkgs.writeText "llm-node-q20.json" (
+    builtins.toJSON {
+      # **No `arch` key, and that is the measured config.** `serve/server.py:10254` infers the
+      # family from the tokenizer *only* when `arch_from_tokenizer` answers something, and for
+      # this pack it answers nothing — `grep 'inferred model family' /var/lib/strata/q20.log` is
+      # empty on the measured runs, so `cfg["arch"]` stayed unset and the engine took its
+      # default Flash-Next path. Naming an `arch` here would be a flag nobody ran.
+      exe = "${strataPkg}/bin/strata";
+      args = [
+        "--pack"
+        q20.packDir
+        "--native"
+        q20.nativeGguf
+        "--ple-gguf"
+        q20.pleGguf
+        "--expert-profile"
+        "${strataPkg}/share/strata/data/expert-profile.bin"
+        "--expert-cache"
+        "auto"
+        "--prefill"
+        "auto"
+        "--max-context"
+        "262144"
+        # `q4_0`, on the engine that has no `q4_0` fault. The Qwen4 row's warning is about the
+        # `strata-q4-lite` binary's decode path (`illegal memory access` at ~108k tokens, 3/3);
+        # this row starts the plain CUDA `strata`, and `./strata.nix:245` is this card's own
+        # receipt that `q4_0` at 262144 is a working arm on it (990/1055, 974 @184K). It is what
+        # buys the RAM: `--kv int8 --kv-resident 32768` streamed the KV off the card and won 4,754
+        # expert slots (6.12 GiB) at the cost of the pinned arena (20.98 GiB, file tier 4.5 GiB,
+        # 0.1 GiB of page cache) and the run (20.2–24.8 tok/s against 21.4–30.7).
+        "--kv"
+        "q4_0"
+        # Low-RAM mode: the arena is 31.6 GiB and the card holds 4.93 GiB of it, so what the
+        # complement cannot hold is read through the OS file cache rather than refused — see
+        # `--resident-experts` in `machines/services3/strata.nix`, which is the same mode on a
+        # box that does not need the file tier.
+        "--resident-experts"
+        "--spec"
+        "4"
+        "--spec-min-p"
+        "0.5"
+        # Parking, on: 8 GiB of budget, and only conversations worth a slot. `2560` is left at
+        # upstream's default and unspelled, because this box's measured `MemAvailable` with the
+        # arena pinned (2.5 GiB for the page cache) sits *at* that floor — so a park of any size
+        # is likely to be refused with `skip parking (physical RAM admission; … short by …)`, and
+        # `--conversation-cache-min-free-mib` is the flag that would change the answer, unmeasured
+        # here. Do not read `--conversation-cache-mib 8192` as parking being available.
+        "--conversation-cache-mib"
+        "8192"
+        "--conversation-cache-min-tokens"
+        "1024"
+      ];
+      # `/var/lib/strata`, the Coder pack's state dir, because that is the `cwd` the measured
+      # runs used — the engine writes its own scratch there and nothing here needs a second one.
+      cwd = "/var/lib/strata";
+      tokenizer = "${q20.packDir}/tokenizer";
+      # The pack id from ./llm-node-packs.nix: the menu's join key, not a display name.
+      model_name = "qwen3.8-flash-next-q2_0";
+      log = q20.log;
+      # The same four names as every other pack on this card: all four answer one front-door
+      # name on one port, so the door's `strata.int` row serves whichever holds the card.
+      allowed_hosts = [
+        "10.3.1.21"
+        "services2"
+        "services2.int.leighhack.org"
+        "strata.int.leighhack.org"
+      ];
+      api_key = apiKey;
+      backend = "cuda";
+      lib_dirs = ["/run/opengl-driver/lib"];
+      env.CUDA_VISIBLE_DEVICES = "0";
+      # **The RAM margin, and the number this row refuses to trade.** The engine sizes the
+      # page-locked complement as `available RAM − N GiB headroom − 0.25 GiB margin`; at `2` that
+      # is `23.49 GiB` of the 26.71 GiB the GPU cache cannot hold, `file tier 3.2 GiB`, and
+      # `2.5 GiB available for the page cache` — 21.4–30.7 tok/s. At `1` the complement is 24.14
+      # GiB and the rate was 29.3–32.7, which is why it is written down rather than deployed: 1
+      # GiB of slack above 23.5 GiB of pinned memory on a 30.7 GiB box that also runs the
+      # observability stack is the margin an OOM kill takes first. Re-verify with
+      # `sudo grep -a 'room for the complement\|prefill plan inputs' ${q20.log} | tail -2`.
+      env.STRATA_RESIDENT_HEADROOM_GIB = "2";
+    }
+  );
+
+  # The four packs, in the one form `crates/llm-node` reads. The Coder pack names a **unit**;
   # the other two name a command the node owns. `loadMs` is the measured cold cost, shown to
   # whoever is choosing a row and never used to choose one for them.
   packsJson = pkgs.writeText "llm-node-packs.json" (
@@ -419,6 +521,29 @@
           unit = "strata.service";
           log = "/var/lib/strata/strata.log";
           loadMs = P."qwen3.8-flash-next-coder-iq1m".loadMs;
+        }
+        {
+          id = "qwen3.8-flash-next-q2_0";
+          argv = [
+            "${strataPkg}/bin/strata-server"
+            "--engine"
+            "strata"
+            "--config"
+            "${q20Config}"
+            "--host"
+            "${HOSTS.services2}"
+            "--port"
+            "8080"
+          ];
+          # One card, one model on it: the two units that occupy it are the Coder pack's and
+          # Magnitude's, and `Restart = always` on the first is why the *unit* has to be stopped
+          # rather than the process killed. The same pair as the Qwen4 row, from the same reason.
+          stopUnits = [
+            "strata.service"
+            "magnitude.service"
+          ];
+          log = q20.log;
+          loadMs = q20.loadMs;
         }
         {
           id = "inkling-2-mini";
