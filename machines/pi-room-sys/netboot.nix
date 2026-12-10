@@ -72,14 +72,25 @@ in {
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFGBmtfOyJYWOoWMiZljl+XArMepgIZQ+D1ZhoUqOhT7 admin@leighhack.org"
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJFQDmak7ApelH4ybyNm2Sa86vOP3kakBUR6g05eSqJJ leigh-admin@aibox"
         ];
-        hostKeys = [
-          # A private host key, in the open, because it has to be a real file at
-          # build time and it has been committed here since this tree existed.  It
-          # belongs in sops (rendered by config.sopsSecretText, common/sops.nix)
-          # and then rotated — anyone who can netboot can read this initrd.  See
-          # docs/follow-ups.md.
-          ./ssh_host_ed25519_key
-        ];
+        # `hostKeys` is the only path literal in this image's closure that drags the
+        # *entire tracked repo* into a derivation.  An option value that reaches
+        # `boot.initrd.secrets` is `toString`'d into the generated
+        # `append-initrd-secrets` script, and `toString` of a flake-relative path is
+        # `/nix/store/<hash>-source/machines/pi-room-sys/ssh_host_ed25519_key` — the
+        # whole flake source copy becomes an *input* of that derivation, so every
+        # tracked edit anywhere re-hashes it, then `boot.json`, then this machine's
+        # toplevel, then `squashfsStore` (whose `closureInfo` names the toplevel), and
+        # aibox re-runs `mksquashfs` over a 20 GiB closure for a doc typo.  A path
+        # literal handed to a derivation *attr* (`boot.plymouth.logo`, the halloween
+        # QMLs) is copied per-file, which is why those do not move.  There is no way
+        # to keep a build-time key here: nixpkgs refuses a derivation value in
+        # `boot.initrd.secrets` ("values must be unquoted paths") and the option type
+        # refuses a store-path *string*, and `builtins.path` is rejected as a
+        # lambda-path.  sshd generates its own host key in the initrd; stage 2's sshd
+        # still gets the committed key from `system.activationScripts.addHostKey`, a
+        # per-file copy, whose rotation is still owed — see docs/follow-ups.md.
+        hostKeys = [];
+        ignoreEmptyHostKeys = true;
       };
     };
 
