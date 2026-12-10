@@ -334,10 +334,10 @@ in {
       proxyBuffering = false;
       strataBearer = true;
       note = ''
-        Magnitude 0.3.20 serving Qwen4-35B-A3B NVFP4; `/props` is a 403 on this engine, so the
-        window and the thinking flag come from `/v1/models` (`context_length`,
-        `reasoning.default_enabled`). Read `machines/services2/magnitude.nix` before touching
-        the unit: the driver shim in it is what keeps the engine on the GPU instead of
+        Magnitude 0.3.24 (pinned since 2026-12-10) serving Qwen4-35B-A3B NVFP4; `/props` is a
+        403 on this engine, so the window and the thinking flag come from `/v1/models`
+        (`context_length`, `reasoning.default_enabled`). Read `machines/services2/magnitude.nix`
+        before touching the unit: the driver shim in it is what keeps the engine on the GPU instead of
         silently on the CPU.'';
     };
 

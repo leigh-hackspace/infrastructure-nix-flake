@@ -12,8 +12,117 @@
 #
 # The consequence to keep in view: `just deploy services2` neither installs nor pins
 # Magnitude. `~/.magnitude` is state, like `/var/lib`, and `magnitude update` inside it
-# changes what the unit runs. The version this row was measured against is **0.3.20**
-# (2026-12-08, `machines/services2/STRATA.md`); a version bump is re-measured, not assumed.
+# changes what the unit runs. The unit runs what `~/.magnitude/cli/current` points at —
+# **0.3.24, deliberately pinned since 2026-12-10** (`pinnedVersion` in `config.json`,
+# `magnitude status` reads `Version 0.3.24 (pinned)`) — and `common/llm-plans.nix` and
+# `machines/services2/README.md` carry **this version's** numbers, re-measured the same day.
+#
+# The pin is a hold, not a preference for 0.3.24. [magnitudedev/magnitude#409] is still open
+# on this exact model and platform, and an unattended bump is what made the box unusable on
+# 2026-12-10; `magnitude update unpin` is the way back to the release channel. The verbs and
+# their side effects are [documented](https://docs.magnitude.dev/installation/cli-only):
+# `update install <version>` *switches to **and pins** that version* (so a bare `update pin`
+# after it is redundant), `update pin` pins what is installed, `update unpin` resumes the
+# channel, and **while pinned, automatic downloads, unattended restarts and update notices
+# are paused**. Patch rollbacks within a minor series are documented-safe against
+# `~/.magnitude`, which is what 0.3.24 → 0.3.20 → 0.3.24 on 2026-12-10 exercised.
+#
+# [magnitudedev/magnitude#409]: https://github.com/magnitudedev/magnitude/issues/409
+#
+# ## The served window is 131,072, chosen by measurement, and `models context` needs a load
+#
+# `magnitude models context <full-id> 131072` writes the setting; `/v1/models` then advertises
+# `context_length: 131072`, which is what `common/llm-plans.nix` discovers. Two facts the
+# planner and the changelog do not tell you:
+#
+# * **The CLI refuses to set it while `serve` is stopped** (`No Magnitude service is running.`),
+#   so the ordering a reboot wants — pin the context, then start — is impossible; the setting
+#   is written on a live engine and the engine then holds **no resident model** until
+#   `systemctl start magnitude-model.service` runs again. A `models context` on a running box
+#   therefore leaves `/v1/chat/completions` answering until the load unit is kicked, and the
+#   monitor's `bank` reads `ctx 0 · device 0/0` the whole time. Verified 2026-12-10: the only
+#   thing that loads it is the oneshot, and `models context` does not re-run it.
+# * **A smaller window does not buy decode.** The planner's ladder prices 131,072 at
+#   `deviceBytes 10.5 GB / hostBytes 10.0 GB / diskBytes 0` and 65,536 at more still on-card,
+#   so the obvious move — trade window for experts — was measured both ways on 0.3.24:
+#   **26.0 tok/s at 131,072 and 28.3 tok/s at 65,536**, 900 output tokens each, so half the
+#   context bought +2.3 tok/s. The wider window is therefore the agent-serving default, and
+#   `196,608` was rejected because with no prefix cache (below) a cold turn there measured
+#   **283 s**. Re-verify with `magnitude models context <full-id> --json` (every fitting rung
+#   declares `diskBytes: 0`) and one 900-token request.
+#
+# ## No cross-request prefix cache on CUDA 0.3.24: every turn is cold, and cold is length-priced
+#
+# The API answers `usage.prompt_tokens_details.cached_tokens` and a `timings` block
+# (`cache_n`, `prompt_ms`, `prompt_per_second`, `time_to_first_token_ms`) that no log line
+# exposes, and that is the instrument which settles the question. Measured 2026-12-10 on the
+# same engine, minutes apart, same pinned model:
+#
+# | request | `input_tokens` | `cached_tokens` | `prompt_ms` | cold rate |
+# | --- | --- | --- | --- | --- |
+# | ~167k prefix, fresh nonce | 166,919 | **0** | 283,209 | 589 tok/s |
+# | same prefix + 14 tokens at the tail | 166,933 | **0** | 259,999 | 642 tok/s |
+# | ~58k prefix, fresh nonce | 57,719 | **0** | 55,309 | 1,044 tok/s |
+# | same body, byte-for-byte, twice more | 57,719 | **0** | 53,851 / 60,348 | 1,072 / 956 |
+#
+# A repeated *identical* request re-prefills all 57,719 tokens, so this is not contention, not
+# capacity and not the missing partition key of [#290] — on Linux/CUDA 0.3.24 there is **no
+# cross-request prefix reuse at all**, which upstream's own [#309] check ("repeats of a …
+# both cache 1,067") shows working elsewhere. The operational consequences are all length
+# pricing, and they are why the window is 131,072 rather than 196,608: cold prefill degrades
+# with prompt size (1,044 tok/s at 57k against 589 at 167k), so the worst turn a client can
+# ask for is the thing worth bounding. `reasoning_effort`, `max_tokens` and `temperature` do
+# not change it. Never derive prefill from `input_tokens ÷ prompt_ms` for a *cached* turn —
+# the same reasoning `crates/magnitude-monitor/src/requests.rs` retired applies; read the
+# engine's own `prompt_per_second`.
+#
+# [#290]: https://github.com/magnitudedev/magnitude/issues/290
+# [#309]: https://github.com/magnitudedev/magnitude/pull/309
+#
+# ## What proves the tiers, and what the dashboard is actually reading
+#
+# Two different instruments answer "is the SSD out of the decode path", and only one of them
+# survives a reload. `crates/magnitude-monitor/src/engine.rs` names the fields it parses
+# (`streaming.host.slots`, `streaming.diskBytes`) and `snapshot.rs` maps them to `bank`, but
+# the values come from **the most recent parsed request**, so after `models context` or an
+# engine restart `bank` reads `ctx 0 · device 0/0 · disk 0.00` with no traffic to refresh it —
+# a zero that means *unmeasured*, never *empty*. The ground truth is the worker's own line,
+# which is per-request and timestamped:
+#
+#     magnitude_executor::experts::watcher::residency: expert engagement (request 5):
+#       vram_slots=119 host_slots=256 total_experts=256 vram_held=3435/4760
+#       req_ssd_bytes_decode_burst=0 req_ssd_bytes_request_total=0
+#       drive_busy_fraction=0.000 req_dma_wait_ms=0.000
+#
+# Measured on the pinned 0.3.24 at 131,072, 2026-12-10: `host_slots=256` of 256 (the RAM tier
+# full), `vram_slots=119`, and `req_ssd_bytes_*=0` with `drive_busy_fraction=0.000` — the SSD
+# is out of the path, which is the demand. **0.3.20 emits no such line and no `streaming.*`
+# fields at all**, so on that version the box cannot be proven SSD-free regardless of what it
+# is doing; that, not speed, is why the pin sits on 0.3.24 even though 0.3.20's older receipt
+# (`machines/services2/STRATA.md`, 2026-12-08) reads a faster 39.0 tok/s.
+#
+# ## An update failure is *sticky*: removing the cause does not schedule a retry
+#
+# 2026-12-10, measured over two passes. The unit lacked `tar`, so the app's unattended
+# install died in `Command.spawn (tar -xzf …/.staging-0.3.24)` and `outcome.json` recorded
+# `failed`. Adding `tar` to the unit's `PATH` fixed the cause — and **waiting for the retry
+# bought nothing for 9 minutes**, because `magnitude update status` then reads:
+#
+#     Magnitude 0.3.24 is available (88.6 MB), but it failed to install on this machine,
+#     so it is not downloaded automatically. A newer release replaces it when one is
+#     published. To try it again anyway: magnitude update install
+#
+# The persisted failure gates unattended attempts, so the fix is `tar` **plus** one
+# deliberate `magnitude update install` (which re-downloads the 88.6 MB the failed attempt
+# discarded). `install` stages and verifies it — `"ready to install"` — and then
+# `magnitude serve` moves `current` only at its own checkpoint, which the log names
+# explicitly: `Stopping the service to install the downloaded update; clients reconnect
+# when it is back`. A start is such a checkpoint, so `systemctl restart magnitude.service`
+# is the forcing function; the 88.6 MB and the verified state are on disk, so the restart
+# costs the model load, nothing else. Budget both the ~59 s `magnitude-model: loaded` and
+# the **post-upgrade `engine model assessment completed` pass over every `bundle_*`** — the
+# card reads ~135 MiB for minutes during it, which is an upgrade doing its work, not a
+# wedged engine.
 #
 # ## The driver shim, and why it is not optional
 #

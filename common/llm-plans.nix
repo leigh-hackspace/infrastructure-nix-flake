@@ -106,7 +106,7 @@ let
       # does not match shows as `absent` on the next pass.
       modelId = "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf";
       title = "Qwen4-35B-A3B (NVFP4) on the RTX 3060 — Magnitude, tiers across VRAM, RAM and SSD";
-      note = "Magnitude 0.3.20; ~10 GiB VRAM and ~22 GiB RAM at 150K; prefill ~1,370, decode 23-43; `/props` is 403, so the window is read from `context_length` and thinking from `reasoning.default_enabled` (`crates/common-rs/llm`)";
+      note = "Magnitude 0.3.24 (pinned) since 2026-12-10; RAM tier full (`host_slots=256`) with the SSD out of decode (`req_ssd_bytes_request_total=0`, `drive_busy_fraction=0.000`); prefill ~1,300 tok/s on a short prompt and ~1,040 at 57K, decode 24-28 at 900 tokens, and **no cross-request prefix cache on CUDA** so every turn is cold-priced by length (`machines/services2/magnitude.nix`); `/props` is 403, so the window is read from `context_length` and thinking from `reasoning.default_enabled` (`crates/common-rs/llm`)";
       switchable = true;
       via = "magnitude.int.leighhack.org";
       # The unit's own start: ~45 GB read from SSD, kernels compiled and tuned on the first
