@@ -33,7 +33,7 @@
   # and a Wi-Fi dongle) — so anything that has to compile services1's system rather than
   # substitute it lands here and stopped on that refusal.  The 2026-11-22 upgrade run lost
   # the gate to exactly this and had to move it to services1 ("the gate refused to run
-  # where the runbook says to run it", docs/work-log-2026-11.md); with the exemption here
+  # where the runbook says to run it", measured 2026-11-22); with the exemption here
   # the gate answers where it is actually typed.
   #
   # `relaxed` is still a sandbox: `true` plus network for a derivation that *asks*, so

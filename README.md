@@ -155,7 +155,7 @@ Every `.md` in this tree, including `AGENTS.md` and this file, is stored as **on
 | `nix-dev-workflow.md` | What `just check` actually does on each box, the two secret models, the big lock and its holders, detached builds, "which box am I on", the five-minute rollback window, "sharing the store is not delegating" (the cache hub, `just cache-warm`, the parked-AI window), and "never replace a file a daemon has open" |
 | `network-upgrade-runbook.md` | A full-fleet repin and deploy, in order, with the gates and what must not move |
 | `follow-ups.md` | The open items, one section per topic — the backlog this tree actually keeps, and where a spent post-mortem's durable facts land |
-| `work-log-2026-11.md` | This month's log. A closed month is deleted, not archived |
+| `work-log-*.md` | The current month's log. A closed month is absorbed into the live docs, then deleted — not archived |
 | `router-and-dns.md` | The DNS/DHCP tables, the VLAN blocks, which uplink each VLAN leaves by, the wildcard cert and its checks |
 | `router-front-door-migration.md` | The door/origin split as deployed (`gw` terminates, `services1` is a plain-HTTP origin), phase by phase, with the deploy findings |
 | `router-ha.md` | Whether the router can be redundant: what CARP-style HA maps to on Linux, the AAISP question that is the real gate, and the four things it does not fix |

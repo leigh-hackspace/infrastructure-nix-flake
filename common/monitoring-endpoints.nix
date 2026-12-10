@@ -336,8 +336,8 @@
     # and nothing said so. Both failures had **zero failed units**: activation restarted
     # the engine into new NVIDIA user-space while the old kernel module was still loaded,
     # so the unit neither crashed nor reported — it just could not reach the card, and the
-    # endpoint 502'd until a reboot (`docs/work-log-2026-11.md`; the unit-level guard is
-    # `common/gpu-driver-match.nix`). The lesson is that for an inference box the *endpoint*
+    # endpoint 502'd until a reboot (measured 2026-11-15, on the whole-network upgrade; the
+    # unit-level guard is `common/gpu-driver-match.nix`). The lesson is that for an inference box the *endpoint*
     # is the only thing that can tell you the engine is serving: a unit state, a port
     # listening, or a healthy generation all fail to distinguish "loading" from "cannot see
     # the GPU". `/health` on each, not `/`: llama.cpp's UI is gzipped into the binary and

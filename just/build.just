@@ -10,7 +10,8 @@
 # Three things cost a day each on the 2026-11-15 whole-network repin, and none of them
 # were visible from the recipes then available: a disk that filled mid-gate, a store lock
 # held by an editor, and a GPU box switched but not rebooted.  Each has a probe now.
-# Receipts: docs/work-log-2026-11.md; the procedure text is in the runbook.
+# Receipts: the 2026-11-15 repin, whose month log is deleted now that the runbook holds the
+# procedure text and `docs/nix-dev-workflow.md` holds the probes.
 
 # Free space on /, and the refusal the build recipes use.
 #
@@ -124,8 +125,8 @@ pending-reboot machine="":
 # nix refuses it outright on a daemon whose `sandbox` is `true` — `has '__noChroot' set,
 # but that's not allowed when 'sandbox' is 'true'` — so a gate run on such a box stops at
 # that derivation and says nothing about the change in front of you.  That is what happened
-# on 2026-11-22, when the compile gate had to move from aibox to services1 (docs/work-log-2026-11.md,
-# docs/nix-dev-workflow.md).  `nix.settings.sandbox = "relaxed"` is what grants it, per box,
+# on 2026-11-22, when the compile gate had to move from aibox to services1
+# (docs/nix-dev-workflow.md).  `nix.settings.sandbox = "relaxed"` is what grants it, per box,
 # and `machines/aibox/configuration.nix` and `machines/services1/configuration.nix` say who
 # carries it and why.  This names it, so "which box can build what" is a question you can
 # ask instead of one you learn by losing an hour to a refused derivation — and it is the
@@ -200,7 +201,7 @@ noChroot machine="":
 # queues.  Poll load and `/ free` as well as this log.
 #
 # Two things it does that a bare `nix build` loop does not, both learned the hard way on
-# 2026-11-15 (docs/work-log-2026-11.md):
+# 2026-11-15:
 #
 #   * It **roots what it built**, in /nix/var/nix/gcroots/check-build/<machine>.  A
 #     `--no-link` build output has no GC root, so a `nix-collect-garbage` anywhere in the
