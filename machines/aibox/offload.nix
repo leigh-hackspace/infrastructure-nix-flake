@@ -80,9 +80,14 @@ in {
         description = ''
           Units parked while a build runs, and restarted afterwards. Only the watchdog and
           `infra-offload-run` read this list — the units themselves say which slice they are
-          in. Anything not installed costs nothing, because every `systemctl` call here
-          tolerates a unit that does not exist (`llama-server` is displaced by strata at
-          boot, so it is normally inactive anyway).'';
+          in. A name that is not installed is allowed, but it was **not free** until
+          2026-12-10: `systemctl stop a b c` fails **atomically** when any one of the named
+          units is not loaded — `Failed to enqueue jobs: Unit whisper-server.service not
+          loaded.` — and enqueues **none** of the jobs, so the arena was never parked and
+          the raise bought nothing. Both call sites now go one unit at a time, and
+          `restore` restarts only what it actually stopped (`llama-server` is displaced by
+          strata at boot and is normally inactive, so starting the whole list would have
+          put a second server on a box with one arena).'';
       };
 
       staleAfterHours = lib.mkOption {
@@ -128,6 +133,7 @@ in {
         script="''${1:-}"
         [ -n "$script" ] && [ -r "$script" ] || { echo "usage: infra-offload-run <build-script>"; exit 2; }
         units="${unitList}"
+        stopped=""
         flag=${flagFile}
         mkdir -p "$(dirname "$flag")"; : > "$flag"
 
@@ -137,17 +143,29 @@ in {
         restore() {
           rc=$?
           rm -f "$flag"
-          systemctl start $units 2>&1 | tail -2 || true
+          # One unit per call, and only the ones that were actually stopped — see the park
+          # site for the measured reason. Printing `$units` here claimed "parked ->
+          # restored" for units that were never parked, which is the receipt a human would
+          # trust in the morning.
+          for u in $stopped; do systemctl start "$u" 2>&1 | tail -2 || true; done
           systemctl set-property nix-daemon.service "MemoryMax=$mem_max" "MemoryHigh=$mem_high" || true
           printf 'infra-offload: %s parked -> restored; nix-daemon MemoryMax back to %s (high %s); build rc=%s\n' \
-            "$units" "$mem_max" "$mem_high" "$rc"
+            "${stopped:-none}" "$mem_max" "$mem_high" "$rc"
           exit "$rc"
         }
         trap restore EXIT INT TERM
 
         printf 'infra-offload: parking %s; nix-daemon cap %s -> %s (high %s -> %s)\n' \
           "$units" "$mem_max" "${cfg.daemonMemoryMax}" "$mem_high" "${cfg.daemonMemoryHigh}"
-        systemctl stop $units || true
+        # One unit per call, never one multi-unit call. Measured 2026-12-10 on this box:
+        # `systemctl stop strata llama-server whisper-server whisper-ws` printed
+        # `Failed to enqueue jobs: Unit whisper-server.service not loaded.` and stopped
+        # nothing — `strata` kept its 20 GiB resident, the raised nix-daemon cap bought
+        # nothing, and the netboot `squashfs` was OOM-killed (exit 137) until the arena was
+        # stopped by hand, after which the same build finished in one pass.
+        for u in $units; do
+          if systemctl stop "$u" 2>/dev/null; then stopped="$stopped $u"; fi
+        done
         systemctl set-property nix-daemon.service \
           MemoryMax=${cfg.daemonMemoryMax} MemoryHigh=${cfg.daemonMemoryHigh} || true
         printf 'infra-offload: running %s\n' "$script"
@@ -177,7 +195,7 @@ in {
           owned_by_node() { [ -n "$loaded" ] && [ "$loaded" != "${defaultPackId}" ]; }
           resume() {
             printf 'infra-ai: restarting ${unitList} — %s\n' "$1"
-            systemctl start ${unitList} 2>&1 | tail -2 || true
+            for u in ${unitList}; do systemctl start "$u" 2>&1 | tail -2 || true; done
           }
           if [ ! -e "$flag" ]; then
             if [ "$probe" = down ]; then

@@ -1,189 +1,93 @@
 diff --git a/engine/src/q4lite/q4_engine.cu b/engine/src/q4lite/q4_engine.cu
-index 066f3cb18..d79795868 100644
+index 115d5e5..2567747 100644
 --- a/engine/src/q4lite/q4_engine.cu
 +++ b/engine/src/q4lite/q4_engine.cu
-@@ -62,9 +62,21 @@ void moe_routed(const GpuModel& m, MoeScratch& ms, int grouped_min_n, int il, in
-         gpu::grouped_tc_dn(ms.gw, m.d_sec4, m.d_experts, lb, m.d_slab_ptrs, P, c.top_k, c.D, c.I_moe, d_act, d_ye, ms.tc_mode, ms.tc_mask, s);
+@@ -118,6 +118,43 @@ bool tc_codes_ok(const GpuModel& m, MoeScratch& ms) {
+     ms.tc_mask = mask;
+     return mask != 0 && (mask & ~((1u << 1) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8))) == 0;
+ }
++// STRATA_Q4_PF_Q8 — this fleet's MoE prefill probe (machines/aibox/STRATA.md, 2026-12-05/06), rewired for 0.1.75.2:
++// upstream merged the Q8_1-activation grouped kernels (grouped_gu_q8 / grouped_dn_q8, Q8Blk* in) but wires them for CUDA only
++// (I.xr_q8 / I.act_q8 are allocated under !STRATA_USE_HIP, so the moe_routed branch below is dead on HIP).  This wires the
++// merged kernels into the scalar grouped branch for any card with __dp4a, behind a staged buffer; off by default
++// (STRATA_Q4_PF_Q8=1 in the unit), and the float path is the fallback if the buffer cannot be grown.
++namespace {
++int g_pf_q8 = 0;
++void* g_q8_stage = nullptr;   // one buffer for gu's and dn's quantized activations: the larger of the two (they never overlap on the stream)
++size_t g_q8_stage_cap = 0;
++size_t q8_stage_need(int P, int top_k, int D, int I) {
++    return std::max(static_cast<size_t>(P / top_k) * static_cast<size_t>(D >> 6), static_cast<size_t>(P) * static_cast<size_t>(I >> 6)) * sizeof(gpu::Q8Blk);
++}
++bool q8_stage_grow(size_t bytes) {
++    if (g_q8_stage && bytes <= g_q8_stage_cap) return true;
++    cudaFree(g_q8_stage);
++    g_q8_stage = nullptr;
++    g_q8_stage_cap = 0;
++    if (cudaMalloc(&g_q8_stage, bytes) != cudaSuccess) return false;
++    g_q8_stage_cap = bytes;
++    return true;
++}
++// quantize x into the staged buffer and run the merged grouped Q8 kernel; false = the buffer could not be grown (the caller falls back to the float path)
++bool pf_q8_gu(const gpu::GroupWork& gw, const GpuModel& m, int lb, const uint8_t* const* slabs, int P, int N, const float* x, float* gu, cudaStream_t s) {
++    if (!q8_stage_grow(q8_stage_need(P, m.cfg.top_k, m.cfg.D, m.cfg.I_moe))) return false;
++    gpu::Q8Blk* xq = static_cast<gpu::Q8Blk*>(g_q8_stage);
++    gpu::quant_q8(x, xq, N, m.cfg.D, false, s);
++    gpu::grouped_gu_q8(gw, m.d_sec4, m.d_experts, lb, slabs, P, m.cfg.top_k, m.cfg.D, m.cfg.I_moe, xq, gu, s);
++    return true;
++}
++bool pf_q8_dn(const gpu::GroupWork& gw, const GpuModel& m, int lb, const uint8_t* const* slabs, int P, const float* act, float* ye, cudaStream_t s) {
++    if (!q8_stage_grow(q8_stage_need(P, m.cfg.top_k, m.cfg.D, m.cfg.I_moe))) return false;   // the same need as gu's: this never grows in practice
++    gpu::Q8Blk* aq = static_cast<gpu::Q8Blk*>(g_q8_stage);
++    gpu::quant_q8(act, aq, P, m.cfg.I_moe, false, s);
++    gpu::grouped_dn_q8(gw, m.d_sec4, m.d_experts, lb, slabs, P, m.cfg.top_k, m.cfg.D, m.cfg.I_moe, aq, ye, s);
++    return true;
++}
++}  // namespace
+ void moe_routed(const GpuModel& m, MoeScratch& ms, int grouped_min_n, int il, int N, const int* d_idx, const float* d_xr, float* d_gu, float* d_act, float* d_ye, cudaStream_t s,
+                 const uint8_t* const* slab_override = nullptr, gpu::Q8Blk* d_xr_q8 = nullptr, gpu::Q8Blk* d_act_q8 = nullptr, bool xr_q8_ready = false) {
+     const Q4Cfg& c = m.cfg;
+@@ -134,15 +171,27 @@ void moe_routed(const GpuModel& m, MoeScratch& ms, int grouped_min_n, int il, in
+         gpu::grouped_tc_dn(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_act, d_ye, ms.tc_mode, ms.tc_mask, s);
      } else if (grouped_min_n > 0 && N >= grouped_min_n && ms.gw.perm) {
          gpu::grouped_route(ms.gw, d_idx, P, s);
--        gpu::grouped_gu(ms.gw, m.d_sec4, m.d_experts, lb, m.d_slab_ptrs, P, c.top_k, c.D, c.I_moe, d_xr, d_gu, s);
--        gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act, false, s, m.d_slab_ptrs);
--        gpu::grouped_dn(ms.gw, m.d_sec4, m.d_experts, lb, m.d_slab_ptrs, P, c.top_k, c.D, c.I_moe, d_act, d_ye, s);
-+        // STRATA_Q4_PF_Q8: the same grouping and routing on dp4a with Q8_1 activations (quant_q8 -> row_dot's Q8 arithmetic).  One
-+        // shared buffer; if dn's quantization cannot be staged the float path below recomputes gu (idempotent) and finishes the layer.
+-        if (d_xr_q8 && d_act_q8) {
+-            gpu::quant_q8(d_xr, d_xr_q8, N, c.D, false, s);
+-            gpu::grouped_gu_q8(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_xr_q8, d_gu, s);
+-            gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act_q8, true, s, slabs);
+-            gpu::grouped_dn_q8(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_act_q8, d_ye, s);
+-        } else {
+-            gpu::grouped_gu(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_xr, d_gu, s);
+-            gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act, false, s, slabs);
+-            gpu::grouped_dn(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_act, d_ye, s);
++        // STRATA_Q4_PF_Q8: the same grouping and routing on dp4a with Q8_1 activations (quant_q8 -> the merged grouped Q8 kernel).  One
++        // staged buffer; if dn's quantization cannot be staged the float path below recomputes gu (idempotent) and finishes the layer.
 +        bool q8 = false;
-+        if (gpu::g_pf_q8 > 0 && c.D % 128 == 0 && c.I_moe % 128 == 0) {
-+            q8 = gpu::grouped_gu_q8(ms.gw, m.d_sec4, m.d_experts, lb, m.d_slab_ptrs, P, c.top_k, c.D, c.I_moe, d_xr, d_gu, s);
++        if (g_pf_q8 > 0 && c.D % 128 == 0 && c.I_moe % 128 == 0) {
++            q8 = pf_q8_gu(ms.gw, m, lb, slabs, P, N, d_xr, d_gu, s);
 +            if (q8) {
-+                gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act, false, s, m.d_slab_ptrs);
-+                q8 = gpu::grouped_dn_q8(ms.gw, m.d_sec4, m.d_experts, lb, m.d_slab_ptrs, P, c.top_k, c.D, c.I_moe, d_act, d_ye, s);
++                gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act, false, s, slabs);
++                q8 = pf_q8_dn(ms.gw, m, lb, slabs, P, d_act, d_ye, s);
 +            }
 +        }
 +        if (!q8) {
-+            gpu::grouped_gu(ms.gw, m.d_sec4, m.d_experts, lb, m.d_slab_ptrs, P, c.top_k, c.D, c.I_moe, d_xr, d_gu, s);
-+            gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act, false, s, m.d_slab_ptrs);
-+            gpu::grouped_dn(ms.gw, m.d_sec4, m.d_experts, lb, m.d_slab_ptrs, P, c.top_k, c.D, c.I_moe, d_act, d_ye, s);
-+        }
-     } else {
-         gpu::moe_gu(m.d_sec4, m.d_experts, lb, d_idx, N, c.top_k, c.n_exp, c.D, c.I_moe, d_xr, false, d_gu, s, m.d_slab_ptrs);
-         gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act, false, s, m.d_slab_ptrs);
-@@ -187,6 +199,7 @@ bool Q4Engine::init(GpuModel& model, const EngineOptions& o, strata::kernels::Pl
-         if (gpu::g_pf_i8_dense > 0 && gpu::g_dense_tc_min_n == 0 && env_int("STRATA_Q4_PF_I8_TRUNK", 1) != 0) gpu::g_dense_tc_min_n = 16;
++            if (d_xr_q8 && d_act_q8) {
++                gpu::quant_q8(d_xr, d_xr_q8, N, c.D, false, s);
++                gpu::grouped_gu_q8(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_xr_q8, d_gu, s);
++                gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act_q8, true, s, slabs);
++                gpu::grouped_dn_q8(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_act_q8, d_ye, s);
++            } else {
++                gpu::grouped_gu(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_xr, d_gu, s);
++                gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act, false, s, slabs);
++                gpu::grouped_dn(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_act, d_ye, s);
++            }
+         }
+     } else if (d_xr_q8 && d_act_q8) {
+         // Blackwell FAST mode (Defect B1 fix): 72-byte Q8Blk __dp4a path for routed MoE decode
+@@ -427,6 +476,7 @@ bool Q4Engine::init(GpuModel& model, const EngineOptions& o, strata::kernels::Pl
  #endif
+         if (gpu::rdna23_rdna2_pf_on(opt.device) && !gpu::rdna23_exact_enabled() && gpu::g_dense_tc_min_n == 0) gpu::g_dense_tc_min_n = 16;
      }
-+    gpu::g_pf_q8 = env_int("STRATA_Q4_PF_Q8", 0);   // STRATA_Q4_PF_Q8: the scalar grouped prefill kernels on dp4a with Q8_1 activations (any card with __dp4a); 0 = off (float activations)
++    g_pf_q8 = env_int("STRATA_Q4_PF_Q8", 0);   // STRATA_Q4_PF_Q8: the scalar grouped prefill kernels on dp4a with Q8_1 activations (any card with __dp4a); 0 = off (float activations)
      const Q4Cfg& c = model.cfg;
      if (!cu_ok(cudaSetDevice(opt.device), "cudaSetDevice", err)) return false;
  #if !defined(STRATA_USE_HIP)
-diff --git a/engine/src/q4lite/q4_moe.cu b/engine/src/q4lite/q4_moe.cu
-index d7851dbd8..c3740b37f 100644
---- a/engine/src/q4lite/q4_moe.cu
-+++ b/engine/src/q4lite/q4_moe.cu
-@@ -489,6 +489,56 @@ __global__ void __launch_bounds__(128) k_grouped(const uint8_t* __restrict__ sec
-     });
- }
- 
-+// Q8 activations (STRATA_Q4_PF_Q8): k_grouped's structure and routing with the dp4a row dot — activations are Q8_1 blocks
-+// (quant_q8's Q8Blk [rows][K/64]) and the arithmetic is row_dot<C, true, ...>'s: per 64-group each lane's 8 products are an exact
-+// i32 (two q4_dp4a), scaled by eff * xb.d and accumulated in fp32 per superblock, butterfly-summed at the end — the same numbers
-+// k_gemv<Q8> gives the decode.  Output layout unchanged: out[pair * rows + row].
-+template <bool DN>
-+__global__ void __launch_bounds__(128) k_grouped_q8(const uint8_t* __restrict__ sec4, const ExpertDesc* __restrict__ desc, int layer_base, const uint8_t* const* __restrict__ slab_ptrs,
-+                                                    const int* __restrict__ perm, const int* __restrict__ tile_e, const int* __restrict__ tile_j, const int* __restrict__ exp_start,
-+                                                    const int* __restrict__ exp_cnt, const int* __restrict__ ntiles, int top_k, int rows, int K, int I, const Q8Blk* __restrict__ act,
-+                                                    float* __restrict__ out, const uint32_t* __restrict__ e8p) {
-+    __shared__ __align__(16) uint32_t s_tab[512];
-+    const int tile = blockIdx.y;
-+    if (tile >= ntiles[0]) return;
-+    const int e = tile_e[tile], j = tile_j[tile];
-+    const int e_glob = layer_base + e;
-+    const ExpertDesc d = desc[e_glob];
-+    const uint8_t* slab = slab_ptrs ? slab_ptrs[e_glob] : sec4 + d.off;
-+    if (!slab) return;
-+    const int start = exp_start[e] + j * kGNT;
-+    const int cnt = min(kGNT, exp_cnt[e] - j * kGNT);
-+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-+    const void* ap[kGNT];
-+    int pp[kGNT];
-+#pragma unroll
-+    for (int t = 0; t < kGNT; ++t) {
-+        pp[t] = t < cnt ? perm[start + t] : perm[start];
-+        ap[t] = act + static_cast<size_t>(DN ? pp[t] : pp[t] / top_k) * (K >> 6);
-+    }
-+    const int code = DN ? d.dn_code : d.gu_code;
-+    const uint8_t* wbase = slab + (DN ? d.dn_off : 2 * I);
-+    const int row0 = (blockIdx.x * 4 + warp) * kGRB;
-+    dispatch_code(code, [&](auto cc) {
-+        constexpr int C = decltype(cc)::value;
-+        fill_tab<C>(s_tab, e8p, threadIdx.x, blockDim.x);
-+        const int nsb = K >> 8;
-+        const uint8_t* rp[kGRB];
-+#pragma unroll
-+        for (int r = 0; r < kGRB; ++r) rp[r] = wbase + static_cast<size_t>(min(row0 + r, rows - 1)) * nsb * sb_bytes(C);
-+        float acc[kGRB][kGNT];
-+        row_dot<C, true, kGRB, kGNT>(rp, nsb, ap, cnt, lane, s_tab, acc);
-+        if (lane == 0) {
-+#pragma unroll
-+            for (int r = 0; r < kGRB; ++r)
-+                if (row0 + r < rows)
-+#pragma unroll
-+                    for (int t = 0; t < kGNT; ++t)
-+                        if (t < cnt) out[static_cast<size_t>(pp[t]) * rows + row0 + r] = acc[r][t];
-+        }
-+    });
-+}
-+
- // ---------------------------------------------------------------------------------------------------------------------------------------------- tensor-core grouped kernels (prefill)
- // out[pair][r] = W_row(r) . x(pair) for the pairs of one expert tile.  The weights of a 64-row block are decoded to fp16 INTEGERS (exact: ternary, E8P, S8_K q, the doubled S3..S6_K q), the float
- // activations come pre-split by k_split_act into fp16 terms (hi + lo = 22 bits, mid for the 3-term mode, MODE & 4: hi only) with a power-of-two scale per 64-group; the tensor cores form the
-@@ -1061,7 +1111,7 @@ bool grouped_alloc(GroupWork& w, int max_pairs, int n_exp) {
- 
- void grouped_free(GroupWork& w) {
-     cudaFree(w.perm); cudaFree(w.tile_e); cudaFree(w.tile_j); cudaFree(w.exp_start); cudaFree(w.exp_cnt); cudaFree(w.ntiles);
--    cudaFree(w.xh); cudaFree(w.xl); cudaFree(w.xm); cudaFree(w.xs);
-+    cudaFree(w.xh); cudaFree(w.xl); cudaFree(w.xm); cudaFree(w.xs); cudaFree(w.q8);
-     w = GroupWork{};
- }
- 
-@@ -1083,6 +1133,45 @@ void grouped_dn(const GroupWork& w, const uint8_t* sec4, const ExpertDesc* desc,
-     k_grouped<true><<<grid, 128, 0, s>>>(sec4, desc, layer_base, slab_ptrs, w.perm, w.tile_e, w.tile_j, w.exp_start, w.exp_cnt, w.ntiles, top_k, D, I, I, act, ye, e8p_dev());
- }
- 
-+// ---------------------------------------------------------------------------------------------------------------------------------------------- Q8 activations (STRATA_Q4_PF_Q8)
-+namespace {
-+// one buffer for gu's and dn's quantized activations: the larger of the two (they never overlap on the stream)
-+size_t q8_need(int P, int top_k, int D, int I) {
-+    return std::max(static_cast<size_t>(P / top_k) * static_cast<size_t>(D >> 6), static_cast<size_t>(P) * static_cast<size_t>(I >> 6)) * sizeof(Q8Blk);
-+}
-+}  // namespace
-+
-+bool q8_alloc(GroupWork& w, size_t bytes) {
-+    if (w.q8 && bytes <= w.q8_cap) return true;
-+    cudaFree(w.q8);
-+    w.q8 = nullptr;
-+    w.q8_cap = 0;
-+    if (cudaMalloc(&w.q8, bytes) != cudaSuccess) return false;
-+    w.q8_cap = bytes;
-+    return true;
-+}
-+
-+// quantize x into the shared buffer and run k_grouped_q8; false = the buffer could not be grown (the caller falls back to the float path)
-+bool grouped_gu_q8(GroupWork& w, const uint8_t* sec4, const ExpertDesc* desc, int layer_base, const uint8_t* const* slab_ptrs, int P, int top_k, int D, int I, const float* x, float* gu, cudaStream_t s) {
-+    if (!q8_alloc(w, q8_need(P, top_k, D, I))) return false;
-+    Q8Blk* xq = static_cast<Q8Blk*>(w.q8);
-+    ::strata::ling32::gpu::quant_q8(x, xq, P / top_k, D, false, s);   // qualified: the file-local anonymous-namespace copy makes an unqualified call ambiguous
-+    const int max_tiles = std::min(w.max_tiles, P / kGNT + w.n_exp + 1);
-+    const dim3 grid((2 * I + 4 * kGRB - 1) / (4 * kGRB), max_tiles);
-+    k_grouped_q8<false><<<grid, 128, 0, s>>>(sec4, desc, layer_base, slab_ptrs, w.perm, w.tile_e, w.tile_j, w.exp_start, w.exp_cnt, w.ntiles, top_k, 2 * I, D, I, xq, gu, e8p_dev());
-+    return true;
-+}
-+
-+bool grouped_dn_q8(GroupWork& w, const uint8_t* sec4, const ExpertDesc* desc, int layer_base, const uint8_t* const* slab_ptrs, int P, int top_k, int D, int I, const float* act, float* ye, cudaStream_t s) {
-+    if (!q8_alloc(w, q8_need(P, top_k, D, I))) return false;   // the same need as gu's: this never grows in practice
-+    Q8Blk* aq = static_cast<Q8Blk*>(w.q8);
-+    ::strata::ling32::gpu::quant_q8(act, aq, P, I, false, s);
-+    const int max_tiles = std::min(w.max_tiles, P / kGNT + w.n_exp + 1);
-+    const dim3 grid((D + 4 * kGRB - 1) / (4 * kGRB), max_tiles);
-+    k_grouped_q8<true><<<grid, 128, 0, s>>>(sec4, desc, layer_base, slab_ptrs, w.perm, w.tile_e, w.tile_j, w.exp_start, w.exp_cnt, w.ntiles, top_k, D, I, I, aq, ye, e8p_dev());
-+    return true;
-+}
-+
- // ---------------------------------------------------------------------------------------------------------------------------------------------- host side of the tensor-core grouped kernels
- namespace {
- struct TcArgs {
-@@ -1225,6 +1314,7 @@ int g_dense_tc_min_n = 0;
- int g_dense_tc_mode = 0;
- int g_pf_i8_moe = 0;
- int g_pf_i8_dense = 0;
-+int g_pf_q8 = 0;   // STRATA_Q4_PF_Q8: the scalar grouped prefill kernels on dp4a with Q8_1 activations
- 
- #if !defined(STRATA_USE_HIP)
- namespace {
-diff --git a/engine/src/q4lite/q4_moe.hpp b/engine/src/q4lite/q4_moe.hpp
-index c6f8feedf..ec274a449 100644
---- a/engine/src/q4lite/q4_moe.hpp
-+++ b/engine/src/q4lite/q4_moe.hpp
-@@ -70,6 +70,10 @@ struct GroupWork {
-     __half *xh = nullptr, *xl = nullptr, *xm = nullptr;
-     float* xs = nullptr;
-     size_t x_cap = 0;   // elements per term
-+    // STRATA_Q4_PF_Q8: the quantized (Q8_1) activations of the scalar grouped kernels — one buffer for gu's and dn's (they never
-+    // overlap on the stream), grown on demand by grouped_gu_q8 / grouped_dn_q8
-+    void* q8 = nullptr;
-+    size_t q8_cap = 0;
- };
- bool grouped_alloc(GroupWork& w, int max_pairs, int n_exp);
- void grouped_free(GroupWork& w);
-@@ -79,6 +83,12 @@ void grouped_gu(const GroupWork& w, const uint8_t* sec4, const ExpertDesc* desc,
- void grouped_dn(const GroupWork& w, const uint8_t* sec4, const ExpertDesc* desc, int layer_base, const uint8_t* const* slab_ptrs, int P, int top_k, int D, int I, const float* act, float* ye,
-                 cudaStream_t s);
- 
-+// ---- Q8 activations of the scalar grouped kernels (STRATA_Q4_PF_Q8): quant_q8 -> Q8Blk, row_dot's Q8 (dp4a) arithmetic.  One shared
-+// buffer in GroupWork (q8/q8_cap), sized for the larger of gu's and dn's need; false = the buffer could not be grown.
-+extern int g_pf_q8;   // 0 = off (the float activations of the scalar grouped path), 1 = Q8_1 activations on dp4a
-+bool grouped_gu_q8(GroupWork& w, const uint8_t* sec4, const ExpertDesc* desc, int layer_base, const uint8_t* const* slab_ptrs, int P, int top_k, int D, int I, const float* x, float* gu, cudaStream_t s);
-+bool grouped_dn_q8(GroupWork& w, const uint8_t* sec4, const ExpertDesc* desc, int layer_base, const uint8_t* const* slab_ptrs, int P, int top_k, int D, int I, const float* act, float* ye, cudaStream_t s);
-+
- // ---- grouped by expert on the tensor cores (prefill batches of >= 32 tokens or so; CUDA sm_70+, not HIP): weights decoded to exact fp16 integers, float activations split into fp16 terms
- // (mode 0: hi + lo = 22 bits, 1: three terms = the float, 4: hi only = fp16 activations), fp32 accumulation, eff scale per 64-group in fp32.  Same grouping, same output layout as grouped_gu / grouped_dn.
- // Codes 1, 3..8 (code 2 has no kernel: use the scalar grouped path when it occurs).  code_mask: bit c set = some expert of the layer has gate/up (down) code c.

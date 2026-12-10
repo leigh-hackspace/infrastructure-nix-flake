@@ -104,6 +104,14 @@
 }: let
   cfg = config.services.strata;
 
+  # The address the engine binds, read from the table rather than written here
+  # (common/hosts.nix is the one fact; machines/aibox/netboot.nix:18 does the same for
+  # the TFTP address, and `just known-hosts` regenerates the pins from that table).
+  # It appears three times in this file -- `--host`, `allowed_hosts` and the gate below
+  # -- and all three must move together, so they read one binding.
+  HOSTS = import ../../common/hosts.nix;
+  lanAddr = HOSTS.aibox;
+
   # The serve layer (`strata-server` = python -m serve.server, plus the pack tools),
   # built from the flake's `strata` input (upstream main) - the same source services2's
   # CUDA engine builds from, so the two cannot drift by nine releases again.  The
@@ -228,7 +236,7 @@
       # (common/front-door.nix + common/int-dns.nix; the guard in
       # machines/gw/int-dns.nix refuses a door that serves a name DNS does not answer).
       allowed_hosts = [
-        "10.3.1.32"
+        lanAddr
         "strata2.int.leighhack.org"
       ];
       api_key = apiKey;
@@ -326,7 +334,11 @@ in {
       # is the unit whose 33-39 GiB arena is the reason the box stopped being the fleet's
       # builder (./STRATA.md), so the pause is the only window in which a big compile here
       # is safe rather than merely fast.
-      after = ["network-online.target"];
+      after = [
+        "network-online.target"
+        "sys-subsystem-net-devices-vlan225.device"
+      ];
+      requires = ["sys-subsystem-net-devices-vlan225.device"];
       wants = ["network-online.target"];
       wantedBy = ["multi-user.target"];
 
@@ -334,7 +346,30 @@ in {
       unitConfig.ConditionPathExists = ultraPack;
 
       serviceConfig = {
-        ExecStart = "${strataPkg}/bin/strata-server --engine strata --config ${configFile} --host 10.3.1.32 --port 8080";
+        # Wait for the address before binding it -- the tftpd unit's measured fix, copied
+        # for the same failure on the same address.  `10.3.1.32` comes from DHCP on
+        # vlan225 and `systemd.network.wait-online` is disabled on this box
+        # (machines/aibox/networking.nix:43), so `After=network-online.target` orders
+        # against a target nothing holds open and the serve layer wins the race often
+        # enough to matter: measured 2026-12-10 14:09-14:15, `cannot listen on
+        # 10.3.1.32:8080: Cannot assign requested address [99]` eight times across five
+        # boots, and the front door logged 39 `connect() failed (111: Connection
+        # refused)` for `strata2.int` in that 14:0x/14:1x hour alone (its journald, the
+        # only witness -- the door keeps no access log, and this box's own
+        # /var/lib/strata/strata.log logs no request lines at all, so neither can say
+        # "served").  `mkNeverGiveUp` already kept the unit from parking in `failed`; the
+        # point, as ./netboot.nix:84-97 puts it for the identical tftpd race, is to make
+        # the *first* start succeed rather than the fourth.
+        #
+        # Both halves of the copy are load-bearing and neither is assumed (AGENTS.md rule
+        # 10): `ip` is spelled absolutely because a unit's PATH is the five packages in
+        # `path=:` -- coreutils, findutils, gnugrep, gnused, systemd -- and a bare `ip`
+        # makes the gate itself fail 45 times, which is a worse version of the bug; and
+        # the grep tests `${lanAddr}/` so it matches the CIDR suffix rather than any
+        # longer prefix.  45 s stays under systemd's default start timeout and it fails
+        # loudly rather than binding something else.
+        ExecStartPre = "+${pkgs.bash}/bin/bash -c 'for i in $(seq 45); do ${pkgs.iproute2}/bin/ip -4 addr show dev vlan225 2>/dev/null | grep -q ${lanAddr}/ && exit 0; sleep 1; done; echo strata: ${lanAddr} never appeared on vlan225 1>&2; exit 1'";
+        ExecStart = "${strataPkg}/bin/strata-server --engine strata --config ${configFile} --host ${lanAddr} --port 8080";
         # A store path is read-only only against **non-root**: 0444 files in 0555
         # directories, and root walks straight past that on ext4.  This unit has no `User=`,
         # so the first time the engine imports its Python control layer (`strata_control`),

@@ -49,15 +49,23 @@ stdenv.mkDerivation (finalAttrs: {
   inherit src;
 
   # The one patch this flake applies to the engine.  `patches/strata-q4lite-prefill-q8.patch` is the
-  # MoE prefill probe from ./STRATA.md's "2026-12-05 (evening): the kernel deep dive, part 2" — the int8
-  # (dp4a) grouped-expert path with Q8_1 activations, which is the one prefill win measured on this card:
+  # MoE prefill probe from ./STRATA.md's "2026-12-05 (evening): the kernel deep dive, part 2" — Q8_1
+  # activations through the dp4a grouped-expert kernels, which is the one prefill win measured on this card:
   # **-6.8% prefill (208.65 vs 223.96 s), moe_routed -21.5%, quality 5/5** on five greedy prompts against
   # the float path, arithmetic-neutral in class (it moves a borderline token, it does not corrupt an answer).
   # It is applied here rather than carried as an override input because it is *deployed*, not measured, and an
   # override is invisible to everyone but the person who typed it.  Off by default in the patch itself: the
   # engine only takes the path when the unit sets `STRATA_Q4_PF_Q8=1` (./strata.nix) — that line and this one
-  # are the switch, and either alone is a no-op.  Upstream carries the same diff as the PR candidate on
-  # Niko1221/Strata#8206.
+  # are the switch, and either alone is a no-op.
+  #
+  # **Rewired 2026-12-09 for the 0.1.75.2 bump (`7f7dda38`)**: upstream merged the PR candidate's kernels
+  # (the `grouped_gu_q8` / `grouped_dn_q8` entry points and the `moe_routed` branch that calls them) but wired
+  # them for CUDA only — the `I.xr_q8` / `I.act_q8` buffers are allocated under `!STRATA_USE_HIP`, so on HIP
+  # the merged branch is dead code and the old three-file patch no longer applied (and would have duplicated
+  # the merged kernels had it fuzzed in).  The patch is now one file, `q4_engine.cu`: it adds the
+  # `STRATA_Q4_PF_Q8` env read, a staged buffer, and the call into the *merged* kernels from the scalar
+  # grouped branch — the HIP half upstream did not merge.  The measurement above is of this arithmetic
+  # (quant_q8 -> the same dp4a grouped kernels); it has not been re-run against 0.1.75.2's kernel rework.
   patches = [./patches/strata-q4lite-prefill-q8.patch];
 
   # The standalone project inside the tree; the cmake setup hook runs
