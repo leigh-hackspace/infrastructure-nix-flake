@@ -279,6 +279,29 @@
         # STRATA_Q4_PF_Q8=0 in this one place is the kill switch; the patch itself is a no-op without it.
         STRATA_Q4_PF_Q8 = "1";
 
+        # The RDNA2 prompt kernels upstream merged for gfx1031/gfx1100 (2026-12-06 `556a2d980`, merged
+        # `8564233ae`, already inside the flake's `7f7dda38` pin), unlocked for this iGPU by
+        # ./patches/strata-q4lite-rdna23-gfx1030.patch.  Upstream's guard refuses an `integrated` device and
+        # a card that does not name itself "RX 6700 XT", so all three lines are needed and the patch alone
+        # would print `STRATA_RDNA23=1 refused on device 0`.
+        #
+        # Measured 2026-12-10 on the deployed argv, serve layer, one 6.9k-token cold read per arm, the SAME
+        # binary both arms and only these three lines apart: **prefill 40.9 -> 50.0 / 50.1 tok/s (+22%,
+        # 179 s -> 149 s; prompt_n 6,936 / 6,943 so neither arm hit the conversation cache)**.  That is the
+        # wall this box has always had — at ~40 tok/s a 20k-token prompt is ~8 min.
+        #
+        # **The price, paid knowingly**: the same arms read `decode-400` **16.5 -> 10.2 tok/s (-38%)**.  It is
+        # not the main engine's `rdna23_rx6700xt()` branches (relaxing only `q4_rdna23.cu` measured +17%
+        # prefill and 16.6 -> 10.5 tok/s decode), and no env undoes it: on HIP `kTcDefault = 0` forces
+        # `opt.tc_min_n = 0` (`q4_engine.cu:397`) and line 428 then raises the global `g_dense_tc_min_n` to 16
+        # with no CLI to pin it, so the decode-side halo-reuse tests see a different threshold.  Pre-0.1.75.2
+        # numbers (36.7 / 40.5 tok/s prefill, 14.0-16.6 decode) are therefore superseded on both axes, and
+        # ./STRATA.md's stage ledger (gdn 37 / moe_routed 28 / attn 15 / hc_pre 14) predates this path.
+        # Remove these three lines to go back; the patch is a no-op without them.
+        STRATA_RDNA23 = "1";
+        STRATA_RDNA23_RDNA2_PF = "1";
+        STRATA_RDNA23_ALLOW_GFX1030 = "1";
+
         # Deliberately NOT carried over from the Qwen3.8 config, each because it names a
         # mechanism this engine does not have: STRATA_HIP_ADAPT_KERNEL_COPY and
         # STRATA_HIP_PROMPT_F16 are the flash_next engine's (its adaptive expert swaps

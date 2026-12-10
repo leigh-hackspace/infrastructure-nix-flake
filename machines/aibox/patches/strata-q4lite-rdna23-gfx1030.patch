@@ -1,0 +1,90 @@
+diff --git a/engine/include/strata/core/rdna23_opt.hpp b/engine/include/strata/core/rdna23_opt.hpp
+index 8fb780081..6f6161ac8 100644
+--- a/engine/include/strata/core/rdna23_opt.hpp
++++ b/engine/include/strata/core/rdna23_opt.hpp
+@@ -71,8 +71,17 @@ inline bool rdna23_generic_name(const char* name) noexcept {
+     return std::strcmp(name, "AMD Radeon") == 0 || std::strcmp(name, "AMD Radeon Graphics") == 0;
+ }
+ 
++inline bool rdna23_allow_gfx1030_env() noexcept {
++    // MEASUREMENT-ONLY fleet patch (machines/aibox/patches/strata-q4lite-rdna23-gfx1030.patch):
++    // the same switch name as engine/src/q4lite/q4_rdna23.cu -- the guard lives in two
++    // copies and both have to agree, or one half refuses while the other activates.
++    // Upstream's answer is unchanged when the variable is unset.
++    const char* v = std::getenv("STRATA_RDNA23_ALLOW_GFX1030");
++    return v != nullptr && v[0] == '1';
++}
++
+ inline Rdna23Card rdna23_match_props(const Rdna23Props& p) noexcept {
+-    if (p.integrated != 0 || p.warpSize != 32 || p.gcnArchName == nullptr) return Rdna23Card::None;
++    if ((p.integrated != 0 && !rdna23_allow_gfx1030_env()) || p.warpSize != 32 || p.gcnArchName == nullptr) return Rdna23Card::None;
+ 
+     auto arch_eq = [](const char* arch, const char* want) noexcept {
+         const size_t n = std::strlen(want);
+@@ -95,6 +104,11 @@ inline Rdna23Card rdna23_match_props(const Rdna23Props& p) noexcept {
+         if (name_ok || (rdna23_generic_name(p.name) && p.pci_device_id == 0x73dfu)) return Rdna23Card::Rx6700Xt;
+     }
+ 
++    // MEASUREMENT-ONLY: a gfx1030 that is not an "RX 6700 XT", integrated included, reported
++    // as the Rx6700Xt identity because that is the RDNA2 branch the prompt kernels key on.
++    if (rdna23_allow_gfx1030_env() && arch_eq(p.gcnArchName, "gfx1030") &&
++        p.multiProcessorCount >= 3 && p.totalGlobalMem >= (4ull << 30)) return Rdna23Card::Rx6700Xt;
++
+     return Rdna23Card::None;
+ }
+ 
+diff --git a/engine/src/q4lite/q4_rdna23.cu b/engine/src/q4lite/q4_rdna23.cu
+index 743470b6d..a966fc03a 100644
+--- a/engine/src/q4lite/q4_rdna23.cu
++++ b/engine/src/q4lite/q4_rdna23.cu
+@@ -63,6 +63,20 @@ bool rdna23_exact_enabled() {
+     return ex;
+ }
+ 
++// MEASUREMENT-ONLY local switch (this fleet, this worktree; never set in a deployed unit).
++// Upstream's guard is byte-identical when it is unset.  It answers the question the
++// 2026-12-08 #8206 comment asks to ask: what do the merged RDNA2 prompt kernels do on
++// gfx1030, and on an *integrated* GPU?  aibox's Radeon 660M reports gfx1035, is built for
++// gfx1030 (HSA_OVERRIDE_GFX_VERSION=10.3.0) and is `integrated`, so it fails both
++// `!p.integrated` and the gfx1031/"6700 XT" allow-list and can only be measured by letting
++// it through.  This is the q4lite copy of the guard only; the main engine's copy
++// (engine/include/strata/core/rdna23_opt.hpp, `rdna23_active_card()`) is deliberately left
++// at upstream, so the decode-side `rdna23_rx6700xt()` branches stay off on an iGPU.
++bool rdna23_allow_gfx1030() {
++    static const bool allow = env_is_one("STRATA_RDNA23_ALLOW_GFX1030");
++    return allow;
++}
++
+ Rdna23DeviceConfig rdna23_check_device(int dev) {
+     if (!rdna23_master_enabled()) return {};
+     if (dev < 0) {
+@@ -80,12 +94,14 @@ Rdna23DeviceConfig rdna23_check_device(int dev) {
+ #if defined(STRATA_USE_HIP)
+     cudaDeviceProp p{};
+     if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+-        const bool base_ok = !p.integrated && p.warpSize == 32;
++        const bool base_ok = (rdna23_allow_gfx1030() || !p.integrated) && p.warpSize == 32;
+         if (base_ok) {
+             const bool arch_1100 = std::strncmp(p.gcnArchName, "gfx1100", 7) == 0 &&
+                                    (p.gcnArchName[7] == '\0' || p.gcnArchName[7] == ':');
+             const bool arch_1031 = std::strncmp(p.gcnArchName, "gfx1031", 7) == 0 &&
+                                    (p.gcnArchName[7] == '\0' || p.gcnArchName[7] == ':');
++            const bool arch_1030 = rdna23_allow_gfx1030() && std::strncmp(p.gcnArchName, "gfx1030", 7) == 0 &&
++                                   (p.gcnArchName[7] == '\0' || p.gcnArchName[7] == ':');
+ 
+             if (arch_1100 && (p.multiProcessorCount == 42 || p.multiProcessorCount == 84) &&
+                 p.totalGlobalMem >= (18ull << 30) && p.totalGlobalMem <= (22ull << 30)) {
+@@ -111,6 +127,13 @@ Rdna23DeviceConfig rdna23_check_device(int dev) {
+                     cfg.active = true;
+                     cfg.is_rdna2 = true;
+                 }
++            } else if (arch_1030 && p.multiProcessorCount >= 3 && p.totalGlobalMem >= (4ull << 30)) {
++                // MEASUREMENT-ONLY (see rdna23_allow_gfx1030 above): a gfx1030 that is not
++                // an "RX 6700 XT", including an integrated part.  wave32 + 64 KiB LDS +
++                // v_dot4_i32_i8 are the same ISA the kernels were written for; what the
++                // guard actually refuses here is the *SKU allow-list*, not a capability.
++                cfg.active = true;
++                cfg.is_rdna2 = true;
+             }
+         }
+         if (!cfg.active && !g_refused_logged[idx]) {

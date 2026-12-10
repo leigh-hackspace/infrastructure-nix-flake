@@ -48,7 +48,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   inherit src;
 
-  # The one patch this flake applies to the engine.  `patches/strata-q4lite-prefill-q8.patch` is the
+  # The two patches this flake applies to the engine.  `patches/strata-q4lite-prefill-q8.patch` is the
   # MoE prefill probe from ./STRATA.md's "2026-12-05 (evening): the kernel deep dive, part 2" — Q8_1
   # activations through the dp4a grouped-expert kernels, which is the one prefill win measured on this card:
   # **-6.8% prefill (208.65 vs 223.96 s), moe_routed -21.5%, quality 5/5** on five greedy prompts against
@@ -66,7 +66,27 @@ stdenv.mkDerivation (finalAttrs: {
   # `STRATA_Q4_PF_Q8` env read, a staged buffer, and the call into the *merged* kernels from the scalar
   # grouped branch — the HIP half upstream did not merge.  The measurement above is of this arithmetic
   # (quant_q8 -> the same dp4a grouped kernels); it has not been re-run against 0.1.75.2's kernel rework.
-  patches = [./patches/strata-q4lite-prefill-q8.patch];
+  #
+  # `patches/strata-q4lite-rdna23-gfx1030.patch` is the **card-guard relaxation** that lets the merged
+  # `STRATA_RDNA23` RDNA2 prompt kernels run on this iGPU at all.  Upstream's guard (2026-12-06 `556a2d980`,
+  # merged `8564233ae`, already inside this flake's `7f7dda38` pin — so this is a patch, not an update) accepts
+  # only an *non-integrated* `gfx1031` naming itself "RX 6700 XT", or a `gfx1100` "RX 7900 XT"; the 660M is
+  # `integrated` and reports `gfx1030` under `HSA_OVERRIDE_GFX_VERSION=10.3.0`, so `STRATA_RDNA23=1` alone
+  # prints `refused on device 0`.  The guard lives in **two** copies (`engine/src/q4lite/q4_rdna23.cu` and
+  # `engine/include/strata/core/rdna23_opt.hpp`) and both must agree, so both are relaxed behind one new
+  # variable, `STRATA_RDNA23_ALLOW_GFX1030=1`, and upstream's answer is byte-identical when it is unset.
+  # Measured 2026-12-10 on the deployed argv through the serve layer, one 6.9k-token cold read per arm, same
+  # binary both arms and three env lines apart: **prefill 40.9 -> 50.0 / 50.1 tok/s (+22%, 179 s -> 149 s)**.
+  # **The cost, and why it is accepted**: `decode-400` reads **16.5 -> 10.2 tok/s (-38%)**.  Relaxing only the
+  # `.cu` copy was measured too (+17% prefill, 16.6 -> 10.5 tok/s decode), so the loss is not the main
+  # engine's `rdna23_rx6700xt()` branches and no env undoes it: on HIP `opt.tc_min_n` is forced to 0 by
+  # `kTcDefault = 0` (`q4_engine.cu:397`) and line 428 then raises the global `g_dense_tc_min_n` to 16 with no
+  # CLI to pin it.  This is therefore a prefill-for-decode trade, taken deliberately because prefill is this
+  # box's wall (~40 tok/s, so a 20k-token prompt is ~8 min) and the operator asked for prefill first; the
+  # kill switch is the three `STRATA_RDNA23*` lines in ./strata.nix, and the patch alone is a no-op.
+  # Upstream offered exactly this as "a gfx1030 gate PR (dense kernel only) with a proper quality check"
+  # (Niko1221/Strata#8206, 2026-12-08) — that PR, not this patch, is the durable fix.
+  patches = [./patches/strata-q4lite-prefill-q8.patch ./patches/strata-q4lite-rdna23-gfx1030.patch];
 
   # The standalone project inside the tree; the cmake setup hook runs
   # `mkdir -p build; cd build; cmake $cmakeDir`, so this is relative to `build/`, i.e.
