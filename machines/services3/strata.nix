@@ -85,6 +85,47 @@
 # the KV and gives back ~0.9 GiB, or `--vram-reserve-mib 512` prices the headroom
 # into the expert cache instead; both are one line and neither is measured yet.
 #
+# ## 2026-12-10: 262144, paid for with the KV format
+#
+# Asked: can this box reach 256K? **Yes — but only with `--kv q4_0`, and the cost is
+# long-document precision, not speed.** The arithmetic is on the card, not on the RAM:
+# the engine calls 10.9 GiB of the 11,264 MiB usable and gave the expert cache 5.43 GiB
+# of it at 131072/int8 (`expert cache auto: 5.43 GiB free … -> 3607 slots`, 1.287 MiB a
+# slot), leaving 307–650 MiB free with the drafter's 12-token verify window already
+# eating 546–634 MiB of that. Doubling the window with **int8** is simply not there —
+# measured on this card by hand-running the same flags once (`--max-context 262144
+# --kv int8`, strata stopped so the arena is free): the engine's own sizing takes the
+# cache's free RAM from 5.43 GiB to **3.66 GiB** and the cache from **3607 slots to 2234**
+# (**−1373, −38 %**), the 12-token verify window captures at **542 MiB** and `nvidia-smi`
+# then reads **509 MiB free** — *below* the 512 MiB the engine treats as its paging guard,
+# before a request has taken anything. services2 ran the same arm on this pack and got
+# slots 1781 → 785, prompt chunk 7680 → 2048 and a 127K read at 744 tok/s instead of 1118
+# (`machines/services2/STRATA.md`, "Context and the KV cache"), and this box is the more
+# exposed of the two — its decode is PCIe-bound with only 4.28 GiB of a 31.6 GiB arena on
+# the card, so taking 38 % of the cache back comes out of tok/s, not out of headroom.
+# `q4_0` costs **+0.2 GiB over what is already spent**: 3327 slots (−280, −7.8 %), chunk
+# still 8192. `k8v4` is the middle ground at ~+0.93 GiB ≈ 740 slots and "more precise than
+# `q4_0` on long documents, prompts 2–5 % slower"; it is the fallback if the answer key moves.
+#
+# **What 256K does *not* buy here: conversation parking.** A park on this pack measures
+# ~20.5 KiB/token, so a full 262,144-token window is a **5.4 GiB snapshot** — above the
+# `--conversation-cache-mib 8192` ceiling (one park, not two) and above what
+# `MemAvailable` can admit beside the 2560 MiB floor (measured 3.5 GiB on this box at
+# 131072). The `--conversation-spill-mib 12288` tier can *hold* two such parks but cannot
+# capture one the RAM will not take, and a restore from it is 5.4 GiB at this drive's
+# measured 2.50 GB/s, ~2.2 s. So the window is bought and full-window parking is not:
+# the `175,090 ms → 3,275 ms` reuse win is bounded by RAM, not by `--max-context`. Do not
+# lower `--conversation-cache-min-free-mib` to answer that — on a swapless box that flag
+# is the OOM guard, and the honest next step is the two 16 GiB DIMMs `./README.md` names.
+#
+# **Re-verify with** (all four, after any start of this unit):
+#   sudo grep -aE 'engine started|expert cache auto:|prompt chunk auto|resident RAM:' /var/lib/strata/strata.log | tail -4
+#   nvidia-smi --query-gpu=memory.used,memory.free --format=csv
+#   python3 machines/services2/strata-tune/strata-needle.py https://strata3.int.leighhack.org 262144   # must be 2/2; measured prompt_n=241183, and asking it for 300000 is an HTTP 400, so 262144 is never itself the prompt_n
+#   sudo grep -aE 'conversation cache: (parked|restored|skip parking|off)' /var/lib/strata/strata.log | tail -6
+# A `LOW: requests may stall` line or a verify capture under 512 MiB is the walk-back:
+# `--max-context 196608` or `--kv k8v4`, one line each.
+#
 # ## Where the data lives (and why not in the store)
 #
 # The 476 GB NVMe (`nvme0n1`, SK hynix PC601, wiped 2026-11-21 — it still held a
@@ -203,25 +244,27 @@
   useMtp = false;
 
   # VRAM budget, written down because every number here is a choice:
-  #   dense weights + buffers   ~5 GiB   (services2's measured figure for this pack)
-  #   KV int8 @ 131072          ~1.8 GiB (services2's measured slope for this pack)
-  #   expert cache              auto     = whatever is left (4.64 GiB ⇒ 3,607 experts)
-  #   free with everything up   646 MiB (see "The two margins" above)
+  #   dense weights + buffers   ~5.5 GiB (10.9 GiB the engine calls usable, less the
+  #                             5.43 GiB it reported free for the cache at the 131072 start)
+  #   KV q4_0 @ 262144          1.92 GiB (7.3 KiB/token; int8 at the same window measured
+  #                             3.66 GiB of cache RAM left, i.e. ~1.8 GiB more spent)
+  #   expert cache              auto     = whatever is left (5.07 GiB ⇒ 3327 slots)
+  #   free with everything up   ~600 MiB, of which the drafter's verify window takes ~550
   #
-  # **131072 since 2026-11-21, raised from the 32768 it first booted at.** The first
-  # boot measured 10,447 MiB of the card's 11,264 used with 716 MiB free at 32K, and
-  # `--expert-cache auto` re-sizes from what is left rather than refusing, so the
-  # extra ~1.35 GiB of KV is taken out of the cache: ~4,100 slots become ~2,700, which
-  # is where a token's missed expert goes from a VRAM read to a RAM or SSD read. That
-  # is the price, and it is paid in decode rate, not in correctness. The model is
-  # trained well past this (services2 serves the same pack at 131072), and the RAM
-  # side does not move — the KV stays in VRAM, which is what `setup.py`'s
-  # `kv_streaming_wanted` rule says once the arena is resident.
+  # **262144 since 2026-12-10; 131072 before that, and 32768 at the very first boot.** The
+  # whole argument is in the header above: at 32K the first boot used 10,447 MiB of the
+  # card's 11,264 with 716 MiB free, and `--expert-cache auto` re-sizes from what is left
+  # rather than refusing, so every doubling of the window comes out of the cache — which is
+  # where a token's missed expert goes from a VRAM read to a RAM or SSD read, i.e. out of
+  # decode rate. 262144 is affordable only because `--kv q4_0` makes the KV *smaller per
+  # token* than the int8 it is replacing at half the window. 262144 is also the model's
+  # **trained** `ctx_train`, so nothing here needs rope scaling (services2's row serves the
+  # same pack at 262144).
   #
   # Watch the engine's own warning after the load: a `LOW: requests may stall; add
   # --vram-reserve-mib` line means the cache took too much of the card and this is one
-  # line to walk back (65536 halves the KV and gives back ~0.9 GiB).
-  context = 131072;
+  # line to walk back (`196608`, or `k8v4`).
+  context = 262144;
 
   engineArgs =
     [
@@ -240,7 +283,19 @@
       "--max-context"
       (toString context)
       "--kv"
-      "int8"
+      "q4_0"
+      # **Why q4_0 and not int8: the window has to be paid for, and this card has no
+      # headroom to pay it in GiB.** Hand-measured on this card, `int8` at 262144 leaves the
+      # cache 2234 slots (3607 at 131072) and the card 509 MiB free after the verify window
+      # — under its own 512 MiB paging guard; `q4_0` is 1.92 GiB, which is ~0.2 GiB more
+      # than the int8 this box was already carrying at 131072, and 3327 slots. The price is precision on long documents, not
+      # throughput: upstream's kv bench puts q4_0 at +13 % perplexity vs int8 on 8K-token
+      # documents (KL 0.297 from fp16) while int8 is indistinguishable from fp16, and
+      # `k8v4` sits between them at 2.65 GiB, "more precise than `q4_0` on long documents,
+      # prompts 2–5 % slower". The answer key and a 262K needle are the gate for this line
+      # (see the header's re-verify block); if either moves, `k8v4` is the fallback and it
+      # costs ~740 cache slots.
+      #
       # **The K/V's *tier* — and why nothing is spelled for it here.** On 2026-11-22
       # someone read the live start and thought the K/V should stop living in VRAM,
       # so `--kv-resident 32768` was written into this list; it was **reverted the

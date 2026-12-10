@@ -10,8 +10,8 @@
 #
 # A pack name is not a name with one answer: `qwen3.8-flash-next-coder-iq1m` answered on
 # services2 at 262144 tokens and on services3 at 131072 (measured 2026-11-28,
-# `docs/llm-hub.md` §1), and the two boxes still disagree about the window for every pack
-# they share. So a menu keyed by model cannot state which window you get, and a client
+# `docs/llm-hub.md` §1), `qwen4-35b-a3b-iq1s` answers 8192 on services4, and services3's
+# Q2_0 row was raised from 131072 to 262144 on 2026-12-10 (`machines/services3/README.md`). So a menu keyed by model cannot state which window you get, and a client
 # cannot ask. Keying by box and rendering `services2/qwen3.8-flash-next-coder-iq1m` makes
 # every row unambiguous by construction, and it is the same key the state file already
 # uses for the same reason.
@@ -216,7 +216,7 @@ let
       # what the engine lists in `/v1/models` and `plan.rs` joins on it.
       pack = "qwen3.8-flash-next-q2_0";
       title = "Qwen3.8-Flash-Next (Q2_0, 180B) on the GTX 1080 Ti";
-      note = "CUDA 12.8 / sm_61 (Pascal), the full model at 2-bit — not the 1-bit Coder fine-tune; 31.6 GiB of experts, 4.6 GiB on the card, 30.2 GiB resident in RAM (N of N lendable slots, so nothing reads the NVMe mid-prompt), 131072 context verified at 73,534 tokens; decode 27.1 tok/s, prefill 493; `machines/services3/strata.nix`";
+      note = "CUDA 12.8 / sm_61 (Pascal), the full model at 2-bit — not the 1-bit Coder fine-tune; 31.6 GiB of experts, 4.28 GiB on the card in 3327 slots, 27.64 GiB resident in RAM, **262144** context at `--kv q4_0` (262144 at `int8` does not fit: 2234 slots and 509 MiB free on the card), needle 2/2 at 241,183 tokens; decode 24.0 tok/s, prefill 486.7 at 73,062; `machines/services3/strata.nix`";
       switchable = false;
       via = "strata3.int.leighhack.org";
       loadMs = 0;
