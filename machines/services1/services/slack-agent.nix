@@ -13,7 +13,7 @@
 #   that knows the building exists. Read-only: every handler issues `GET` and
 #   nothing else, which is the answer to "the agent's input is Slack text".
 # * `slack-agent.service` — the harness. Slack Socket Mode, the tool-calling loop,
-#   and the answer. Dials `https://strata.int.leighhack.org/v1` and its fallbacks,
+#   and the answer. Dials `https://strata-services2.int.leighhack.org/v1` and its fallbacks,
 #   where the front door injects the engine key, so **this unit holds no LLM
 #   credential at all** (`common/nginx/front-door.nix`'s `strataBearer`, and rule 31).
 #

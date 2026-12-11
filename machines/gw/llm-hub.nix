@@ -39,8 +39,8 @@
 # not tidiness. The router runs on the box that *answers* `*.int`, so an ordinary request
 # would be nginx proxying to itself through its own resolver — one edit of
 # `common/int-dns.nix` away from a loop, and unanswerable from the error text. The pin is
-# also what keeps the engine key out of this unit: the door's rows for `strata.int`,
-# `strata2.int` and `strata3.int` inject `strataBearer`, so the router holds no LLM
+# also what keeps the engine key out of this unit: the door's rows for `strata-services2.int`,
+# `strata-aibox.int` and `strata-services3.int` inject `strataBearer`, so the router holds no LLM
 # credential of its own, and `common/check-llm-plans.nix` refuses a plan row whose door row
 # does not. Dialling `10.3.1.21:8080` directly would have been one less hop and a key in a
 # unit on the router — the sentence `docs/llm-hub.md` §3 refuses to allow.

@@ -29,7 +29,7 @@
 # is one dnsmasq record (`dhcp-host=… ,services3`) inside the zone `int.leighhack.org`,
 # and `dhcp-fqdn` hands the lease out again under `<name>.<zone>`, so the record's name
 # exists both bare and qualified, and neither form is a row in `common/int-dns.nix` or
-# `common/front-door.nix` (the engine's own name, `strata3.int`, is that row — rule 24).
+# `common/front-door.nix` (the engine's own name, `strata-services3.int`, is that row — rule 24).
 # What **is** true, and is the trap instead: `getent hosts services3` run **on the box
 # that owns the name** answers `127.0.0.2` — NixOS writes `127.0.0.2  <machine-name>` into
 # every flake box's own `/etc/hosts` (measured on services1 and on services3 2026-11-25;

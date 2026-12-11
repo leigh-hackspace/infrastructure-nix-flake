@@ -16,7 +16,7 @@ A bench must not depend on which cache dials the box under test has, so it asks 
 prompts and prints `prompt_n` first.
 
   # through the front door, which injects the engine's api_key
-  python3 strata-bench.py https://strata.int.leighhack.org
+  python3 strata-bench.py https://strata-services2.int.leighhack.org
 
   # or straight at the engine, with the key in the environment
   STRATA_BENCH_KEY=... python3 strata-bench.py http://10.3.1.21:8080
@@ -32,7 +32,7 @@ import sys
 import time
 import urllib.request
 
-base = (sys.argv[1] if len(sys.argv) > 1 else "https://strata.int.leighhack.org").rstrip("/")
+base = (sys.argv[1] if len(sys.argv) > 1 else "https://strata-services2.int.leighhack.org").rstrip("/")
 key = os.environ.get("STRATA_BENCH_KEY")
 
 # Each LINE tokenises to about 43 tokens, so ask in lines computed from that.

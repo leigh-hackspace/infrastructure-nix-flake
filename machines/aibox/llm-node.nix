@@ -11,7 +11,7 @@
 # the Qwen4 pack this module declares a **unit**, not a command, and the controller
 # (`crates/llm-node`) *yields* the card to that unit and takes it back. So the failure
 # mode of a broken controller is that the flash-next pack cannot be loaded — and pi, the
-# Slack bot and anything dialling `strata2.int` directly keep the endpoint they have
+# Slack bot and anything dialling `strata-aibox.int` directly keep the endpoint they have
 # always had, supervised by init, exactly as they were before this file existed.
 #
 # The flash-next pack is the inverse: a child process this module starts (the main
@@ -97,7 +97,7 @@
   rocm10 = pkgs.callPackage ./rocm10-runtime.nix {};
 
   # The API key both packs demand, read the same way `./strata.nix` reads it: gw injects
-  # one key (`strataBearer = true` on the door's `strata2.int` row), so a second key would
+  # one key (`strataBearer = true` on the door's `strata-aibox.int` row), so a second key would
   # be a 401 on the door's path. Gated by name through `infra.buildTimeSecrets` already —
   # this is the same secret the unit's config embeds, not a new one.
   apiKey = builtins.readFile (config.sopsSecretText "strata_api_key");
@@ -186,7 +186,7 @@
       log = flash.log;
       allowed_hosts = [
         "10.3.1.32"
-        "strata2.int.leighhack.org"
+        "strata-aibox.int.leighhack.org"
       ];
       api_key = apiKey;
       backend = "hip";
@@ -331,10 +331,10 @@ in {
       }
       {
         # Both packs answer the same name on the same port, which is what lets the front
-        # door's `strata2.int` row serve either without knowing anything was swapped. That
+        # door's `strata-aibox.int` row serve either without knowing anything was swapped. That
         # is only true while `./strata.nix` still binds this address and port.
         assertion = HOSTS.aibox == "10.3.1.32";
-        message = "infra.llmNode hardcodes the engines' 10.3.1.32:8080 (the address the front door's strata2.int row proxies to); if aibox moved, the flash config above must move with it.";
+        message = "infra.llmNode hardcodes the engines' 10.3.1.32:8080 (the address the front door's strata-aibox.int row proxies to); if aibox moved, the flash config above must move with it.";
       }
     ];
 

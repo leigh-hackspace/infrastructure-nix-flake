@@ -274,7 +274,7 @@ mod tests {
 
     const TWO: &str = r#"{
       "endpoints": [
-        {"id":"strata","name":"Strata (aibox)","baseUrl":"https://strata2.int.leighhack.org/v1",
+        {"id":"strata","name":"Strata (aibox)","baseUrl":"https://strata-aibox.int.leighhack.org/v1",
          "apiKey":"front-door","compat":{"maxTokensField":"max_tokens"},"maxTokensDivisor":8},
         {"id":"llama","baseUrl":"http://10.3.1.22:8080/v1","reasoning":"false",
          "input":["text","image"],"contextWindow":262144,"maxTokens":32768}
@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(eps[0].max_tokens_divisor, 8);
         assert_eq!(eps[0].max_tokens_min, 4096);
         assert_eq!(eps[0].reasoning, ReasoningMode::Auto);
-        assert_eq!(eps[0].probe_root, "https://strata2.int.leighhack.org");
+        assert_eq!(eps[0].probe_root, "https://strata-aibox.int.leighhack.org");
         assert!(eps[0].context_window.is_none());
         assert_eq!(eps[1].reasoning, ReasoningMode::No);
         assert_eq!(eps[1].input, vec!["text", "image"]);

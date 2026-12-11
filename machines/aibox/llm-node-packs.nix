@@ -34,7 +34,7 @@
 
   packs = {
     # The engine the box boots with, so that pi and the Slack bot — which dial
-    # `strata2.int.leighhack.org` directly and have no idea any of this exists — find a
+    # `strata-aibox.int.leighhack.org` directly and have no idea any of this exists — find a
     # model loaded. `./strata.nix` owns its flags; the pack is provided by the unit, not
     # by a child process, so a broken controller cannot take the box's default model down.
     # `default = true` is what `./offload.nix`'s watchdog compares the controller's state

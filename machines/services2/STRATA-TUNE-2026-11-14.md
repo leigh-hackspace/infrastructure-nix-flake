@@ -152,7 +152,7 @@ python3 machines/services2/strata-tune/strata-tune-report.py   # /tmp/arm-*.log 
 # the greedy answer checks: the fingerprint (does output move) and the score (is it right)
 python3 machines/services2/strata-tune/strata-answer-check.py http://127.0.0.1:8123
 python3 machines/services2/strata-tune/strata-answer-score.py  http://127.0.0.1:8123
-python3 machines/services2/strata-tune/strata-answer-score.py  https://strata.int.leighhack.org  # live, via the door
+python3 machines/services2/strata-tune/strata-answer-score.py  https://strata-services2.int.leighhack.org  # live, via the door
 
 # the box under real traffic, phases labelled in one CSV, no downtime (~3 min)
 sudo python3 machines/services2/strata-tune/strata-phases.py   # -> /tmp/strata-phases.csv

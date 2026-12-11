@@ -121,7 +121,7 @@
 # **Re-verify with** (all four, after any start of this unit):
 #   sudo grep -aE 'engine started|expert cache auto:|prompt chunk auto|resident RAM:' /var/lib/strata/strata.log | tail -4
 #   nvidia-smi --query-gpu=memory.used,memory.free --format=csv
-#   python3 machines/services2/strata-tune/strata-needle.py https://strata3.int.leighhack.org 262144   # must be 2/2; measured prompt_n=241183, and asking it for 300000 is an HTTP 400, so 262144 is never itself the prompt_n
+#   python3 machines/services2/strata-tune/strata-needle.py https://strata-services3.int.leighhack.org 262144   # must be 2/2; measured prompt_n=241183, and asking it for 300000 is an HTTP 400, so 262144 is never itself the prompt_n
 #   sudo grep -aE 'conversation cache: (parked|restored|skip parking|off)' /var/lib/strata/strata.log | tail -6
 # A `LOW: requests may stall` line or a verify capture under 512 MiB is the walk-back:
 # `--max-context 196608` or `--kv k8v4`, one line each.
@@ -176,7 +176,7 @@
 # address from common/hosts.nix, now a **wired** one in the services block (VLAN 225)
 # rather than the Wi-Fi dongle's lease in VLAN 226 — with
 # `Authorization: Bearer <strata_api_key>` on every `/v1/*` call; `/health` needs none.
-# The door row is `strata3.int.leighhack.org` (common/front-door.nix, `strataBearer = true`),
+# The door row is `strata-services3.int.leighhack.org` (common/front-door.nix, `strataBearer = true`),
 # which is how every client should reach it: the engine's own Host check and the door's
 # key injection are both satisfied by that name.
 #
@@ -443,7 +443,7 @@
       allowed_hosts = [
         "${HOSTS.services3}"
         "services3"
-        "strata3.int.leighhack.org"
+        "strata-services3.int.leighhack.org"
       ];
       api_key = apiKey;
       backend = "cuda";
@@ -511,7 +511,7 @@ in {
     boot.kernel.sysctl."vm.swappiness" = 10;
 
     # A driver bump + a `switch` leaves the old NVIDIA module under new
-    # user-space; strata then cannot reach the card and `strata3.int` 502s with
+    # user-space; strata then cannot reach the card and `strata-services3.int` 502s with
     # every unit healthy. The guard makes the unit say so, and mkNeverGiveUp
     # below keeps it retrying until the reboot. common/gpu-driver-match.nix.
     infra.nvidiaDriverMatchGuard = {

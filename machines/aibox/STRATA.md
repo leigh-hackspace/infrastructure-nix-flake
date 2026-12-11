@@ -1,6 +1,6 @@
 # Strata on aibox — measured behaviour and what to try next
 
-Qwen3.8-Flash-Next (125 B total / ~6 B active MoE) running as `strata.service` on the Radeon 660M iGPU + system RAM + NVMe. Config: `strata.nix` (service) + `strata-package.nix` (engine build) + `rocm10-runtime.nix` (the optional ROCm 10 userspace runtime). Endpoints: `http://10.3.1.32:8080/v1` directly and `https://strata2.int.leighhack.org/v1` through the front door on `gw` (one row in `common/front-door.nix`; this box has no nginx of its own).
+Qwen3.8-Flash-Next (125 B total / ~6 B active MoE) running as `strata.service` on the Radeon 660M iGPU + system RAM + NVMe. Config: `strata.nix` (service) + `strata-package.nix` (engine build) + `rocm10-runtime.nix` (the optional ROCm 10 userspace runtime). Endpoints: `http://10.3.1.32:8080/v1` directly and `https://strata-aibox.int.leighhack.org/v1` through the front door on `gw` (one row in `common/front-door.nix`; this box has no nginx of its own).
 
 > **Parked 2026-10-17, un-parked 2026-10-28, and the trade it was parked for is gone: no box delegates its builds anywhere since 2026-11-23.** It was disabled so this box could be the network's build machine: the IQ2_XS expert arena is ~33 GiB of RAM a build needs, and `llama-server` got its `wantedBy` back. It runs again — on the flake's `strata` input instead of its own nine-releases-stale pin, and behind a new name. **The RAM trade was real until it was fatal**: with the engine loaded this box had ~10 GiB left for the builds of five machines, and that is what killed the engine three times in 2026-11 (the 2026-11-23 section near the end of this file has both receipts, the `/proc/vmstat` totals and the fix). So `systemctl stop strata` before a nixpkgs bump or anything that links a browser is still the advice for *this* box's own builds, but the box's `nix-daemon` is now capped and the engine's pages are protected. `strata.nix`'s `expertCache` stays the dial when a build and the engine must genuinely share a window. What made this an un-parking rather than a rebuild from scratch is that the model data under `/home/leigh-admin/Models` and `/home/leigh-admin/Strata` lives outside the store and the parking never touched it. The numbers below are what it measured, on this box, with the config `strata.nix` still describes.
 
@@ -98,8 +98,8 @@ Ranked cost: **CPU expert pool ~95 ms/window** (the engine logs *"this CPU has n
 ## Operational notes
 
 - **Ports:** 8080 strata, 8100/8081 llama-server, **8090 is frigate-monitor** (a bench client hitting it gets `HTTP 405: Method Not Allowed` and looks like a Strata failure). The harness uses 8123.
-- **The engine binds `10.3.1.32` (its `--host`), not loopback.** `proxy_pass` to `127.0.0.1:8080` is a silent 502 — the one thing the `strata2.int` row in `common/front-door.nix` exists to get right. And `10.3.1.32:8080` is reachable on the LAN because this box's firewall is off (`machines/aibox/networking.nix`), which is why the engine has an `api_key` rather than trusting a network.
-- **`ai.int.leighhack.org` is now broken by this module.** On services1 (`machines/services1/ai.nix:28`) it proxies to `10.3.1.32:8081`, i.e. aibox's llama-server, which `displaceLlamaServer` stops → the vhost answers 502, and both Pi hosts still have it as their default (`llamaServerUrl` and `defaultProvider` in `~/.pi/agent/settings.json`). Either repoint that vhost at Strata on :8080 (the `strata2.int` row is the same shape with one address changed) or point pi at the `strata` provider in `~/.pi/agent/models.json`.
+- **The engine binds `10.3.1.32` (its `--host`), not loopback.** `proxy_pass` to `127.0.0.1:8080` is a silent 502 — the one thing the `strata-aibox.int` row in `common/front-door.nix` exists to get right. And `10.3.1.32:8080` is reachable on the LAN because this box's firewall is off (`machines/aibox/networking.nix`), which is why the engine has an `api_key` rather than trusting a network.
+- **`ai.int.leighhack.org` is now broken by this module.** On services1 (`machines/services1/ai.nix:28`) it proxies to `10.3.1.32:8081`, i.e. aibox's llama-server, which `displaceLlamaServer` stops → the vhost answers 502, and both Pi hosts still have it as their default (`llamaServerUrl` and `defaultProvider` in `~/.pi/agent/settings.json`). Either repoint that vhost at Strata on :8080 (the `strata-aibox.int` row is the same shape with one address changed) or point pi at the `strata` provider in `~/.pi/agent/models.json`.
 - **A killed engine keeps its GTT.** If an experiment engine is SIGKILLed, the next `strata.service` start fails with `cudaMalloc(1538035200) for the weight arena failed (out of memory): 60 MiB of 53393 MiB VRAM free on this GPU`. Kill the leftover `bin/strata --serve` process, wait ~10 s, then start the unit.
 - **`--expert-cache 0` is not "no cache"** — the engine auto-fills whatever fits (12 167 experts / 16.31 GiB measured). Use an explicit number.
 - **llama-server and strata cannot be resident together** (llama-server holds ~33 GB of GTT). `systemctl stop strata && systemctl start llama-server` for the small models; the unit's `ConditionPathExists` on the pack index keeps the service from crash-looping before the hand-run prep exists.
@@ -274,7 +274,7 @@ Re-measure with:
 
 ```
 sudo machines/aibox/strata-tune/power-probe.sh /tmp/ap.csv &      # read-only
-python3 machines/aibox/strata-tune/strata-bench.py https://strata2.int.leighhack.org
+python3 machines/aibox/strata-tune/strata-bench.py https://strata-aibox.int.leighhack.org
 sudo pkill -f power-probe.sh
 ```
 
@@ -410,9 +410,9 @@ Requested as "use ROCm 10 if you can", so: **nixpkgs cannot express it and the c
 
 ### The endpoint, and why there is no nginx here
 
-`strata.nix` used to end with `services.nginx.virtualHosts."aibox.int.leighhack.org" .locations."/llm/"`. That is wrong twice over now: this box has no nginx (see the headers of `frigate-monitor.nix` and `status-dashboard.nix`), and the front door on `gw` owns every name the network has one of. The engine is therefore one row in `common/front-door.nix` — `strata2.int.leighhack.org` → `http://10.3.1.32:8080`, `strataBearer = true`, 1024M body, 3600 s timeouts, no buffering — plus its label in `common/int-dns.nix`; the guard in `machines/gw/int-dns.nix` is what refuses a door that serves a name DNS does not answer, and `nixos-rebuild dry-build --flake .#gw` is clean with both. `strata2` because `strata` is services2's engine: different box, different quant, two names for two models.
+`strata.nix` used to end with `services.nginx.virtualHosts."aibox.int.leighhack.org" .locations."/llm/"`. That is wrong twice over now: this box has no nginx (see the headers of `frigate-monitor.nix` and `status-dashboard.nix`), and the front door on `gw` owns every name the network has one of. The engine is therefore one row in `common/front-door.nix` — `strata-aibox.int.leighhack.org` → `http://10.3.1.32:8080`, `strataBearer = true`, 1024M body, 3600 s timeouts, no buffering — plus its label in `common/int-dns.nix`; the guard in `machines/gw/int-dns.nix` is what refuses a door that serves a name DNS does not answer, and `nixos-rebuild dry-build --flake .#gw` is clean with both. `strata-aibox` because `strata-services2` is services2's engine: different box, different quant, two names for two models — and since 2026-12-11 the name says which box rather than which number, the way `strata-services3` already did.
 
-The engine also has an `api_key` now (it said so itself for a year: "WARNING: no API key - anyone on your network can use this model", and this box's firewall is off). It is `strata_api_key`, the same secret services2's engine holds, because `strataBearer` in the door renders exactly one `proxy_set_header Authorization` — a per-engine key would 401 the door's own path. Clients that used `http://10.3.1.32:8080/v1` directly now need that key; the pi clients are pointed at `https://strata2.int.leighhack.org/v1` instead, where the door injects it and no client holds a secret (`common/pi-endpoints.nix`, and the finding in `machines/aibox/STRATA.md` "Pi clients" — the direct addresses had crept back into four boxes' `models.json`, with the key beside them).
+The engine also has an `api_key` now (it said so itself for a year: "WARNING: no API key - anyone on your network can use this model", and this box's firewall is off). It is `strata_api_key`, the same secret services2's engine holds, because `strataBearer` in the door renders exactly one `proxy_set_header Authorization` — a per-engine key would 401 the door's own path. Clients that used `http://10.3.1.32:8080/v1` directly now need that key; the pi clients are pointed at `https://strata-aibox.int.leighhack.org/v1` instead, where the door injects it and no client holds a secret (`common/pi-endpoints.nix`, and the finding in `machines/aibox/STRATA.md` "Pi clients" — the direct addresses had crept back into four boxes' `models.json`, with the key beside them).
 
 **And the trade that is not free:** enabling strata clears `llama-server`'s `wantedBy`, so `ai.int.leighhack.org` and `ai.leighhack.org` — origin vhosts on services1 proxying to `10.3.1.32:8081` — answer 502 while the engine has the box. `systemctl stop strata && systemctl start llama-server` is the swap, and `strata.nix` keeps `services.strata.displaceLlamaServer` as the switch for it.
 
@@ -431,13 +431,13 @@ Two operational notes from the switch itself:
 **The door half, same day.** `just deploy gw` landed 210731b on the router (the recipe fetches, switches and confirms in one ssh call; `system-good` and `/run/current-system` equal afterwards, `systemctl list-units --failed` empty, nginx and dnsmasq restarted to pick up the new row and the new hosts file). Per AGENTS rule 22 the mandatory follow-up is `systemctl start front-door-cert-check.service`, and it read `leighhack.org is CA-issued and not near expiry: issuer=C=US, O=Let's Encrypt, CN=YE2` — the only check that distinguishes a real certificate from the minica fallback. What the name then does, from a LAN client with **no key of its own**:
 
 ```console
-$ getent ahostsv4 strata2.int.leighhack.org
-10.3.1.1  STREAM strata2.int.leighhack.org
-$ curl -s https://strata2.int.leighhack.org/v1/models | head -c 80
+$ getent ahostsv4 strata-aibox.int.leighhack.org
+10.3.1.1  STREAM strata-aibox.int.leighhack.org
+$ curl -s https://strata-aibox.int.leighhack.org/v1/models | head -c 80
 {"object": "list", "data": [{"id": "qwen3.8-flash-next-iq2xs", …
 $ curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' -X POST \
     -H 'Content-Type: application/json' -d '{"model":"qwen3.8-flash-next-iq2xs",…220 tokens…}' \
-    https://strata2.int.leighhack.org/v1/chat/completions
+    https://strata-aibox.int.leighhack.org/v1/chat/completions
 200 17.787979s      # 220 tokens = ~12.4 tok/s, the same rate as localhost
 ```
 
@@ -448,7 +448,7 @@ $ curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' -X POST \
 
 ## Prefill 2.2× from `STRATA_HIP_PROMPT_F16`, and what the conversation cache actually parks (2026-10-28)
 
-Two changes, one restart each, measured against the same fixed prompt in both arms (`strata2.int.leighhack.org`, `temperature: 0`, one request in flight, ~59 KB of pseudo-random prose = **13,069 prompt tokens**). Both are in `strata.nix`; both came from the question "should we drop to 192K context to fund the conversation cache?", and the answer measured out as **no** — the context change was never needed and neither of these required it.
+Two changes, one restart each, measured against the same fixed prompt in both arms (`strata-aibox.int.leighhack.org`, `temperature: 0`, one request in flight, ~59 KB of pseudo-random prose = **13,069 prompt tokens**). Both are in `strata.nix`; both came from the question "should we drop to 192K context to fund the conversation cache?", and the answer measured out as **no** — the context change was never needed and neither of these required it.
 
 | | before (`F16` off, cache off) | after (`F16` on, cache 1536 MiB) |
 |---|---|---|
@@ -495,7 +495,7 @@ Now: `common/pi-endpoints.nix` declares the endpoints (including the front-door 
 
 What has **not** changed, and is the part worth keeping:
 
-- `strata` is `https://strata2.int.leighhack.org/v1` on purpose. `strataBearer = true` on that door row injects the engine's `api_key`, so no client holds an inference secret and the placeholder `apiKey` never reaches anything that reads it. Pointing a client back at `http://10.3.1.32:8080/v1` is a 401 for anyone without `strata_api_key` — and putting the address in a client is also how the key ends up next to it, which is what just happened.
+- `strata` is `https://strata-aibox.int.leighhack.org/v1` on purpose. `strataBearer = true` on that door row injects the engine's `api_key`, so no client holds an inference secret and the placeholder `apiKey` never reaches anything that reads it. Pointing a client back at `http://10.3.1.32:8080/v1` is a 401 for anyone without `strata_api_key` — and putting the address in a client is also how the key ends up next to it, which is what just happened.
 - `strata-zen3` (`https://llm.ai.chrisdell.info/v1`) is the fast fallback (51 tok/s decode, 1184 tok/s prefill), worth using for anything with a big context until aibox's prefill gets better.
 
 To make either the default, set in `~/.pi/agent/settings.json`: `"defaultProvider": "strata"`, `"defaultModel": "qwen3.8-flash-next-iq2xs"` (and drop `llamaServerUrl` / the `pi-llama-cpp` package if llama-server stays displaced — it talks to llama.cpp's own endpoints, not Strata's).
@@ -524,7 +524,7 @@ Checked at the new rev **before** the switch, from the store source (`/nix/store
 
 ### The control measurement (the plateau band is the control, per the ritual above)
 
-`machines/aibox/strata-tune/strata-bench.py` driven **through the front door** (`https://strata2.int.leighhack.org`; the door's `strataBearer` row injects `strata_api_key`, so the bench holds no secret), against the deployed 0.1.56 engine:
+`machines/aibox/strata-tune/strata-bench.py` driven **through the front door** (`https://strata-aibox.int.leighhack.org`; the door's `strataBearer` row injects `strata_api_key`, so the bench holds no secret), against the deployed 0.1.56 engine:
 
 ```
 short-decode    prompt_n=70     prompt/s=16.1   decode_n=200  decode/s=9.3    draft=101/149  wall=26s
@@ -594,7 +594,7 @@ What to look for at the next slow request or stall, verbatim from the header: a 
 
 ### The control measurement (the plateau band is the control)
 
-Run through the front door (`https://strata2.int.leighhack.org` — the door injects the key, so the bench holds no secret), with this directory's own `strata-bench.py`:
+Run through the front door (`https://strata-aibox.int.leighhack.org` — the door injects the key, so the bench holds no secret), with this directory's own `strata-bench.py`:
 
 | arm | 0.1.56, 2026-11-04 | 0.1.59.1 pass 1 | 0.1.59.1 pass 2 | 0.1.59.1 pass 3 (patched script) |
 |---|---|---|---|---|

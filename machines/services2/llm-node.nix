@@ -170,7 +170,7 @@
         "10.3.1.21"
         "services2"
         "services2.int.leighhack.org"
-        "strata.int.leighhack.org"
+        "strata-services2.int.leighhack.org"
       ];
       api_key = apiKey;
       # The driver's `libcuda.so.1`, which NixOS exposes here and the CUDA runtime looks for
@@ -309,12 +309,12 @@
         model_name = modelName;
         log = log;
         # The same names as the other two packs: all three answer one front-door name on one
-        # port, so the door's `strata.int` row serves whichever holds the card.
+        # port, so the door's `strata-services2.int` row serves whichever holds the card.
         allowed_hosts = [
           "10.3.1.21"
           "services2"
           "services2.int.leighhack.org"
-          "strata.int.leighhack.org"
+          "strata-services2.int.leighhack.org"
         ];
         api_key = apiKey;
         lib_dirs = ["/run/opengl-driver/lib"];
@@ -433,12 +433,12 @@
       model_name = "qwen3.8-flash-next-q2_0";
       log = q20.log;
       # The same four names as every other pack on this card: all four answer one front-door
-      # name on one port, so the door's `strata.int` row serves whichever holds the card.
+      # name on one port, so the door's `strata-services2.int` row serves whichever holds the card.
       allowed_hosts = [
         "10.3.1.21"
         "services2"
         "services2.int.leighhack.org"
-        "strata.int.leighhack.org"
+        "strata-services2.int.leighhack.org"
       ];
       api_key = apiKey;
       backend = "cuda";
@@ -656,10 +656,10 @@ in {
       }
       {
         # Both packs answer the same name on the same port, which is what lets the front
-        # door's `strata.int` row serve either without knowing anything was swapped. That is
+        # door's `strata-services2.int` row serve either without knowing anything was swapped. That is
         # only true while `./strata.nix` still binds this address and port.
         assertion = HOSTS.services2 == "10.3.1.21";
-        message = "infra.llmNode hardcodes the Coder engine's 10.3.1.21:8080 (the address the front door's strata.int row proxies to); if services2 moved, the Inkling config above must move with it.";
+        message = "infra.llmNode hardcodes the Coder engine's 10.3.1.21:8080 (the address the front door's strata-services2.int row proxies to); if services2 moved, the Inkling config above must move with it.";
       }
     ];
 

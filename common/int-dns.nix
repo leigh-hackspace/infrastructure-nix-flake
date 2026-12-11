@@ -120,9 +120,13 @@
     "retro"
     "services1-status"
     "services2-status"
-    "strata"
-    "strata2"
-    "strata3"
+    # One name per Strata engine, each `<engine>-<box>`, so the three LAN endpoints read
+    # the same way as `magnitude.int` and `qwen4.int` do: the box is in the name, and a
+    # number is not.  They were `strata`, `strata2` and `strata3` until 2026-12-11 — the
+    # old labels answer nothing now, and `common/llm-endpoints.nix` keys them the same way.
+    "strata-aibox"
+    "strata-services2"
+    "strata-services3"
     "switch"
     "truenas"
     "unifi-admin"

@@ -1,6 +1,6 @@
 # Strata on aibox: Qwen4-35B-A3B (35B total / ~3.8B active MoE + 20.5B PLE) on the
 # Radeon 660M iGPU + system RAM + NVMe.  Served on the LAN as
-# https://strata2.int.leighhack.org (a row in `common/front-door.nix`, terminated by
+# https://strata-aibox.int.leighhack.org (a row in `common/front-door.nix`, terminated by
 # `gw`) and, unproxied, on http://10.3.1.32:8080/v1.
 #
 # Since 2026-12-05 this unit serves Qwen4-35B-A3B (Strata's Ultra pack), where it served
@@ -232,12 +232,12 @@
       # upstream (NixOS' default `proxy_set_header Host $host`), and host_allowed() in
       # serve/server.py 403s anything unlisted - though with an api_key set that check
       # is skipped, so keep this list honest rather than load-bearing.  The front-door
-      # row for strata2.int.leighhack.org is what has to move with it
+      # row for strata-aibox.int.leighhack.org is what has to move with it
       # (common/front-door.nix + common/int-dns.nix; the guard in
       # machines/gw/int-dns.nix refuses a door that serves a name DNS does not answer).
       allowed_hosts = [
         lanAddr
-        "strata2.int.leighhack.org"
+        "strata-aibox.int.leighhack.org"
       ];
       api_key = apiKey;
       backend = "hip";
@@ -377,7 +377,7 @@ in {
         # enough to matter: measured 2026-12-10 14:09-14:15, `cannot listen on
         # 10.3.1.32:8080: Cannot assign requested address [99]` eight times across five
         # boots, and the front door logged 39 `connect() failed (111: Connection
-        # refused)` for `strata2.int` in that 14:0x/14:1x hour alone (its journald, the
+        # refused)` for `strata-aibox.int` in that 14:0x/14:1x hour alone (its journald, the
         # only witness -- the door keeps no access log, and this box's own
         # /var/lib/strata/strata.log logs no request lines at all, so neither can say
         # "served").  `mkNeverGiveUp` already kept the unit from parking in `failed`; the
@@ -478,6 +478,6 @@ in {
     # of `common/front-door.nix`, and `common/int-dns.nix` + `machines/gw/int-dns.nix`
     # are what keep the two in step.  This box used to expose the engine as
     # `aibox.int.leighhack.org/llm/`; since the front-door move aibox has no nginx,
-    # and `strata2.int.leighhack.org` is a row there pointing at 10.3.1.32:8080.
+    # and `strata-aibox.int.leighhack.org` is a row there pointing at 10.3.1.32:8080.
   };
 }

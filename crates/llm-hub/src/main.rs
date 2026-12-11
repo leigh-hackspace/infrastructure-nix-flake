@@ -492,7 +492,7 @@ mod tests {
         let state = tmp("state2.json");
         std::fs::write(
             &state,
-            "{\"generatedUnix\":1000000600,\"cards\":[{\"id\":\"strata\",\"name\":\"services2\",\"note\":\"\",\"baseUrl\":\"https://strata.int/v1\",\"modelsUrl\":\"https://strata.int/v1/models\",\"propsUrl\":\"https://strata.int/props\",\"modelsHttp\":\"200\",\"propsHttp\":\"200\",\"askedUnix\":1000000600,\"keptSinceUnix\":null,\"error\":null,\"models\":[{\"id\":\"m\",\"contextWindow\":262144,\"contextSource\":\"v1/models meta.n_ctx\",\"input\":[\"text\"],\"inputSource\":\"x\",\"reasoning\":true,\"reasoningSource\":\"y\",\"loaded\":null}]}]}",
+            "{\"generatedUnix\":1000000600,\"cards\":[{\"id\":\"strata\",\"name\":\"services2\",\"note\":\"\",\"baseUrl\":\"https://strata-services2.int/v1\",\"modelsUrl\":\"https://strata-services2.int/v1/models\",\"propsUrl\":\"https://strata-services2.int/props\",\"modelsHttp\":\"200\",\"propsHttp\":\"200\",\"askedUnix\":1000000600,\"keptSinceUnix\":null,\"error\":null,\"models\":[{\"id\":\"m\",\"contextWindow\":262144,\"contextSource\":\"v1/models meta.n_ctx\",\"input\":[\"text\"],\"inputSource\":\"x\",\"reasoning\":true,\"reasoningSource\":\"y\",\"loaded\":null}]}]}",
         )
         .expect("writable");
         let html = handle("/", &state);
@@ -578,7 +578,7 @@ mod tests {
                     model_id: String::new(),
                     title: "Inkling".to_string(),
                     note: "".to_string(),
-                    via: "strata.int.leighhack.org".to_string(),
+                    via: "strata-services2.int.leighhack.org".to_string(),
                     switchable: true,
                     load_ms: 2000,
                 },
@@ -591,7 +591,7 @@ mod tests {
                     model_id: String::new(),
                     title: "Sole on s2".to_string(),
                     note: "".to_string(),
-                    via: "strata.int.leighhack.org".to_string(),
+                    via: "strata-services2.int.leighhack.org".to_string(),
                     switchable: false,
                     load_ms: 0,
                 },
@@ -604,7 +604,7 @@ mod tests {
                     model_id: String::new(),
                     title: "Sole on s3".to_string(),
                     note: "".to_string(),
-                    via: "strata3.int.leighhack.org".to_string(),
+                    via: "strata-services3.int.leighhack.org".to_string(),
                     switchable: false,
                     load_ms: 0,
                 },

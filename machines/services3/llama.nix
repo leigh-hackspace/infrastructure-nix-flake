@@ -79,8 +79,8 @@
 #
 # ## Why a third engine, and why this llama.cpp
 #
-# services2 runs Strata's CUDA engine (`strata.int`), aibox runs Strata's HIP engine
-# (`strata2.int`) and a llama.cpp build of the K2 fork behind `ai.*`.  None of those can
+# services2 runs Strata's CUDA engine (`strata-services2.int`), aibox runs Strata's HIP engine
+# (`strata-aibox.int`) and a llama.cpp build of the K2 fork behind `ai.*`.  None of those can
 # load this model: it is a **Liquid LFM3**, and its GGUF header says
 # `general.architecture = lfm3` — read out of the file's own KV section, not inferred
 # from the filename — and `lfm3` is in neither of the llama.cpp trees this flake could

@@ -63,9 +63,9 @@ Two of those four plugins are **not conversational and must never depend on an L
 | `gw` `10.3.1.1:8091/api/leases` | `curl` | **200** | `{"total":30,"expired":0,…}` — "how many people are here" |
 | printers `10.3.14.62:7125` | `curl` | **rc=7** | Off-flake VLAN, not reachable from services1 right now. Printers come from `space.json` + Prometheus instead. |
 | Slack `api.slack.com`, `wss-primary.slack.com` | `curl` | 302 / **200** | Outbound is fine from services1; Socket Mode needs no firewall change |
-| **services2 engine** `strata.int.leighhack.org/v1/models` | `curl` | **200, no key** | `qwen3.8-flash-next-coder-iq1m`, `n_ctx: 131072` |
+| **services2 engine** `strata-services2.int.leighhack.org/v1/models` | `curl` | **200, no key** | `qwen3.8-flash-next-coder-iq1m`, `n_ctx: 131072` |
 | same, `/v1/chat/completions` with one tool | `curl` | **`finish_reason: tool_calls`** | Correct `tool_calls` array. **The door injects `strata_api_key`, so a LAN client holds no credential** (`common/nginx/front-door.nix` `strataBearer`). Measured: prefill **243 tok/s**, decode **31.9 tok/s**, `reasoning_content` returned as a **separate field** |
-| aibox `strata2.int…/v1/models` | `curl` | 200 | `qwen3.8-flash-next-iq2xs`, `n_ctx: 262144` — the *non-coder* general model |
+| aibox `strata-aibox.int…/v1/models` | `curl` | 200 | `qwen3.8-flash-next-iq2xs`, `n_ctx: 262144` — the *non-coder* general model |
 | services3 `llama.int…/v1/models` | `curl` | 200 | `Ternary-Bonsai-2-9B-Q2_0`, `capabilities: [completion, multimodal]` |
 
 Two things fall out of this table and change the design:
@@ -133,8 +133,8 @@ Everything above narrows to **write the loop, own the tools** — a small Rust s
 Slack (leighhack) ──outbound wss, Socket Mode, no inbound port──┐
                                                                 │
 services1 ──┬─ slack-agent.service        (new crate, DynamicUser)
-            │    ├─ agent loop ── POST https://strata.int.leighhack.org/v1/chat/completions
-            │    │      (fallback strata2.int → llama.int)      ↑ door injects strata_api_key
+            │    ├─ agent loop ── POST https://strata-services2.int.leighhack.org/v1/chat/completions
+            │    │      (fallback strata-aibox.int → llama.int)      ↑ door injects strata_api_key
             │    ├─ MCP client ── http://127.0.0.1:8191/mcp ─┐  │  no credential in the unit
             │    └─ deterministic jobs: MQTT access/log → #doors, Monday digest  (no LLM)
             │                                                │
@@ -290,8 +290,8 @@ The answer policy is what was asked for: **it answers in the channel the request
 
 | Endpoint | Model the engine itself reported | `n_ctx` | decode |
 | --- | --- | --- | --- |
-| `strata.int.leighhack.org/v1` (services2, RTX 3060) | `qwen3.8-flash-next-coder-iq1m` | 131072 | ~32 tok/s |
-| `strata2.int.leighhack.org/v1` (aibox iGPU) | `qwen3.8-flash-next-iq2xs` | 262144 | ~14–20 tok/s |
+| `strata-services2.int.leighhack.org/v1` (services2, RTX 3060) | `qwen3.8-flash-next-coder-iq1m` | 131072 | ~32 tok/s |
+| `strata-aibox.int.leighhack.org/v1` (aibox iGPU) | `qwen3.8-flash-next-iq2xs` | 262144 | ~14–20 tok/s |
 | `llama.int.leighhack.org/v1` (services3, 1080 Ti) | `Ternary-Bonsai-2-9B-Q2_0` | 262144 | ~39 tok/s |
 
 No model id is written in any `.nix` (rule 31): `common/llm-endpoints.nix` is *names and URLs*, and `pi-endpoints.nix` now imports it, so the two consumers cannot disagree about where an engine lives. `common/llm-endpoints.nix` deliberately declares the off-network `zen3` row and **excludes it from `agentOrder`** — an agent must not pick an endpoint that is up to chance.

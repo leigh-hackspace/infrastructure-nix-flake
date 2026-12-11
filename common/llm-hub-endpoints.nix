@@ -45,7 +45,7 @@ let
   endpoints = {
     "services2" = {
       name = "services2 — RTX 3060";
-      baseUrl = "https://strata.int.leighhack.org/v1";
+      baseUrl = "https://strata-services2.int.leighhack.org/v1";
       note = "CUDA 13 / sm_86, the tuned engine; `machines/services2/strata.nix`";
     };
 
@@ -57,13 +57,13 @@ let
 
     "aibox" = {
       name = "aibox — Radeon iGPU";
-      baseUrl = "https://strata2.int.leighhack.org/v1";
+      baseUrl = "https://strata-aibox.int.leighhack.org/v1";
       note = "HIP / gfx1030 on 59 GiB of RAM; one card, two packs moved on request (Qwen4 Ultra is the boot pack; the 125B flash-next is the controller-owned one); `machines/aibox/llm-node.nix`";
     };
 
     "services3" = {
       name = "services3 — GTX 1080 Ti";
-      baseUrl = "https://strata3.int.leighhack.org/v1";
+      baseUrl = "https://strata-services3.int.leighhack.org/v1";
       note = "CUDA 12.8 / sm_61 (Pascal), the full 180B at 2-bit since 2026-12-10; `machines/services3/strata.nix`";
     };
 

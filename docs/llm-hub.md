@@ -21,9 +21,9 @@ The one question the inventory half answers: **what models do we have, and what 
 
 | Door name | Card (`common/llm-hub-endpoints.nix`) | `/v1/models` id | `meta.n_ctx` | `input_modalities` | `status.value` | `/props` `n_ctx` | `modalities.vision` | `<think>` in template |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `strata.int` | services2 — RTX 3060 | `qwen3.8-flash-next-coder-iq1m` | **262144** | text, image | loaded | 262144 | true | yes |
-| `strata2.int` | aibox — Radeon iGPU | `qwen3.8-flash-next-iq2xs` | **262144** | text | loaded | 262144 | false | yes |
-| `strata3.int` | services3 — GTX 1080 Ti | `qwen3.8-flash-next-q2_0` | **262144** | text | loaded | 262144 | false | yes |
+| `strata-services2.int` | services2 — RTX 3060 | `qwen3.8-flash-next-coder-iq1m` | **262144** | text, image | loaded | 262144 | true | yes |
+| `strata-aibox.int` | aibox — Radeon iGPU | `qwen3.8-flash-next-iq2xs` | **262144** | text | loaded | 262144 | false | yes |
+| `strata-services3.int` | services3 — GTX 1080 Ti | `qwen3.8-flash-next-q2_0` | **262144** | text | loaded | 262144 | false | yes |
 | `qwen4.int` | services4 — no GPU, CPU only | `qwen4-35b-a3b-iq1s` | **8192** | text | loaded | 8192 | false | yes |
 
 The fourth card joined on **2026-12-04** and is the only one with no GPU behind it; its row was measured that day, not on the 28th, and both context sources agree on 8192 because `--ctx-size 8192` is the only context the unit ever sets (`machines/services4/llm-qwen4.nix`).
@@ -81,7 +81,7 @@ Three rules the tests hold:
 * **A page's clock is the file's clock.** Ages are rendered against the snapshot's `generatedUnix`, not the wall clock, so the page describes one measurement rather than ageing itself out from under it.
 * **A carried answer says so.** If a pass could not be used, the card keeps the previous models, sets `keptSinceUnix`, and prints *"models below are from 20 min — this ask returned no model list, and an empty page is not the truth about an engine that is loading."* Both halves are asserted together (`a_dead_ask_carries_the_previous_models_and_says_when_they_were_measured`), and that test asks a dead socket rather than trusting a hand-built struct.
 
-That last rule is not theoretical. During this work the front door answered **502 for `/props` on `strata.int` while `/v1/models` on the same name answered 200 seconds apart** — the door's own page, `check the error log`, from an engine that was alive. A page that re-asked on demand would have shown that moment as an engine with nothing to show; the hub shows the last good numbers and their age, which is the same distinction `Report::usable()` makes for pi.
+That last rule is not theoretical. During this work the front door answered **502 for `/props` on `strata-services2.int` while `/v1/models` on the same name answered 200 seconds apart** — the door's own page, `check the error log`, from an engine that was alive. A page that re-asked on demand would have shown that moment as an engine with nothing to show; the hub shows the last good numbers and their age, which is the same distinction `Report::usable()` makes for pi.
 
 `/state` serves the same snapshot as JSON, with the same source fields, so the page a person reads and the feed a check reads cannot disagree (gatus watches `/state`: `common/monitoring-endpoints.nix`).
 

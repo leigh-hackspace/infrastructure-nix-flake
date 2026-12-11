@@ -10,7 +10,7 @@
 
   # The engine: **Strata** (CUDA 12.8 / sm_61) serving **Qwen3.8-Flash-Next Coder
   # IQ1_M** on the GTX 1080 Ti, reached from the front door as
-  # `strata3.int.leighhack.org` since 2026-11-21. ./strata.nix carries the sizing, the
+  # `strata-services3.int.leighhack.org` since 2026-11-21. ./strata.nix carries the sizing, the
   # pack paths and the VRAM budget; ./strata-package.nix carries the CUDA-12 build and
   # why this card cannot use the same toolkit as services2.
   #

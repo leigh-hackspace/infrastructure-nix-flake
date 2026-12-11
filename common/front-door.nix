@@ -231,9 +231,9 @@ in {
     # Direct rows: the door proxies to the box that runs the app.
     # ---------------------------------------------------------------------------
 
-    # aibox (7 direct rows, counting strata2; the `ai.*` pair below are origin rows
+    # aibox (7 direct rows, counting strata-aibox; the `ai.*` pair below are origin rows
     # whose vhost is on services1 and whose upstream is llama-server on *this* box).
-    # services3 has exactly one direct row (`strata3.int`), and it is listed with the
+    # services3 has exactly one direct row (`strata-services3.int`), and it is listed with the
     # inference names below rather than in a block of its own.
     "alexandria.int.leighhack.org" = {
       upstream = "http://${hosts.aibox}:4200";
@@ -293,7 +293,7 @@ in {
         row says what it is: public, big uploads, WebSockets.'';
     };
     # The second Strata engine, on aibox's Radeon iGPU (machines/aibox/strata.nix):
-    # the full 125B IQ2_XS, where `strata` below is services2's Coder IQ1_M on the
+    # the full 125B IQ2_XS, where `strata-services2` below is services2's Coder IQ1_M on the
     # RTX 3060.  Two names because there are two engines with different models; the
     # engine is reached on :8080 with an address, not a name, like every row here
     # (dnsmasq runs on this box and nginx must not ask it to start itself).
@@ -357,7 +357,7 @@ in {
         read, so each block carries the minute it was asked.'';
     };
 
-    "strata2.int.leighhack.org" = {
+    "strata-aibox.int.leighhack.org" = {
       upstream = "http://${hosts.aibox}:8080";
       bodySize = "1024M";
       timeouts = "3600s";
@@ -370,16 +370,16 @@ in {
     };
 
     # services3's **Strata** engine (CUDA 12.8 / sm_61, GTX 1080 Ti), serving the
-    # same Coder IQ1_M pack as `strata.int` — `machines/services3/strata.nix`. It
+    # same Coder IQ1_M pack as `strata-services2.int` — `machines/services3/strata.nix`. It
     # replaced services3's llama.cpp on 2026-11-21 (that module is parked; its door
     # row, `llama.int.leighhack.org`, went with it — a name that 502s is worse than
     # no name). LAN-only by the default `acl`, and `strataBearer = true` for the
-    # same reason `strata2.int` has it: the engine holds `strata_api_key`, and one
+    # same reason `strata-aibox.int` has it: the engine holds `strata_api_key`, and one
     # door header serves every Strata engine, so the LAN name should not make a
     # browser client hold the key. The engine's own `allowed_hosts`
     # (machines/services3/strata.nix) lists this name because nginx forwards the
     # client's Host header upstream.
-    "strata3.int.leighhack.org" = {
+    "strata-services3.int.leighhack.org" = {
       upstream = "http://${hosts.services3}:8080";
       bodySize = "1024M";
       timeouts = "3600s";
@@ -544,7 +544,7 @@ in {
       upstream = "http://${hosts.services2}:8088";
       lanToken = true;
     };
-    "strata.int.leighhack.org" = {
+    "strata-services2.int.leighhack.org" = {
       upstream = "http://${hosts.services2}:8080";
       bodySize = "1024M";
       timeouts = "3600s";

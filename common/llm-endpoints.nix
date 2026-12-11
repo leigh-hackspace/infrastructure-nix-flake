@@ -45,8 +45,9 @@
 # excluded from the agent because it is off-network and unreachable from several of
 # these boxes by design.
 let
-  # The failover order for chat.
-  agentOrder = ["strata-services2" "strata" "strata-services3"];
+  # The failover order for chat.  The keys are the door's `<engine>-<box>` names, so an
+  # id here and the `*.int` name it dials are the same fact stated once.
+  agentOrder = ["strata-services2" "strata-aibox" "strata-services3"];
 
   endpoints = {
     "llm-hub" = {
@@ -73,10 +74,10 @@ let
     "strata-services2" = {
       name = "Strata (services2, RTX 3060)";
       shortName = "services2 (RTX 3060)";
-      baseUrl = "https://strata.int.leighhack.org/v1";
+      baseUrl = "https://strata-services2.int.leighhack.org/v1";
       note = ''
         The CUDA engine, and the one the user asked to put the bot in front of.
-        `machines/services2/strata.nix`; door row `strata.int.leighhack.org`
+        `machines/services2/strata.nix`; door row `strata-services2.int.leighhack.org`
         (`strataBearer`, so the LAN gets the key injected).'';
     };
 
@@ -94,13 +95,13 @@ let
         `/v1/models` (`context_length`, `reasoning.default_enabled`).'';
     };
 
-    "strata" = {
+    "strata-aibox" = {
       name = "Strata (aibox)";
       shortName = "aibox (iGPU)";
-      baseUrl = "https://strata2.int.leighhack.org/v1";
+      baseUrl = "https://strata-aibox.int.leighhack.org/v1";
       note = ''
         aibox's Radeon iGPU engine, `machines/aibox/strata.nix`, door row
-        `strata2.int.leighhack.org`. Qwen4-35B-A3B (Strata's strata-q4-lite,
+        `strata-aibox.int.leighhack.org`. Qwen4-35B-A3B (Strata's strata-q4-lite,
         the Ultra pack) since 2026-12-05 — the biggest model on the network
         again, and a different register of answer from the Coder packs.'';
     };
@@ -108,9 +109,9 @@ let
     "strata-services3" = {
       name = "Strata (services3, GTX 1080 Ti — Pascal, slowest)";
       shortName = "services3 (GTX 1080 Ti)";
-      baseUrl = "https://strata3.int.leighhack.org/v1";
+      baseUrl = "https://strata-services3.int.leighhack.org/v1";
       note = ''
-        `machines/services3/strata.nix`, door row `strata3.int.leighhack.org`
+        `machines/services3/strata.nix`, door row `strata-services3.int.leighhack.org`
         (`strataBearer`, like the other two). The **full 180B Qwen3.8-Flash-Next at
         Q2_0** since 2026-12-10 — *not* the same pack as `strata-services2`, which
         still serves the 1-bit Coder fine-tune; this box took the 2-bit model from it

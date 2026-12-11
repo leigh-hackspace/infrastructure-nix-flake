@@ -511,7 +511,7 @@ pub fn models_from(body: &str) -> Vec<Model> {
 mod tests {
     use super::*;
 
-    /// The captured bodies are verbatim from the live engines (`strata2.int.leighhack.org`
+    /// The captured bodies are verbatim from the live engines (`strata-aibox.int.leighhack.org`
     /// and `llama.int.leighhack.org`, both through the front door) with one exception
     /// stated in the fixture itself: `/props`' `chat_template` is ~40 KB of Jinja and only
     /// its tail — the part that emits the thinking block — is kept. They are the reason the
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn reads_stratas_meta_context_and_modalities() {
-        // The real body, from strata2.int.leighhack.org/v1/models on 2026-11-14.
+        // The real body, from strata-aibox.int.leighhack.org/v1/models on 2026-11-14.
         let body = r#"{"object":"list","data":[{"id":"qwen3.8-flash-next-iq2xs","object":"model",
             "status":{"value":"loaded"},"meta":{"n_ctx":262144},
             "architecture":{"input_modalities":["text"],"output_modalities":["text"]}}]}"#;
@@ -721,11 +721,11 @@ mod tests {
         // `/v1/models` answers, `/v1/props` 404s: the props path is a sibling of the
         // model-list prefix, not under it (measured 2026-11-28 on all three engines).
         assert_eq!(
-            model_list_url("https://strata.int.leighhack.org/v1"),
-            "https://strata.int.leighhack.org/v1/models",
+            model_list_url("https://strata-services2.int.leighhack.org/v1"),
+            "https://strata-services2.int.leighhack.org/v1/models",
         );
-        assert_eq!(model_list_url("https://strata.int.leighhack.org/v1/"), "https://strata.int.leighhack.org/v1/models");
-        assert_eq!(props_url("https://strata.int.leighhack.org"), "https://strata.int.leighhack.org/props");
+        assert_eq!(model_list_url("https://strata-services2.int.leighhack.org/v1/"), "https://strata-services2.int.leighhack.org/v1/models");
+        assert_eq!(props_url("https://strata-services2.int.leighhack.org"), "https://strata-services2.int.leighhack.org/props");
     }
 
     #[test]

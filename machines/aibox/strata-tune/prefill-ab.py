@@ -3,12 +3,12 @@
 ../STRATA.md ("Prefill 2.2x, and what the conversation cache actually parks") can be
 re-run instead of re-believed.
 
-    ./prefill-ab.py https://strata2.int.leighhack.org/v1 pair
-    ./prefill-ab.py https://strata2.int.leighhack.org/v1 alt
+    ./prefill-ab.py https://strata-aibox.int.leighhack.org/v1 pair
+    ./prefill-ab.py https://strata-aibox.int.leighhack.org/v1 alt
     ./prefill-ab.py http://127.0.0.1:8080/v1 probe          # direct, needs a key
-    ./prefill-ab.py https://strata2.int.leighhack.org/v1 ext
+    ./prefill-ab.py https://strata-aibox.int.leighhack.org/v1 ext
 
-The door at `strata2.int` injects the engine key, so through it no secret is needed;
+The door at `strata-aibox.int` injects the engine key, so through it no secret is needed;
 directly against the engine, pass `Authorization` yourself or run it there.
 
 What each mode is for, because the whole point of the 2026-10-28 run was that the

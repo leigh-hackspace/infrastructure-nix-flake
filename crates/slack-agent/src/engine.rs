@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 /// One inference endpoint we were told about.
 #[derive(Debug, Clone)]
 pub struct Candidate {
-    /// Origin, no trailing slash, e.g. `https://strata.int.leighhack.org/v1`.
+    /// Origin, no trailing slash, e.g. `https://strata-services2.int.leighhack.org/v1`.
     pub base: String,
     pub label: String,
 }
@@ -167,8 +167,8 @@ impl Thinking {
 /// `slack-agent ask "…"` works from a terminal, and *overridden wholesale* by
 /// `--endpoints` / the file Nix renders — the copy in Nix is the deployed truth
 /// (`common/llm-endpoints.nix`).
-pub const DEFAULT_CANDIDATES: &str = "https://strata.int.leighhack.org/v1|services2 (RTX 3060),\
-     https://strata2.int.leighhack.org/v1|aibox (iGPU),\
+pub const DEFAULT_CANDIDATES: &str = "https://strata-services2.int.leighhack.org/v1|services2 (RTX 3060),\
+     https://strata-aibox.int.leighhack.org/v1|aibox (iGPU),\
      https://llama.int.leighhack.org/v1|services3 (GTX 1080 Ti)";
 
 pub fn parse_candidates(spec: &str) -> Vec<Candidate> {
@@ -553,7 +553,7 @@ mod tests {
     fn the_default_fleet_parses_into_three_named_candidates() {
         let c = parse_candidates(DEFAULT_CANDIDATES);
         assert_eq!(c.len(), 3, "{c:?}");
-        assert_eq!(c[0].base, "https://strata.int.leighhack.org/v1");
+        assert_eq!(c[0].base, "https://strata-services2.int.leighhack.org/v1");
         assert_eq!(c[0].label, "services2 (RTX 3060)");
         // A trailing slash must not become a doubled one in the URLs we dial.
         let c = parse_candidates("https://x.example/v1/,|l");

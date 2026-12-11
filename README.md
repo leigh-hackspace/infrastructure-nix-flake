@@ -122,7 +122,7 @@ Strata's CUDA engine on the RTX 3060, plus its own status dashboard. Its RAM is 
 
 Path: `machines/services3`
 
-Strata's CUDA-12 engine on the GTX 1080 Ti (`strata3.int`), on a box that came off **another fleet** and had to be moved onto a cable: [README.md](machines/services3/README.md) is the worked example of adopting and relocating a machine — the arrival reading, the account that a first switch would have deleted, the bad DIMM, the trunk-port experiment that had to run *before* the deploy, and the two lists (`shutdownTargets`, a GitHub deploy key) a box is deliberately absent from until something is established about it.
+Strata's CUDA-12 engine on the GTX 1080 Ti (`strata-services3.int`), on a box that came off **another fleet** and had to be moved onto a cable: [README.md](machines/services3/README.md) is the worked example of adopting and relocating a machine — the arrival reading, the account that a first switch would have deleted, the bad DIMM, the trunk-port experiment that had to run *before* the deploy, and the two lists (`shutdownTargets`, a GitHub deploy key) a box is deliberately absent from until something is established about it.
 
 ### Services 4
 

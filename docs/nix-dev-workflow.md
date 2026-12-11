@@ -509,7 +509,7 @@ gh api repos/leigh-hackspace/infrastructure-nix-flake/keys --jq '.[]|{title,read
 
 ### …and the third shape of it: a **stale** `SSH_AUTH_SOCK` makes a LAN hop *hang*
 
-Measured 2026-11-18 on services2, while trying to read aibox's engine version. aibox was up (0 % packet loss, `strata2.int` answering through the door), and every ssh to it produced **no output and no error** until the tool call's timeout killed it — the exact behaviour of "that box is down", on a box that was not down:
+Measured 2026-11-18 on services2, while trying to read aibox's engine version. aibox was up (0 % packet loss, `strata-aibox.int` answering through the door), and every ssh to it produced **no output and no error** until the tool call's timeout killed it — the exact behaviour of "that box is down", on a box that was not down:
 
 ```bash
 env | grep SSH_AUTH_SOCK        # …=/home/leigh-admin/.ssh/agent/s.eO13AVj5mY.sshd.212310.YWUjOvlEFh

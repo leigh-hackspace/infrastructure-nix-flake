@@ -65,7 +65,7 @@
     };
 
     # The engine the box boots with, so that pi and the Slack bot — which dial
-    # `strata.int.leighhack.org` directly and have no idea any of this exists — find a model
+    # `strata-services2.int.leighhack.org` directly and have no idea any of this exists — find a model
     # loaded. `machines/services2/strata.nix` owns its flags; 55 s is that module's measured
     # time to `ready:`.
     "qwen3.8-flash-next-coder-iq1m" = {

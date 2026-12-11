@@ -353,19 +353,19 @@
     # `docs/follow-ups.md`.
     (mkHttp {
       name = "Strata (services2, CUDA)";
-      url = "https://strata.int.leighhack.org/health";
+      url = "https://strata-services2.int.leighhack.org/health";
       group = "Inference";
       alert = slowStartSlackAlert;
     })
     (mkHttp {
-      name = "Strata2 (aibox, HIP)";
-      url = "https://strata2.int.leighhack.org/health";
+      name = "Strata (aibox, HIP)";
+      url = "https://strata-aibox.int.leighhack.org/health";
       group = "Inference";
       alert = slowStartSlackAlert;
     })
     (mkHttp {
-      name = "Strata3 (services3, CUDA sm_61)";
-      url = "https://strata3.int.leighhack.org/health";
+      name = "Strata (services3, CUDA sm_61)";
+      url = "https://strata-services3.int.leighhack.org/health";
       group = "Inference";
       alert = slowStartSlackAlert;
     })

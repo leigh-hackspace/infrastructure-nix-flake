@@ -2,7 +2,7 @@
 """Is this engine's greedy output REPRODUCIBLE - and if not, what may a fingerprint prove?
 
   strata-prep strata-answer-check.py http://127.0.0.1:8123 [max_tokens] [reps]
-  python3 strata-answer-check.py https://strata.int.leighhack.org 96 3
+  python3 strata-answer-check.py https://strata-services2.int.leighhack.org 96 3
 
 It was written to answer "does this speed switch change answers?" by hashing a fixed
 greedy completion, deployed once and compared.  **That premise is false on this box, and

@@ -124,15 +124,15 @@ mod tests {
         // URL that never answered and print a source line for it.
         let e = endpoint_of(&row(vec![(
             "baseUrl".into(),
-            string("https://strata.int.leighhack.org/v1"),
+            string("https://strata-services2.int.leighhack.org/v1"),
         )]));
-        assert_eq!(e.probe_root, "https://strata.int.leighhack.org");
+        assert_eq!(e.probe_root, "https://strata-services2.int.leighhack.org");
     }
 
     #[test]
     fn a_declared_probe_root_wins_over_the_derived_one() {
         let e = endpoint_of(&row(vec![
-            ("baseUrl".into(), string("https://strata.int.leighhack.org/v1")),
+            ("baseUrl".into(), string("https://strata-services2.int.leighhack.org/v1")),
             ("probeRoot".into(), string("https://other.int.leighhack.org")),
         ]));
         assert_eq!(e.probe_root, "https://other.int.leighhack.org");
@@ -158,11 +158,11 @@ mod tests {
     fn the_same_model_id_on_two_cards_stays_two_rows() {
         let a = endpoint_of(&row(vec![
             ("id".into(), string("services2")),
-            ("baseUrl".into(), string("https://strata.int.leighhack.org/v1")),
+            ("baseUrl".into(), string("https://strata-services2.int.leighhack.org/v1")),
         ]));
         let b = endpoint_of(&row(vec![
             ("id".into(), string("services3")),
-            ("baseUrl".into(), string("https://strata3.int.leighhack.org/v1")),
+            ("baseUrl".into(), string("https://strata-services3.int.leighhack.org/v1")),
         ]));
         assert_ne!(a.id, b.id);
         assert_eq!(b.name, "services3");
@@ -183,13 +183,13 @@ mod tests {
         let path = dir.join("endpoints.json");
         std::fs::write(
             &path,
-            "{\"endpoints\":[{\"baseUrl\":\"https://strata.int.leighhack.org/v1\",\"id\":\"services2\",\"name\":\"services2 — RTX 3060\",\"note\":\"CUDA 13\"}]}",
+            "{\"endpoints\":[{\"baseUrl\":\"https://strata-services2.int.leighhack.org/v1\",\"id\":\"services2\",\"name\":\"services2 — RTX 3060\",\"note\":\"CUDA 13\"}]}",
         )
         .expect("writable");
         let eps = load(&path.to_string_lossy()).expect("loads");
         assert_eq!(eps.len(), 1);
         assert_eq!(eps[0].id, "services2");
         assert_eq!(eps[0].name, "services2 — RTX 3060");
-        assert_eq!(eps[0].probe_root, "https://strata.int.leighhack.org");
+        assert_eq!(eps[0].probe_root, "https://strata-services2.int.leighhack.org");
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does a long context on services2 actually WORK, or is it only advertised?
 
-  python3 strata-needle.py https://strata.int.leighhack.org [target_tokens]
+  python3 strata-needle.py https://strata-services2.int.leighhack.org [target_tokens]
 
 `--max-context` says how much the engine will *accept*.  It does not say whether
 anything is still readable at the top of that range, and on this box raising it is
@@ -43,7 +43,7 @@ import sys
 import time
 import urllib.request
 
-base = (sys.argv[1] if len(sys.argv) > 1 else "https://strata.int.leighhack.org").rstrip("/")
+base = (sys.argv[1] if len(sys.argv) > 1 else "https://strata-services2.int.leighhack.org").rstrip("/")
 target = int(sys.argv[2]) if len(sys.argv) > 2 else 150_000
 key = os.environ.get("STRATA_BENCH_KEY")
 MAX_TOKENS = 400                    # reasoning + the two numbers, or `content` comes back empty

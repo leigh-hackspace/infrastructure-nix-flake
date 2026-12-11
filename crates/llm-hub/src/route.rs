@@ -30,7 +30,7 @@
 //! `curl`, to the front door's own LAN name, with the door's address pinned by
 //! `--resolve`. Two reasons, both load-bearing:
 //!
-//! * The door's row for `strata.int` is what injects the engine key, so the router holds no
+//! * The door's row for `strata-services2.int` is what injects the engine key, so the router holds no
 //!   credential at all — the rule every other caller in this fleet follows
 //!   (`common/llm-hub-endpoints.nix`, `common/llm-endpoints.nix`). Reaching the engine's
 //!   `10.3.1.21:8080` directly would put a key in a unit on the router.

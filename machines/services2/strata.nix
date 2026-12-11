@@ -56,7 +56,7 @@
 # Access: http://10.3.1.21:8080/v1 (OpenAI chat/completions, /v1/messages for
 # Anthropic-style clients, /v1/models, /health).  services2's firewall is off,
 # so this is reachable on the LAN directly; the front door (`gw`) terminates TLS
-# for it as https://strata.int.leighhack.org (a row in common/front-door.nix).
+# for it as https://strata-services2.int.leighhack.org (a row in common/front-door.nix).
 # It also answers publicly at https://strata.leighhack.org: `gw`'s nginx
 # terminates that name on the network's public addresses and proxies over the LAN
 # to 10.3.1.21:8080, because services2 itself has no public IP.  That is only safe
@@ -440,7 +440,7 @@ let
         "10.3.1.21"
         "services2"
         "services2.int.leighhack.org"
-        "strata.int.leighhack.org"
+        "strata-services2.int.leighhack.org"
       ];
       # What /v1/* needs; see `apiKey` above for why this also turns the Host
       # check off, and the header above for why the public name is not in the
@@ -520,8 +520,8 @@ let
       # `just switch`.
       # Re-verify with:
       #   sudo grep "fused int8" /var/lib/strata/strata.log | tail -1
-      #   python3 machines/services2/strata-tune/strata-answer-score.py https://strata.int.leighhack.org
-      #   python3 machines/services2/strata-tune/strata-bench.py https://strata.int.leighhack.org
+      #   python3 machines/services2/strata-tune/strata-answer-score.py https://strata-services2.int.leighhack.org
+      #   python3 machines/services2/strata-tune/strata-bench.py https://strata-services2.int.leighhack.org
       env.STRATA_PF_FUSED = "1";
 
       # The streaming K/V's other half, and the conversation cache's funding line: read
@@ -633,7 +633,7 @@ in {
 
     # A driver bump and a `switch` leave this box running the old NVIDIA module under
     # new user-space, and strata does not fail in that state — it just cannot reach the
-    # card, so `strata.int` 502s with a healthy-looking generation. The guard makes the
+    # card, so `strata-services2.int` 502s with a healthy-looking generation. The guard makes the
     # unit say that out loud and keep retrying until the reboot fixes it.
     # common/gpu-driver-match.nix has the mechanism and the 2026-11-15 measurement.
     infra.nvidiaDriverMatchGuard = {

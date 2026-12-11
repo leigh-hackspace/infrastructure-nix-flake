@@ -203,9 +203,9 @@ mod tests {
             id: "strata".to_string(),
             name: "services2 — RTX 3060".to_string(),
             note: "CUDA 13, qwen3.8 iq1_m".to_string(),
-            base_url: "https://strata.int.leighhack.org/v1".to_string(),
-            models_url: "https://strata.int.leighhack.org/v1/models".to_string(),
-            props_url: "https://strata.int.leighhack.org/props".to_string(),
+            base_url: "https://strata-services2.int.leighhack.org/v1".to_string(),
+            models_url: "https://strata-services2.int.leighhack.org/v1/models".to_string(),
+            props_url: "https://strata-services2.int.leighhack.org/props".to_string(),
             models_http: "502".to_string(),
             props_http: "200".to_string(),
             error: Some("upstream refused".to_string()),
@@ -294,7 +294,7 @@ mod tests {
         let mut b = card();
         b.id = "strata3".to_string();
         b.name = "services3 — GTX 1080 Ti".to_string();
-        b.base_url = "https://strata3.int.leighhack.org/v1".to_string();
+        b.base_url = "https://strata-services3.int.leighhack.org/v1".to_string();
         b.models[0].context_window = Some(131072);
         b.models_http = "200".to_string();
         b.error = None;

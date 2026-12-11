@@ -130,7 +130,7 @@ let
       title = "Qwen3.8-Flash-Next (Q2_0, 180B) on the RTX 3060 — 24 GiB in RAM, the rest on the NVMe";
       note = "CUDA 13 / sm_86, the full model at 2-bit with **262144** context on a 30 GiB box: 31.6 GiB of experts, 4.93 GiB in 3,831 VRAM slots, 23.5–24.5 GiB page-locked in RAM (`STRATA_RESIDENT_HEADROOM_GIB=2`), 2.3–3.2 GiB read off the NVMe through the page cache — decode **21.4–30.7 tok/s** once warm (22.5 on the first request), ~640 MiB of VRAM free, `ready:` 77 s, `machines/services2/llm-node.nix`. services3 holds the same arena entirely in RAM at 131072; this row is the 3060's answer for a box without the DIMMs. The `--kv q4_0` here is not the `q4_0` the Qwen4 row forbids: that fault is in the `strata-q4-lite` binary, and this pack starts the plain CUDA engine `./strata.nix` already ran at `q4_0`/262144 on this card.";
       switchable = true;
-      via = "strata.int.leighhack.org";
+      via = "strata-services2.int.leighhack.org";
       # `ready:` measured **77 s** after `ensure` returned, on this row's own config through the
       # router's ssh shape (2026-12-10). The bound is not that number: allocating 23.5–24.5 GiB
       # of page-locked complement is what the engine itself bills as "1–3 minutes" on a box this
@@ -162,7 +162,7 @@ let
       title = "Qwen3.8-Flash-Next (Q2_0, 180B) on the GTX 1080 Ti";
       note = "CUDA 12.8 / sm_61 (Pascal), the full model at 2-bit — not the 1-bit Coder fine-tune; 31.6 GiB of experts, 4.28 GiB on the card in 3327 slots, 27.64 GiB resident in RAM, **262144** context at `--kv q4_0` (262144 at `int8` does not fit: 2234 slots and 509 MiB free on the card), needle 2/2 at 241,183 tokens; decode 24.0 tok/s, prefill 486.7 at 73,062; `machines/services3/strata.nix`";
       switchable = false;
-      via = "strata3.int.leighhack.org";
+      via = "strata-services3.int.leighhack.org";
       loadMs = 0;
     };
 
@@ -178,7 +178,7 @@ let
       title = "Qwen3.8-Flash-Next (IQ2_XS, 125B) on the Radeon iGPU";
       note = "HIP / gfx1030, the biggest model on the network and the only row with FP16 rocBLAS prompt GEMMs (~2.2x prefill of anything q4lite does on this card); the controller-owned pack, ~50 GiB of RAM; `machines/aibox/llm-node.nix`";
       switchable = true;
-      via = "strata2.int.leighhack.org";
+      via = "strata-aibox.int.leighhack.org";
       # 23 s measured to a healthy endpoint on 2026-12-05 (the compat receipt, STRATA.md);
       # the bound carries the first-start-after-a-bump GEMM warm on top.
       loadMs = 45000;

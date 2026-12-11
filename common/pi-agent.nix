@@ -73,7 +73,7 @@
       };
       baseUrl = lib.mkOption {
         type = lib.types.str;
-        example = "https://strata2.int.leighhack.org/v1";
+        example = "https://strata-aibox.int.leighhack.org/v1";
         description = ''
           The OpenAI-compatible base URL, **as a client dials it** — usually a front-door
           name rather than the engine's address, because that is where the credential is
@@ -103,7 +103,7 @@
       probeRoot = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
-        example = "https://strata2.int.leighhack.org";
+        example = "https://strata-aibox.int.leighhack.org";
         description = ''
           Where `/props` lives. Defaults to the origin of `baseUrl`, which is right for
           every engine here; set it when the OpenAI surface is mounted under a prefix

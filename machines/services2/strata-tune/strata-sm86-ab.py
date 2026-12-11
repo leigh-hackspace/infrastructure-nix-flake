@@ -5,7 +5,7 @@
   sudo env STRATA_BENCH_KEY=... systemd-run --property=Type=simple \
       --setenv=PATH=/run/current-system/sw/bin --setenv=STRATA_BENCH_KEY \
       --unit=strata-sm86-ab python3 machines/services2/strata-tune/strata-sm86-ab.py \
-      https://strata.int.leighhack.org route_prior_off
+      https://strata-services2.int.leighhack.org route_prior_off
   # then poll:  journalctl -u strata-sm86-ab -b   (AGENTS.md rule 11 — never `sleep`)
 
 **Why this exists.** Upstream's gate for `STRATA_ROUTE_PRIOR` is one discrete NVIDIA
@@ -56,7 +56,7 @@ import sys
 import time
 import urllib.request
 
-base = (sys.argv[1] if len(sys.argv) > 1 else "https://strata.int.leighhack.org").rstrip("/")
+base = (sys.argv[1] if len(sys.argv) > 1 else "https://strata-services2.int.leighhack.org").rstrip("/")
 arm = sys.argv[2] if len(sys.argv) > 2 else "unlabelled"
 max_tokens = int(sys.argv[3]) if len(sys.argv) > 3 else 4000
 key = os.environ.get("STRATA_BENCH_KEY")

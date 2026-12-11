@@ -539,9 +539,9 @@ mod tests {
       "doorAddresses": ["10.3.1.1", "2001:8b0:1d14:225::1", "fd99:dead:beef:225d::1"],
       "networks": ["10.3.1.0/24", "10.3.2.0/24", "2001:8b0:1d14:225::/64"],
       "recordsHosts": "10.3.1.20 services1.int.leighhack.org services1\n2001:8b0:1d14:225::20 services1.int.leighhack.org services1\n",
-      "intVhostHosts": "10.3.1.1\tstrata.int.leighhack.org\n10.3.1.20\tmqtt.int.leighhack.org\n",
+      "intVhostHosts": "10.3.1.1\tstrata-services2.int.leighhack.org\n10.3.1.20\tmqtt.int.leighhack.org\n",
       "reservations": [{"name":"services1","vlan":225,"ipv4":"10.3.1.20","ipv6":["2001:8b0:1d14:225::20"]}],
-      "doorRows": [{"fqdn":"strata.int.leighhack.org","acl":"lan","sso":true,"anubis":false,"upstream":"origin"}],
+      "doorRows": [{"fqdn":"strata-services2.int.leighhack.org","acl":"lan","sso":true,"anubis":false,"upstream":"origin"}],
       "hostKeys": [{"label":"services1-ed25519","address":"10.3.1.20","keyType":"ssh-ed25519","blob":"AAAAx"}],
       "sockets": [{"fqdn":"mqtt.int.leighhack.org","address":"10.3.1.20","port":1883}]
     }"#;

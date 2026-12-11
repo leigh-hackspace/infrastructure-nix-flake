@@ -76,7 +76,7 @@
     ./slack-agent.nix
     ./status.nix
     # The vhost for services2's Strata engine moved to the front door's table
-    # (`common/front-door.nix`'s `strata.int`/`strata.leighhack.org` rows) — the door
+    # (`common/front-door.nix`'s `strata-services2.int`/`strata.leighhack.org` rows) — the door
     # proxies directly to 10.3.1.21:8080 and injects the engine key on the LAN name.
     # ./strata-proxy.nix is deleted with it.
     # Ports and VLANs on the ProCurve core switch (10.3.1.2) over HTTPS.
