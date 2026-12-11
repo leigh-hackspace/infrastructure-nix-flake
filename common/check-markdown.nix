@@ -148,6 +148,12 @@ let
   # `]` is written bare outside a bracket, and `[^]]` is the class "not a ]".
   RE_FOOT = "\\[\\^[^]]+]:.*";
   RE_SEP = " *[|: -]*";
+  # Two anti-patterns this tree has already paid to remove, kept as rules so they cannot creep
+  # back: `## X — opened <date>, <doc> owns it` puts the day a section was written into the one
+  # line every scanner reads first, and `**Blocks:** nothing today` is a backlog row pointing at
+  # a day nobody can recover. Both state the fact better without the date.
+  RE_HEAD_OPENED = " *#+ .*[—-] opened [0-9]{4}-[0-9]{2}-[0-9]{2}[,;].*";
+  RE_NOTHING_TODAY = ".*[Bb]locks:\\*\\* nothing today.*";
   RE_TRAIL = ".*[ \t]";
   RE_TAB = ".*\t.*";
   RE_BSCONT = ".*[^\\]\\\\|\\\\$";
@@ -387,6 +393,10 @@ let
               ++ optional (k == "head" && st.k != "blank") (at rel n "heading-blank" "a heading needs a blank line before it")
               ++ optional (k == "head" && nextKind != "blank" && nextKind != "eof") (at rel n "heading-blank" "a heading needs a blank line after it (next line is ${nextKind})")
               ++ optional (k == "head" && st.level > 0 && headLevel line > st.level + 1) (at rel n "heading-skip" "level ${toString st.level} jumps to ${toString (headLevel line)}")
+              # the day a section was created is not a property of the item the heading names
+              ++ optional (k == "head" && m RE_HEAD_OPENED line) (at rel n "head-diary" "a heading names the item and the doc that owns it, not the day the section was opened")
+              # a row read months later cannot recover which day its 'today' meant
+              ++ optional (m RE_NOTHING_TODAY line) (at rel n "deictic" "a backlog row is read as 'now': write `**Blocks:** nothing` and let the `Re-verify with:` verb carry the date")
               # A list glued to a paragraph is CommonMark lazy-continuation bait: the first item
               # renders as part of the sentence above it.  A *nested* list (previous line already an
               # item) is deliberately not flagged — tight nesting is what these docs use, and a
