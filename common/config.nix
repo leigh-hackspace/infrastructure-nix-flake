@@ -100,8 +100,8 @@ rec {
   # arriving from on 2026-11-19 (794 requests in five hours, and none from the old /48 after
   # 13:48:58). Which of the two a given client egresses from is unresolved and is an open
   # item in `docs/follow-ups.md` — the honest summary is that a hand-listed residential
-  # prefix is the wrong credential either way, and `docs/home-side-hackspace-v6-2026-11-19.md`
-  # is the change that retires both.
+  # prefix is the wrong credential either way, and `docs/follow-ups.md` holds the retirement
+  # criterion: the `curl -6` whose non-403 answer deletes both rows.
   LOCAL_NETWORK = ''
     allow 10.3.0.0/16;              # Hackspace Internal
     allow 192.168.2.0/24;           # CS_VLAN Internal

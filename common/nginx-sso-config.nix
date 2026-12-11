@@ -165,8 +165,8 @@ in
       # Both /48s are here because the house is seen from both: grafton-router cannot ask
       # Zen for a different prefix delegation, so `2a02:8010:6680::/48` is permanent on
       # their side, and `2a02:8011:d000::/48` is where their traffic was measured arriving
-      # from on 2026-11-19. `docs/home-side-hackspace-v6-2026-11-19.md` is the home-side
-      # change after which every one of these rows gets deleted rather than kept in step.
+      # from on 2026-11-19. `docs/follow-ups.md` is the open item, with the `curl -6` after
+      # which every one of these rows gets deleted rather than kept in step.
       # A gate whose network rules are typed twice is rule 31's shape seen from the other
       # end: the copies can only disagree.
       {

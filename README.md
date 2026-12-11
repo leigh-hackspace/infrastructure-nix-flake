@@ -168,7 +168,6 @@ Every `.md` in this tree, including `AGENTS.md` and this file, is stored as **on
 | `unifi-os-server.md` | The UniFi controller, and why its `.unf` backups are encrypted with a key that is not on disk |
 | `pbx-on-services1-2026-11-16.md` | The intercom: five extensions, two handsets, eight WAVs, and no trunk — never was one |
 | `home-assistant-on-services1-2026-11-16.md` | HA as a podman unit on services1, the legacy-address forwarder, and the clients it catches dialling `10.3.1.30` |
-| `home-side-hackspace-v6-2026-11-19.md` | The home-side IPv6 note |
 | `space-calendar.md` | The space calendar: an event from a ticket page to the public feed, and why the file is not where you write one |
 | `events-sync-plan-2026-11-24.md` | The open events plan (Eventbrite as a source, HA as the merge point, `/events` vs `/calendar`) — read before building any second calendar |
 | `paper-printers.md` | The two paper printers and the CUPS queues on the netboot image, and why a queue exists whether or not its printer does |
