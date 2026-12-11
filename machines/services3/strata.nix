@@ -428,6 +428,17 @@
 
   apiKey = builtins.readFile (config.sopsSecretText "strata_api_key");
 
+  # **Editing anything in this JSON stops a live engine mid-request.** The file *is*
+  # `ExecStart`'s `--config` argument, so a new `allowed_hosts` name, one `args` flag or one
+  # `env` value moves the store path, `switch-to-configuration` therefore stops the unit (the
+  # unit declares no inhibitor, and `Checking switch inhibitors...` passes vacuously), and the
+  # caller whose request was streaming gets `[strata] done: N tokens … (error, cancel=False)`
+  # and then `the engine stopped unexpectedly (process exited; status unavailable)`. That last
+  # line's "the usual cause is running out of RAM" is upstream's guess at an *unreadable*
+  # exit status — a child reaped after `SIGTERM` has no integer status to report — and it is
+  # the wrong guess here: the truth is in `journalctl -u strata`, which reads `Stopping
+  # Strata …` then `Deactivated successfully` with no `oom-kill` line in `journalctl -k`.
+  # Batch such edits, and read the unit's journal before believing the engine's advice.
   configFile = pkgs.writeText "strata-q2_0-sm61.json" (
     builtins.toJSON {
       exe = "${strataPkg}/bin/strata";
