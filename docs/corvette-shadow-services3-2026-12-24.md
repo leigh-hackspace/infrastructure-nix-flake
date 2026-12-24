@@ -4,7 +4,7 @@
 
 The module pins merged upstream commit `40b149e5d7326342e08ee8876a07c88290e08bb1` from PR #180. It records the same eight cameras as the old aibox rig. It uses CPU decode and the pinned MobileNet model. It leaves `frigate_mqtt` unset. Corvette and Frigate events stay separate.
 
-This is a build, recording and benchmark preview. It is not a replacement claim. PR #180 config-only. Live per-label tracking remains issue #183. Detection throughput still needs work.
+This is a build, recording and benchmark preview. It is not a replacement claim. PR #180 is config-only. PR #203 merged the live per-label tracking work for #183. PR #204 remains under review for bounded detector concurrency. Detection events and throughput still need field qualification.
 
 ## Deployment receipt
 
@@ -16,16 +16,20 @@ The rendered unit starts `corvette-nvr serve /var/lib/corvette-shadow/corvette-s
 
 The 120-second cgroup sample at 00:50:30 UTC measured 3.828 CPU cores. The cgroup memory counter rose from 1.034 GB to 1.217 GB. At 00:53:23 UTC, that counter was 1.352 GB. At 01:18 UTC, `ps` reported 0.58 GB process RSS while the cgroup counter was 4.34 GB. The counter is not a process-RSS measurement. The service remained active. The index held 274 segments and 795,790,319 bytes at 00:53:23 UTC.
 
-| camera | segments in the sample |
-| --- | ---: |
-| cam8 | 37 |
-| cnc | 15 |
-| main_space | 31 |
-| pi_room | 30 |
-| social_space | 34 |
-| woodwork | 30 |
-| workshop | 31 |
-| workshop_corridor | 31 |
+| camera | first sample | second sample |
+| --- | ---: | ---: |
+| cam8 | 37 | 752 |
+| cnc | 15 | 308 |
+| main_space | 31 | 629 |
+| pi_room | 30 | 593 |
+| social_space | 34 | 700 |
+| woodwork | 30 | 605 |
+| workshop | 31 | 630 |
+| workshop_corridor | 31 | 632 |
+
+The second 120-second sample at 08:00:19 UTC measured 3.846 CPU cores. Its cgroup memory counter rose from 357,679,104 bytes to 930,410,496 bytes. The index held 4,849 segments and 14,114,289,409 bytes at 08:02:19 UTC. The cgroup counter is not a process-RSS measurement.
+
+At 10:38 UTC, the index held 11,010 segments and 32,914,830,699 bytes. It had 1,819 segments with objects and no alerts. `pi_room` and `cnc` repeatedly reported `Stalled` or `Offline` during the soak. The unit remained active. These results do not show stable radio behaviour or Frigate parity.
 
 `podman stats frigate --no-stream` on services1 measured 129.14% CPU and 5.586 GB RSS. These numbers come from different hosts and decode paths. They do not prove parity or replacement.
 
@@ -35,4 +39,4 @@ The 120-second cgroup sample at 00:50:30 UTC measured 3.828 CPU cores. The cgrou
 
 `systemctl status corvette-shadow.service` shows the live unit. `journalctl -u corvette-shadow.service` shows stream status. The SQLite index is at `/var/lib/corvette-shadow/recordings/index.sqlite`.
 
-The next product gate is issue #183: effective per-label filters must reach live analysis. Detection events and throughput must pass before any Frigate replacement decision.
+The next product gates are PR #204 review, live detection-event validation and real-camera throughput. Issue #183 is merged. Issue #170 remains open. No Frigate replacement decision is made.
