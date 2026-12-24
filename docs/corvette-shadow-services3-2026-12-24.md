@@ -35,6 +35,8 @@ At 10:38 UTC, the index held 11,010 segments and 32,914,830,699 bytes. It had 1,
 
 `pi_room` reported `Stalled` at 00:47:57 and 00:51:35 UTC. It returned to `Online` four seconds later each time. The H.264 format-parameter warnings were non-fatal. Further radio and recording checks are still needed.
 
+At 15:18 UTC, the index held 21,932 segments and 67,948,132,080 bytes. All eight cameras had recording rows. The lifecycle tables stayed empty. The branch is not deployed. The process sample showed 269% CPU and 612,712 KB RSS. `pi_room` reported repeated stalls and watchdog restarts. `cnc` also reported brief stalls. The unit stayed active.
+
 ## Read back
 
 `systemctl status corvette-shadow.service` shows the live unit. `journalctl -u corvette-shadow.service` shows stream status. The SQLite index is at `/var/lib/corvette-shadow/recordings/index.sqlite`.
