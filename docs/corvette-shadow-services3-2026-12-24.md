@@ -4,7 +4,7 @@
 
 The module pins merged upstream commit `40b149e5d7326342e08ee8876a07c88290e08bb1` from PR #180. It records the same eight cameras as the old aibox rig. It uses CPU decode and the pinned MobileNet model. It leaves `frigate_mqtt` unset. Corvette and Frigate events stay separate.
 
-This is a build, recording and benchmark preview. It is not a replacement claim. PR #180 is config-only. PR #203 merged the live per-label tracking work for #183. PR #204 remains under review for bounded detector concurrency. Detection events and throughput still need field qualification.
+This is a build, recording and benchmark preview. It is not a replacement claim. PR #180 is config-only. PR #203 merged the live per-label tracking work for #183. PR #204 merged bounded detector concurrency for #193. The current object-lifecycle branch adds live timeline writes locally. It is not deployed to services3 and does not qualify replacement. Throughput and field qualification remain open.
 
 ## Deployment receipt
 
@@ -39,4 +39,4 @@ At 10:38 UTC, the index held 11,010 segments and 32,914,830,699 bytes. It had 1,
 
 `systemctl status corvette-shadow.service` shows the live unit. `journalctl -u corvette-shadow.service` shows stream status. The SQLite index is at `/var/lib/corvette-shadow/recordings/index.sqlite`.
 
-The next product gates are PR #204 review, live detection-event validation and real-camera throughput. Issue #183 is merged. Issue #170 remains open. No Frigate replacement decision is made.
+The next product gates are live object-lifecycle validation and real-camera throughput. Issues #183 and #193 are merged. Issue #170 and #60 remain open. No Frigate replacement decision is made.
