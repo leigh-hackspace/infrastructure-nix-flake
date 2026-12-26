@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Shared build recipe for the Dioxus SPAs in this repo (filestore,
-# gocardless-dashboard, frigate-monitor).  Each frontend keeps a three-line
+# Shared build recipe for the Dioxus SPAs in this repo
+# (gocardless-dashboard, frigate-monitor, network-status and switch-gui).  Each frontend keeps a three-line
 # build.sh that calls this with its cargo package name, so there is one recipe
 # to keep honest.
 #

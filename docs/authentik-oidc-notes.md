@@ -52,13 +52,13 @@ There is no `code_challenge_methods` field on this version's `OAuth2Provider` (A
 
 ## Client-side OIDC contract
 
-What `gocardless-dashboard` (and `filestore`) implement; keep new clients consistent: authorization-code flow with **S256 PKCE**, where the challenge must be **unpadded** base64url — authentik recomputes `urlsafe_b64encode(sha256(verifier)).replace("=","")` and compares equality, so a padded challenge fails at token time with `invalid_grant` ("Code challenge not matching"). Scopes `openid profile email groups`; the group claim is read from the token's `groups` list, whatever mapping produced it — see the next section, because the mapping you think is issuing it may not be.
+What `gocardless-dashboard` and `switch-gui` implement; keep new clients consistent: authorization-code flow with **S256 PKCE**, where the challenge must be **unpadded** base64url — authentik recomputes `urlsafe_b64encode(sha256(verifier)).replace("=","")` and compares equality, so a padded challenge fails at token time with `invalid_grant` ("Code challenge not matching"). Scopes `openid profile email groups`; the group claim is read from the token's `groups` list, whatever mapping produced it — see the next section, because the mapping you think is issuing it may not be.
 
 ## What the `groups` claim actually contains (measured 2026-11-29)
 
 Two things about it are load-bearing for any app that gates on a group, and neither is visible from the app.
 
-**The claim is direct membership only — nesting buys nothing.** The stock `authentik default OAuth Mapping: OpenID 'profile'` PropertyMapping contains `"groups": [group.name for group in request.user.groups.all()]`, and `user.groups` is the plain M2M: it does not walk `parents`, and `user.ak_groups` (which the expression in "Creating an OIDC provider" above uses) is only a **deprecated alias of it** — authentik logs `User.ak_groups is deprecated … use User.groups instead` and returns `self.groups`. Measured: `hack_admin` is in `Infra`, `Infra`'s parent is `Members`, and both accessors answer `['Infra']` — no `Members`, no `Public`. So this is the same trap the LDAP half of the fleet has (`common/auth-posix.nix` header: `Members ⊂ Public` delivers `Public` to nobody who is not a direct member), arriving by a different route. **A gate naming one group admits only that group's direct members**, and the day it names `Members` it names a group that the staff accounts sitting below it in the tree do not have — so those apps list every ring they mean (`crates/common-rs/oidc`'s `required_groups`, `crates/filestore/src/main.rs`'s `DEFAULT_REQUIRED_GROUPS`).
+**The claim is direct membership only — nesting buys nothing.** The stock `authentik default OAuth Mapping: OpenID 'profile'` PropertyMapping contains `"groups": [group.name for group in request.user.groups.all()]`, and `user.groups` is the plain M2M: it does not walk `parents`, and `user.ak_groups` (which the expression in "Creating an OIDC provider" above uses) is only a **deprecated alias of it** — authentik logs `User.ak_groups is deprecated … use User.groups instead` and returns `self.groups`. Measured: `hack_admin` is in `Infra`, `Infra`'s parent is `Members`, and both accessors answer `['Infra']` — no `Members`, no `Public`. So this is the same trap the LDAP half of the fleet has (`common/auth-posix.nix` header: `Members ⊂ Public` delivers `Public` to nobody who is not a direct member), arriving by a different route. **A gate naming one group admits only that group's direct members**, and the day it names `Members` it names a group that the staff accounts sitting below it in the tree do not have — so the Rust apps list every ring they mean in `crates/common-rs/oidc`'s `required_groups`. ThirtyFile instead uses its own account and folder-space permissions.
 
 **On the filestore provider, the `groups` ScopeMapping is a no-op.** Provider pk 34's mapping list is the three stock OpenID mappings plus a child ScopeMapping with `scope_name = "groups"` whose `name` and `expression` are both **empty** (pk `5a3b3f14-a19a-46dc-8b14-61a3629f72af`, used by no other provider), so it contributes nothing and the claim arrives from `profile`. That is why login works while the scope mapping looks broken, and why "add a groups scope" is not the fix for a group gate that will not pass: print the expressions, do not trust the scope list.
 
@@ -104,33 +104,14 @@ The group table as measured the same day, direct counts only: `Members` 49, `Inf
 
 ## An app served under two names: the redirect URI is per-name
 
-`filestore` is the one client app here with two names — `filestore.int.leighhack.org` (LAN) and `filestore.leighhack.org` (public, added 2026-11-28). The provider has one client id/secret pair for both, but **one redirect URI is not enough**: the browser has to come back to the name it left from, and a public client sent to `filestore.int…` is sent to a private address (the LAN's resolver answers it that way, and the tailnet's split DNS does too). So the app presents the URI belonging to the request's `Host` (`redirect_uri_for` in `crates/common-rs/oidc`, chosen at `/authorize/` time and replayed at the token exchange, where a mismatch is an `invalid_grant`), and the provider must list **both**.
+ThirtyFile answers `filestore.int.leighhack.org` (LAN) and `filestore.leighhack.org` (public). The provider has one client id/secret pair for both, but **one redirect URI is not enough**: the browser has to come back to the name it left from. ThirtyFile builds the callback from the request host, so the provider must list both of these strict authorization URIs:
 
-Two things make that safe rather than a host-header trap: only a URI in the app's configured set can ever be presented — a spoofed `Host` selects the default, which is registered — and authentik's `STRICT` matching is the second gate, so the worst case is a failed login, never a bypass.
+- `https://filestore.int.leighhack.org/api/auth/sso/oidc/callback`
+- `https://filestore.leighhack.org/api/auth/sso/oidc/callback`
 
-`redirect_uris` is an **embedded list on the provider row**, not a relation: there is no `RedirectURI` table to `create()` into and no `.all()` on the attribute (a list, so `p.redirect_uris.all()` raises `AttributeError`). Read it:
+The old `/auth/callback` paths belonged to the deleted Rust app. They are not ThirtyFile callbacks. The issuer is `https://id.leighhack.org/application/o/filestore/`.
 
-```python
-from authentik.providers.oauth2.models import (
-    OAuth2Provider, RedirectURI, RedirectURIMatchingMode, RedirectURIType)
-p = OAuth2Provider.objects.get(pk=34)
-print([(r.url, str(r.matching_mode), str(r.redirect_uri_type)) for r in p.redirect_uris])
-```
-
-(measured 2026-11-28: `[('https://filestore.int.leighhack.org/auth/callback', 'strict', 'authorization')]` — and **both names are registered now**, after the public name was landed the same day: the list is now the `.int` callback plus `https://filestore.leighhack.org/auth/callback`, both `strict`/`authorization`. The proof that distinguishes "registered" from "the provider happens to be lenient" is the pair of requests against `/application/o/authorize/`: a registered callback 302s into `default-authentication-flow` carrying that exact `redirect_uri`, and a callback the provider does not know is a **400 with an error** — so run the unregistered one as the control, or the 302 proves nothing. `Application.objects.get(slug="filestore").provider` is **not** the way in: `.provider` is the base `Provider` row and has no `redirect_uris` — go through `OAuth2Provider` by pk.
-
-Append by rebuilding the list and saving the provider; mutating the list in place saves nothing:
-
-```python
-p.redirect_uris = list(p.redirect_uris) + [RedirectURI(
-    url="https://filestore.leighhack.org/auth/callback",
-    matching_mode=RedirectURIMatchingMode.STRICT,
-    redirect_uri_type=RedirectURIType.AUTHORIZATION,
-)]
-p.save()
-```
-
-The same list is in the app (`FILESTORE_REDIRECT_URIS`, whose default carries both names — `crates/filestore/src/main.rs`) and both names are rows in `common/front-door.nix`. Three places, no guard: `just check` can see the rows and the app's default, cannot see the provider, and a name missing from the provider fails *at login*, far from any of them. When a name is added or removed, all three move together, and `journalctl -u filestore -b | head` prints what the running binary knows.
+`redirect_uris` is an **embedded list on the provider row**, not a relation: there is no `RedirectURI` table to `create()` into and no `.all()` on the attribute. Read it with `OAuth2Provider.objects.get(pk=34)` and inspect each `RedirectURI`. Append by rebuilding the list and saving the provider; mutating the list in place saves nothing. The first-run ThirtyFile setup and the access review are in `docs/thirtyfile-migration.md`.
 
 ## Debugging RADIUS (the switch/AP logins, not the web UI)
 
@@ -152,7 +133,7 @@ Provider pks, where each secret lives, and what it gates.  Client ids are identi
 | --- | --- | --- | --- | --- |
 | Grafana (services1) | 3 | `8TMM2mYHBV2YQCovNbgGKbuEp0LJcxo2TjpqNN9s` | sops: `grafana_oidc_client_secret` (runtime secret on services1) | role mapping: `Infra` → GrafanaAdmin, else Viewer |
 | gocardless-dashboard | 33 (name "gocardless-dashboard", slug `gocardless-dashboard`) | `UonE3N21HsJH5ia12zxUSqo8wzoG19Hk6LQbOfBw` | shared env-file secret: `GOCARDLESS_DASHBOARD_OIDC_CLIENT_SECRET` | `Infra` group, from the `groups` scope claim |
-| filestore | 34 (slug `filestore`) | in the shared env-file secret as `FILESTORE_OIDC_CLIENT_ID` | shared env-file secret: `FILESTORE_OIDC_CLIENT_SECRET` | `Members`, `Infra`, `Directors`, `Trusted` — any one admits (opened to members 2026-11-29; the list, not one group, because of the direct-membership claim above). **two names, two strict redirect URIs: see "An app served under two names" above** |
+| ThirtyFile (filestore domains) | 34 (slug `filestore`) | in the shared env-file secret as `FILESTORE_OIDC_CLIENT_ID` | shared env-file secret: `FILESTORE_OIDC_CLIENT_SECRET` | ThirtyFile account provisioning and folder-space membership; see `docs/thirtyfile-migration.md`. **two names, two strict `/api/auth/sso/oidc/callback` redirect URIs** |
 | switch-gui | 35 | in `switch_gui_env_file` as `SWITCH_GUI_OIDC_CLIENT_ID` | `switch_gui_env_file`: `SWITCH_GUI_OIDC_CLIENT_SECRET` | `Infra` |
 | Switches (RADIUS) | `RadiusProvider` pk 7 | — | — | see "Debugging RADIUS" above |
 

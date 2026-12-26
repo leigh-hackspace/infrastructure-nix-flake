@@ -25,9 +25,9 @@
 # schema-version error.  Being separate workspaces is also what lets `cargo build
 # --workspace` here stay a host build.
 #
-# A SPA still shares code with its server — the `dto` crates, `common-rs/preview` and the
-# vendored component library `common-rs/ui` — through a path dependency, and cargo insists a package belongs to exactly one
-# workspace, so those two are *copied* into the SPA's directory by a git-ignored
+# A SPA still shares code with its server — the `dto` crates and the vendored
+# component library `common-rs/ui` — through a path dependency, and cargo insists a package belongs to exactly one
+# workspace, so those are *copied* into the SPA's directory by a git-ignored
 # symlink (`frontend/dto -> ../dto`) locally and by `sharedCrates` in the Nix
 # build.  Same file, two materialisations, so the SPA and the API cannot disagree.
 #
@@ -43,7 +43,7 @@
 #
 # ## Building one crate
 #
-#   cargo build -p filestore          # from this directory
+#   cargo build -p switch-gui         # from this directory
 #   cargo test  --workspace           # every native crate
 #
 # The Nix build does the same thing: `src` is this directory and each service is
@@ -60,14 +60,12 @@ members = [
   "common-rs/mcp",
   "common-rs/oidc",
   "common-rs/pg",
-  "common-rs/preview",
   "common-rs/prom",
   "common-rs/service",
   "common-rs/web",
   # programs
   "camera-feed",
   "census",
-  "filestore",
   "frigate-monitor",
   "gocardless-dashboard",
   "gocardless-dashboard/dto",
@@ -95,7 +93,7 @@ members = [
 # outright (`multiple workspace roots found in the same workspace`), so for it this list is
 # the only opt-out.  Cargo refuses a package that sits inside a workspace directory without
 # being a member or being excluded, so if the two ever disagree the failure is loud rather
-# than silent.  The five SPAs are out because they are wasm (above);
+# than silent.  The four SPAs are out because they are wasm (above);
 # `whisper-ws` is out because its `main.rs` includes a generated `src/assets.rs`
 # that only exists after an npm build, so it could never compile as a member and
 # is packaged on its own (crates/whisper-ws/package.nix);
@@ -107,7 +105,6 @@ members = [
 # machine instead of being dragged into the fleet by association
 # (docs/voice-assistant-2026-11-16.md §the wake tier).
 exclude = [
-  "filestore/frontend",
   "frigate-monitor/frontend",
   "gocardless-dashboard/frontend",
   "network-status/frontend",

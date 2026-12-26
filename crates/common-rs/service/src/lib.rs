@@ -5,7 +5,7 @@
 //! and a `--bind` address — plus a fourth, for the units that take one *write*
 //! verb over the LAN: a shared token in a header.  Each of those has a right way
 //! to parse or compare that is not the obvious one.  They were written three
-//! times over (filestore, gocardless-dashboard, switch-gui) and had already
+//! times over (gocardless-dashboard, switch-gui and the other services) and had already
 //! started to disagree, which is how a `--no-auth` escape hatch ends up trusting
 //! a hostname that only *looks* like a loopback address, and how a token check
 //! ends up accepting an empty header.  They live here so there is one behaviour

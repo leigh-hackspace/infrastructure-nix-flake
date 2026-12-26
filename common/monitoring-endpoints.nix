@@ -563,7 +563,7 @@
       name = "Door Entry Management System";
       url = "https://doors.leighhack.org";
     })
-    # The public filestore name, checked from inside the building out through the
+    # The public ThirtyFile name, checked from inside the building out through the
     # WAN and back in — which is the whole point of it existing.  A public vhost with
     # no DNS record passes every gate in this repo (`docs/follow-ups.md`, closed
     # 2026-11-16 after two `status.*` names sat NXDOMAIN for months, and
@@ -572,7 +572,7 @@
     # record, the certificate, the door, the origin or the app is down, in that order
     # of likelihood — and a 200 on `/` is only the SPA, not a logged-in session.
     (mkHttp {
-      name = "Filestore (public)";
+      name = "ThirtyFile (public)";
       url = "https://filestore.leighhack.org";
     })
     # kuma "ignore TLS" was set on this one.

@@ -1,4 +1,4 @@
-# JUST — the cargo workspace and the five Dioxus SPAs.
+# JUST — the cargo workspace and the four Dioxus SPAs.
 #
 # Part of the justfile: the root justfile imports these, so `just` still
 # resolves every recipe from the repo root and `just --list` still shows
@@ -15,7 +15,7 @@
 # members (the reason is in that manifest); build one with `just build-frontend`.
 
 # Recreate the git-ignored symlinks the wasm SPAs need to resolve their shared
-# path dependencies (frontend/dto, filestore's frontend/common-rs).  The native
+# path dependencies (frontend/dto and frontend/common-rs).  The native
 # crates need nothing: their path dependencies resolve inside the workspace.
 # Run once after a fresh clone; `nix develop` does it automatically.
 shared-rs:
@@ -59,7 +59,7 @@ clippy: _build-host-guard
       exit $status
     '
 
-# --- frontend (the five Dioxus SPAs) ---
+# --- frontend (the four Dioxus SPAs) ---
 
 # Rebuild a Dioxus SPA into its frontend/dist using the wasm devShell
 # (`nix develop .#wasm`: cargo/rustc/lld + the pinned wasm-bindgen-cli).  Same recipe the
@@ -67,8 +67,8 @@ clippy: _build-host-guard
 # the one it embeds; those dist/ directories are git-ignored and rebuilt at
 # deploy time, so this is only for local iteration.
 #
-#   just build-frontend                 # all five
-#   just build-frontend filestore       # one of them
+#   just build-frontend                 # all four
+#   just build-frontend switch-gui      # one of them
 # (just 1.51 passes any extra argument straight into the single parameter, so
 # there are no flags here — a bad name just fails the whitelist check.)
 build-frontend crate="all": _build-host-guard
@@ -77,12 +77,12 @@ build-frontend crate="all": _build-host-guard
     # The parameter arrives through just's quote() — shell-quoted, and the case
     # below is a whitelist anyway.
     case {{ quote(crate) }} in
-        all) crates="frigate-monitor filestore gocardless-dashboard network-status switch-gui" ;;
+        all) crates="frigate-monitor gocardless-dashboard network-status switch-gui" ;;
         *) crates={{ quote(crate) }} ;;
     esac
     for c in $crates; do
         if [ ! -f "crates/$c/frontend/build.sh" ]; then
-            echo "no crates/$c/frontend/build.sh — expected one of: frigate-monitor filestore gocardless-dashboard network-status switch-gui all" >&2
+            echo "no crates/$c/frontend/build.sh — expected one of: frigate-monitor gocardless-dashboard network-status switch-gui all" >&2
             exit 2
         fi
         echo "=== build-frontend $c"

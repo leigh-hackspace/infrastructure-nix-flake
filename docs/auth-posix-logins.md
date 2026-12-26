@@ -18,8 +18,9 @@ Read `common/auth-posix.nix`'s header first if you only want the rules; this fil
                 ▲
                 └── one shared bind account, cn=pgina, whose secret is in the nix store
 
-  App logins (Grafana, filestore, switch-gui, gocardless-dashboard, nginx-sso) are a
-  separate, and separate-good, story: OIDC + the `groups` scope, no LDAP anywhere.
+  App logins (Grafana, ThirtyFile, switch-gui, gocardless-dashboard, nginx-sso) are a
+  separate, and separate-good, story: OIDC, no LDAP anywhere. The Rust apps also use
+  the `groups` scope; ThirtyFile keeps its own account and folder-space permissions.
   Switch logins are RADIUS, and authenticate nobody (docs/procurve-switches.md).
 ```
 

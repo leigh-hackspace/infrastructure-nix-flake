@@ -522,7 +522,7 @@ fn apply_hash(store: Store, hash: &str) {
 /// `spawn_local`, not `spawn`: this loop is the page's lifetime, not one component's. A
 /// plain `spawn` is cancelled when the component that made it is dropped, and a poll that
 /// dies on a re-render stops updating a page that still looks alive — the same reason
-/// `filestore`'s `js.rs` gives.
+/// the old file browser's `js.rs` gives.
 pub fn start(mut store: Store) {
     spawn(async move {
         match api::get_json::<Config>("/api/config").await {

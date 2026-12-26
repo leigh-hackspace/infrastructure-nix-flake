@@ -35,7 +35,7 @@ Each run gets its own Postgres **schema** (`sgtest_<pid>`), so runs do not inter
 
 ## The hooks the page carries for this
 
-Like filestore's `data-fs-*`, these exist only for the tests and are marked as such where they are defined (`frontend/src/page.rs`):
+Like the old file browser's `data-fs-*`, these exist only for the tests and are marked as such where they are defined (`frontend/src/page.rs`):
 
 | hook | where | identifies |
 |---|---|---|

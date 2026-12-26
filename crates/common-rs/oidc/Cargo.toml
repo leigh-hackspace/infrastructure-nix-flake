@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 # Shared authentik OIDC login (authorization-code + S256 PKCE + introspection
-# group gate) for the LAN web apps: filestore and gocardless-dashboard.  Both
+# group gate) for the LAN web apps: gocardless-dashboard and switch-gui.  Both
 # used to carry a byte-for-byte copy of this flow; the contract with authentik
 # lives here now (see the Authentik section of AGENTS.md).  Path dependency:
 # see common/crane.nix for how the shared source reaches the Nix build.

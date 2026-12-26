@@ -669,7 +669,7 @@ fn matrix(
                                 class: if dirty { "dirty" } else { "" },
                                 // The test hooks the headless suite selects on
                                 // (see `switch-gui/tests/README.md`), in the same
-                                // spirit as filestore's `data-fs-*`: a port is
+                                // spirit as the old file browser's `data-fs-*`: a port is
                                 // identified by the switch's own id, and a VLAN
                                 // column by its id, so a test does not have to
                                 // count `td`s against a VLAN order that comes from

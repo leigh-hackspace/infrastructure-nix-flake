@@ -11,7 +11,7 @@ mod gocardless;
 mod server;
 mod sync;
 
-// The authentik login is shared with filestore (common-rs/oidc).
+// The authentik login is shared with switch-gui (common-rs/oidc).
 use common_oidc as oidc;
 use common_service::{arg, env_file};
 

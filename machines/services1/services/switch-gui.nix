@@ -139,7 +139,7 @@
       # the *frontend* (`common-rs/ui` through the git-ignored symlink), so it has to be
       # copied into the frontend's source tree — `spaSharedCrates`, not `sharedCrates`.
       # In the source tree the symlink makes it work; in a flake source a symlink cannot
-      # travel, so the copy is the build (same shape as filestore's `preview`).
+      # travel, so the copy is the build (same shape as the shared UI crates).
       spaSharedCrates = ["ui"];
     }).binary;
 in {
@@ -188,7 +188,7 @@ in {
       # The switch login, its password and the OIDC client pair.  systemd reads
       # this as PID 1 before dropping privileges, so the service itself never
       # needs to open the secret file — which is why it can be an unprivileged
-      # dynamic user rather than root (the pattern filestore/gocardless avoid by
+      # dynamic user rather than root (the pattern gocardless avoids by
       # reading CONFIG.ENV_FILE themselves; a LAN-facing web app should not run
       # as a privileged account — the same rule that moved network-status to a
       # DynamicUser on gw).

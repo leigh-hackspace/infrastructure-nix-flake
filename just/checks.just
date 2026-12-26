@@ -26,8 +26,8 @@ check-md:
 # tracked `.nix` file is alejandra-clean.  Fast (no compilation) — except that its `nix flake
 # check` step is not eval-only in practice and is skipped on `gw` with the reason printed, so read
 # that recipe before assuming what a green `just check` on the router covered.  The rest of the
-# test surface: `just test` (cargo tests), `just clippy` (lints), `just filestore-test`
-# (headless-browser suite) and `just check-build` (the deploy-readiness build).
+# test surface: `just test` (cargo tests), `just clippy` (lints), the headless-browser
+# suites and `just check-build` (the deploy-readiness build).
 #
 # The full gate: `check-eval` plus `nix flake check --no-build`, which on `gw` is skipped out loud.
 check: check-eval
@@ -408,7 +408,7 @@ check-source-size:
     # extension, so the file that broke rule 26 was the one file rule 26's own guard could
     # not see — 2338 lines, and nothing said so.
     set -euo pipefail
-    baseline="crates/switch-gui/src/switch.rs crates/switch-gui/src/shadow.rs crates/filestore/src/server.rs machines/services1/services/monitoring-dashboards.nix"
+    baseline="crates/switch-gui/src/switch.rs crates/switch-gui/src/shadow.rs machines/services1/services/monitoring-dashboards.nix"
     over=$(git ls-files 'justfile' '*.just' '*.rs' '*.nix' '*.ts' '*.tsx' '*.sh' '*.cjs' '*.py' '*.js' '*.css' \
         | grep -v '/dist/' \
         | xargs -r wc -l 2>/dev/null \

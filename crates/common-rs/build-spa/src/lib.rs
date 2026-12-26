@@ -11,9 +11,9 @@
 //! ```ignore
 //! fn main() {
 //!     common_build_spa::embed(common_build_spa::Config {
-//!         env_var: "FILESTORE_DIST",
+//!         env_var: "SWITCH_GUI_DIST",
 //!         dist_rel: "frontend/dist",
-//!         app: "filestore",
+//!         app: "switch-gui",
 //!     });
 //! }
 //! ```
@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy)]
 pub struct Config<'a> {
     /// Name of the environment variable the flake sets to the built bundle
-    /// directory, e.g. `FILESTORE_DIST`.
+    /// directory, e.g. `SWITCH_GUI_DIST`.
     pub env_var: &'a str,
     /// Where the local development bundle lives, relative to the crate root.
     pub dist_rel: &'a str,

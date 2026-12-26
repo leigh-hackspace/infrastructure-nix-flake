@@ -167,8 +167,8 @@ let
   #
   # Per line, not per file: a finding has to say where. Split on the literal "`just " and
   # read the identifier after it. `just <name>` and `just --summary` have no plain name
-  # and fall out as null; `just test|clippy|…` yields its first entry; `just filestore-*`
-  # yields `filestore-`, which is a real family, and `just dns-sync-*` did not.
+  # and fall out as null; `just test|clippy|…` yields its first entry; `just switch-gui-*`
+  # yields `switch-gui-`, which is a real family, and `just dns-sync-*` did not.
   recipeFindings = let
     # The identifier right after "`just ", if the line offers one.
     tokensIn = line:

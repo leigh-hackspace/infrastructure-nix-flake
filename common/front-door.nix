@@ -75,8 +75,8 @@
 # itself, and a front door that waits on its own DNS is a boot-order loop with no timeout.
 # Read the addresses from `common/hosts.nix` rather than typing them.
 {hosts}: let
-  # filestore's upload cap, mirrored from machines/services1/services/filestore.nix's
-  # `maxUploadBytes` (2 GiB). It has to be here because the door refuses the body first:
+  # ThirtyFile's upload cap, mirrored from machines/services1/services/filestore.nix's
+  # `THIRTYFILE_MAX_UPLOAD_MB` (2 GiB). It has to be here because the door refuses the body first:
   # a 900 MiB upload that only the origin knew about would die at nginx's 1 MiB default.
   filestoreBodySize = "2048M";
 
@@ -598,7 +598,7 @@ in {
     #
     # **No `sso = true`, and that is deliberate rather than an oversight** — the gate
     # is the convention on every other public name here (`frigate`, `ai`,
-    # `zigbee2mqtt`, the two Vorons).  filestore runs its own authentik login, and the
+    # `zigbee2mqtt`, the two Vorons).  ThirtyFile runs its own OpenID Connect login, and the
     # door's gate rewrites a 401: `sso` installs `error_page 401 = @error401`, which
     # turns the app's "no session yet" JSON answer into a 302 to
     # `login.leighhack.org`.  The SPA decides to log in by watching for that 401
@@ -612,14 +612,13 @@ in {
     # through this box.
     #
     # Two halves this row cannot state, and both have to be true or login 400s:
-    # the app must know this name's callback URI (`FILESTORE_REDIRECT_URIS` in
-    # `crates/filestore/src/main.rs`, whose default carries both names), and
-    # authentik's provider must have it registered as a **strict** redirect URI
-    # (`docs/authentik-oidc-notes.md`, the filestore row).
+    # ThirtyFile must use this name's callback URI, and authentik's provider
+    # must have it registered as a **strict** redirect URI. The paths and the
+    # first-run setup are in `docs/thirtyfile-migration.md`.
     "filestore.leighhack.org" = {
       upstream = "origin";
       bodySize = filestoreBodySize;
-      note = "public twin of filestore.int: same origin, no LAN ACL, and gated by the app's own authentik login rather than by `sso` — see the block above";
+      note = "public twin of filestore.int: same origin, no LAN ACL, and gated by ThirtyFile's own OpenID Connect login rather than by `sso` — see the block above";
     };
     "gocardless.int.leighhack.org" = {
       upstream = "origin";

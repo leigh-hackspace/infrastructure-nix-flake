@@ -5,8 +5,8 @@
 //! Sessions are opaque random cookies kept in memory (the process is the
 //! single authority; they die on restart, which is fine for an operator UI).
 //!
-//! This is the shared half of the login for the LAN web apps (filestore,
-//! gocardless-dashboard): both are authentik clients with the same client
+//! This is the shared half of the login for the LAN web apps
+//! (gocardless-dashboard and switch-gui): both are authentik clients with the same client
 //! contract and the same kind of group gate, so the flow lives here once.  What stays
 //! per app is the `OidcConfig` (client id/secret, endpoints, redirect URI,
 //! cookie name, accepted groups) and how the app's HTTP layer turns the
@@ -35,9 +35,8 @@
 //! ## An app served under more than one name
 //!
 //! `redirect_uri` is not a per-app constant, it is a per-**request** fact: the
-//! browser must come back to the name it used.  `filestore` is the one app here
-//! with two names (`filestore.int.leighhack.org` on the LAN and
-//! `filestore.leighhack.org` from outside), and a login that always presents the
+//! browser must come back to the name it used.  An app with two names (an `.int`
+//! name on the LAN and a public name from outside), and a login that always presents the
 //! `.int` URI is a login a public client cannot finish — the LAN's resolver
 //! answers that name with a private address.  So `OidcConfig` carries the set of
 //! URIs the app may use (`redirect_uris`) and `begin_login_for` picks one by the
@@ -439,8 +438,8 @@ impl Oidc {
 
     /// Mints a session without going through OIDC and registers it.  This is a
     /// testing-only escape hatch (the apps only wire it
-    /// up behind an explicit flag, and filestore additionally restricts it to a
-    /// loopback bind) — see `filestore --dev-user`.  Returns (cookie, session)
+    /// up behind an explicit flag, and an app may additionally restrict it to a
+    /// loopback bind.  Returns (cookie, session)
     /// because the caller has to set the cookie it is handed.
     pub fn add_dev_session(&self, username: &str) -> (String, Session) {
         let session = dev_session(username);
@@ -580,8 +579,8 @@ mod tests {
         assert!(!o.pending.lock().unwrap().contains_key("stale"));
     }
 
-    /// The two-names case (`filestore`: `.int` on the LAN, bare public name from
-    /// outside).  A login that always presents one URI is a login a client on the
+    /// The two-names case (`.int` on the LAN, bare public name from outside).
+    /// A login that always presents one URI is a login a client on the
     /// other name cannot finish, because it is sent to a host it cannot resolve.
     #[test]
     fn begin_login_for_presents_the_uri_of_the_name_the_client_used() {

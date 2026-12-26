@@ -68,13 +68,12 @@ Some things the library *does* have cannot be used here, and each needs somethin
 ## Order of rollout
 
 1. `switch-gui` — done (matrix cell, accessibility assertions, the suite's a11y test).
-2. `filestore`
-3. `network-status` — **done 2026-10-30**: it was the last non-Dioxus SPA, converted and wired to `common_ui::tabs` (the `tabs` and `collection` modules exist because of it) and `common_ui::checkbox` for the "moving now" control. It had tab ARIA attributes with no keyboard handling, which is exactly what the library adds — and `crates/network-status/tests/` was added with the conversion so the primitives can be asserted through the path a user takes, not through a type check.
+2. `network-status` — **done 2026-10-30**: it was the last non-Dioxus SPA, converted and wired to `common_ui::tabs` (the `tabs` and `collection` modules exist because of it) and `common_ui::checkbox` for the "moving now" control. It had tab ARIA attributes with no keyboard handling, which is exactly what the library adds — and `crates/network-status/tests/` was added with the conversion so the primitives can be asserted through the path a user takes, not through a type check.
 
    **Restyled 2026-11-09**, which is what found the stylesheet story above. Now also `common_ui::toggle_group` (the direction filter and the lease "show" filter are one segmented control each — every choice visible, one click to change it, where two of the panel's four `<select>`s used to be) and `common_ui::progress` (a lease's countdown is a `progressbar` with a value rather than a styled `span`). Its suite is now the one that covers four primitives and fourteen checks — the last two of which are the stylesheet guard and the painted check, and were verified to fail when a rule is deleted and when a rule is emptied — and it is also the SPA whose suite went red silently the same day, because tabs were being selected by index: see the tab-selection rule in `crates/network-status/tests/README.md`.
 
-4. `gocardless-dashboard`
-5. `frigate-monitor`
+3. `gocardless-dashboard`
+4. `frigate-monitor`
 
 ## Re-verify
 

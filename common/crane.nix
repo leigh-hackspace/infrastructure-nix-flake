@@ -13,9 +13,9 @@
 # re-import it themselves:
 #
 #   CRANE.crate {
-#     pname = "filestore";
+#     pname = "switch-gui";
 #     version = "0.1.0";
-#     member = "filestore";
+#     member = "switch-gui";
 #   };
 #
 # ## Everything native is one cargo workspace
@@ -25,8 +25,8 @@
 # here, and the helpers exist to keep the second one from costing anything:
 #
 # 1. there is one dependency derivation for the whole fleet (`workspaceArtifacts`):
-#    before the workspace, filestore, gocardless-dashboard, frigate-monitor and
-#    switch-gui each compiled their own copy of reqwest, because each had its own
+#    before the workspace, the programs each compiled their own copy of reqwest,
+#    because each had its own
 #    lock file and therefore its own vendor dir.  Now it is compiled once;
 # 2. cargo loads *every* member's manifest to build any of them (and refuses a
 #    manifest whose target files are missing), so a member cannot be built from its
@@ -99,7 +99,7 @@
   # contents short-circuits both reads.  The value is the one crane would have
   # computed anyway (no crate keeps a `.cargo/config.toml`, so `cargoConfigs` is
   # empty either way), which is why this is drv-neutral: `frigate-monitor`,
-  # `switch-gui`, `filestore` and the `services1`/`services2`/`gw` toplevels keep
+  # `switch-gui`, `gocardless-dashboard` and the `services1`/`services2`/`gw` toplevels keep
   # byte-identical store paths across it, so it costs no rebuild. (`aibox` and
   # `pi-room-sys` move on *any* tracked edit, which is a separate pre-existing
   # problem: `docs/follow-ups.md`.)
@@ -121,7 +121,6 @@
   # source tree: not workspace members, built for wasm32 with their own lock file,
   # and a change to a SPA manifest must not invalidate the native dependency cache.
   spaMembers = [
-    "filestore/frontend"
     "frigate-monitor/frontend"
     "gocardless-dashboard/frontend"
     "network-status/frontend"
@@ -167,7 +166,7 @@
   # contents.** The first version of this filter read
   # `r == prefix || lib.hasPrefix (prefix + "/") r`, which is one clause too many: the
   # second keeps everything under the parent directory, so `subSource "common-rs/oidc"`
-  # was the whole `common-rs/` tree and `subSource "filestore/frontend"` was the whole
+  # was the whole `common-rs/` tree and `subSource "switch-gui/frontend"` was the whole
   # app directory, native `src/` included. Measured 2026-11-29 three ways — the
   # predicate in isolation keeps **12 of 12** entries under `common-rs/`; the live
   # `…-common-rs-ui` store path holds all ten sibling crates; and a two-file change to
@@ -354,11 +353,11 @@
   # 2 jobs inside a capped cgroup), where the trace runs from a
   # unit's `ExecStart` straight into a build:
   #
-  #     error: path '…-filestore-web-src.drv' is not valid
-  #       … while evaluating attribute 'preBuild' of derivation 'filestore-0.1.0'
-  #       … while evaluating attribute 'cargoArtifacts' of 'filestore-web-0.1.0'
-  #       … while evaluating attribute 'src' of 'filestore-web-deps-0.1.0'
-  #       … while adding path '…-filestore-web-src'
+  #     error: path '…-switch-gui-web-src.drv' is not valid
+  #       … while evaluating attribute 'preBuild' of derivation 'switch-gui-0.1.0'
+  #       … while evaluating attribute 'cargoArtifacts' of 'switch-gui-web-0.1.0'
+  #       … while evaluating attribute 'src' of 'switch-gui-web-deps-0.1.0'
+  #       … while adding path '…-switch-gui-web-src'
   #
   # and the same evaluation with `sharedCrates = []` — so the source is a plain directory
   # and there is nothing to add — passes. It is the third door into
@@ -489,7 +488,7 @@
   #
   # The shape every browser-served app in this fleet shares, so that adding one is a
   # name, a version and its crate lists.  `name` is the directory under `crates/`, the
-  # cargo package name and the workspace member — the same string for all five — and the
+  # cargo package name and the workspace member — the same string for all four — and the
   # SPA's directory, its lock file, its underscored wasm target and the environment
   # variable its `build.rs` reads are all derived from it.
   #

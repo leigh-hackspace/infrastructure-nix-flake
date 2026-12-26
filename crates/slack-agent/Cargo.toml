@@ -18,7 +18,7 @@ common-web = { path = "../common-rs/web" }
 #  * the inference engines are reached through the front door's HTTPS name, which is
 #    where strata_api_key is injected, so the agent holds no credential;
 #  * Slack Socket Mode is wss://.
-# reqwest is already vendored for filestore/gocardless-dashboard/switch-gui with the
+# reqwest is already vendored for gocardless-dashboard/switch-gui with the
 # same default-features=false + rustls-tls shape, so the first is not a new crate at
 # all.  tungstenite (the synchronous client, so this binary needs no async runtime)
 # is the one genuinely new dependency; see docs/slack-agent-2026-11-16.md §4.

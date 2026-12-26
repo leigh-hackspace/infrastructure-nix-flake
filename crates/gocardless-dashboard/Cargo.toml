@@ -19,7 +19,7 @@ path = "src/main.rs"
 # machines/services1/services/gocardless-dashboard.nix).
 [dependencies]
 gdash-dto = { path = "dto" }
-# Shared authentik OIDC login (same flow as filestore).  A plain path dependency
+# Shared authentik OIDC login (same flow as switch-gui).  A plain path dependency
 # inside the cargo workspace; the Nix build copies the shared crates in (see
 # `sharedCrates` in common/crane.nix).
 common-oidc = { path = "../common-rs/oidc" }

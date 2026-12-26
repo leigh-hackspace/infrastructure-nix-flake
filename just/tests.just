@@ -5,22 +5,6 @@
 # them.  Split by job (AGENTS.md rule 26), so no file here is over 1000
 # lines, and the guard that enforces that rule now sees justfiles.
 
-# Start an unauthenticated filestore on 127.0.0.1 for poking at the API/UI by
-# hand. --no-auth is only honoured on a loopback bind, so this can never expose
-# the store on a routable interface; the deployed service never uses it.
-filestore-dev: _build-host-guard
-    #!/usr/bin/env bash
-    set -euo pipefail
-    nix develop --command bash -c 'cd crates && cargo build --release --offline -p filestore && exec ./target/release/filestore --root "${FS_TEST_ROOT:-/tmp/filestore-test-root}" --no-auth --port "${FS_TEST_PORT:-18097}"'
-
-# Builds the SPA + binary, starts filestore with --no-auth on 127.0.0.1 against
-# a scratch fixture, and drives the UI with headless Chromium (Playwright).
-# See crates/filestore/tests/README.md.
-filestore-test: _build-host-guard
-    #!/usr/bin/env bash
-    set -euo pipefail
-    nix develop .#wasm --command bash -c 'exec crates/filestore/tests/run.sh'
-
 # The switch-gui headless-browser suite: builds the SPA + binary, starts a fake
 # ProCurve console (a real Telnet server with an in-memory model), points the
 # service at it with --no-auth on a loopback bind and a scratch Postgres schema,

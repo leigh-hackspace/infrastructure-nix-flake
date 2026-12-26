@@ -17,7 +17,7 @@ edition = "2021"
 # This crate declares no `[workspace]` table, which is the opposite of every SPA and
 # whisper-ws, and it is what makes the path dependency work: it reaches the SPAs
 # *through a symlink inside their own directory*, so cargo makes it a member of that
-# SPA's workspace — the same trick `common-rs/preview` uses. Declaring a workspace
+# SPA's workspace — the same symlink materialisation the other SPAs use. Declaring a workspace
 # root here instead fails outright: "multiple workspace roots found in the same
 # workspace" (measured on services1, 2026-10-30). It stays out of the **native**
 # workspace through `exclude` in crates/Cargo.toml, so `cargo build --workspace`

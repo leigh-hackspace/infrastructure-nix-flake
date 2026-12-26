@@ -4,7 +4,7 @@
 #
 # Modules then just list `CRANE` in their function arguments:
 #
-#   { pkgs, CRANE, ... }: CRANE.cached { pname = "filestore"; ... }
+#   { pkgs, CRANE, ... }: CRANE.cached { pname = "switch-gui"; ... }
 #
 # Importing common/crane.nix by hand in each module (seven times, with three
 # different relative paths) was the alternative; this keeps the call sites
