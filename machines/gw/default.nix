@@ -131,6 +131,7 @@
     ./gatus.nix
     ./openvpn.nix
     ./sops.nix
+    ./yggdrasil.nix
     ./uplink.nix
     # The WAN supervisor: `crates/wan-manager` discovers every possible uplink
     # (non-LAN DHCP NICs, USB-tethered phones, any number of wireless adapters),
