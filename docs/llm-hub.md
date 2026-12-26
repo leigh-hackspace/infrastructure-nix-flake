@@ -33,7 +33,7 @@ Four facts come out of that table, and none of them is guessable from the flake:
 1. **The same model id answers on two cards with two different context windows** — services2 and services3 both serve `qwen3.8-flash-next-coder-iq1m`, at 262144 and
    131072. That single fact decides the shape of everything here: **a card is keyed by endpoint, never by model id**, in the state file, in the page and in the guard. A hub that keyed on the id would show one row and lose the only comparison the page exists to make.
 2. **Only services2 reports an image modality**, and it reports it in both places (`architecture.input_modalities` and `/props modalities.vision`). "Which of our engines can read a picture" is therefore a discovered fact with two independent sources, not a line in a config.
-3. All three templates carry `<think>`, so **reasoning is `true` everywhere** — and the reason it is read from the *template* rather than from `reasoning_format` is in `crates/common-rs/llm`'s `props_from`: on these engines `reasoning_format` is a request-parsing knob, not a capability.
+3. All three templates carry `<think>`, so **reasoning is `true` everywhere** — and the reason it is read from the *template* rather than from `reasoning_format` is in `crates/common-rs/llm`'s `props_from`: on these engines `reasoning_format` is a request-parsing knob, not a capability. Glimmer uses a native reasoning channel instead, so the reader also accepts `chat_template_caps.supports_reasoning_effort`.
 4. The `chat_template` is ~10 KB per engine (9993 characters as measured). The reader tests it for one substring and never echoes it, which is the only reason asking it is cheap.
 
 ### `/props` lives at the origin, not under `/v1`
@@ -69,7 +69,7 @@ Plain HTML from `common-rs/web`, not a Dioxus bundle: every number here is learn
 ```
 max context   262,144   v1/models meta.n_ctx
 input         text, image   v1/models architecture.input_modalities
-reasoning     yes   /props chat_template <think>
+reasoning     yes   /props chat_template_caps.supports_reasoning_effort
 state         loaded   v1/models status.value
 ```
 

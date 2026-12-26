@@ -167,6 +167,7 @@ pub struct Props {
     pub n_ctx: Option<u64>,
     pub vision: Option<bool>,
     pub template_thinks: Option<bool>,
+    pub reasoning_source: String,
 }
 
 /// One endpoint's answer: both URLs, both HTTP codes, the models, and whether the probe
@@ -368,7 +369,7 @@ pub fn probe(
     // applying that changes nothing, so there is no branch here that can forget the
     // fallback half.
     let pinfo = match &props.error {
-        Some(_) => Props { n_ctx: None, vision: None, template_thinks: None },
+        Some(_) => Props { n_ctx: None, vision: None, template_thinks: None, reasoning_source: String::new() },
         None => props_from(&props.body),
     };
     // Read before the fill: `apply_props` takes the `Props` by value, and the
@@ -438,23 +439,48 @@ pub fn apply_props(models: &mut [Model], props: Props) {
         for m in models.iter_mut() {
             if m.reasoning.is_none() {
                 m.reasoning = Some(thinks);
-                m.reasoning_source = "/props chat_template <think>".into();
+                m.reasoning_source = props.reasoning_source.clone();
             }
         }
     }
 }
 
 /// What `/props` means. `chat_template` is the largest string on this network that nobody
-/// reads — the full Jinja of the loaded model, tens of KB — and it is the only reliable
+/// reads — the full Jinja of the loaded model, tens of KB — and it is one reliable
 /// statement of whether the model is expected to emit a thinking block, so it is read
-/// here as a substring and never echoed.
+/// here as a substring and never echoed. Glimmer's native channel instead uses the
+/// `/props` capability table, which is the second source below.
 ///
 /// `reasoning_format` is deliberately ignored: on these engines it is a
 /// request-parsing knob ("how do I read the client's text"), not a capability.
+/// Glimmer uses a native reasoning channel instead of a `<think>` marker, so
+/// `chat_template_caps.supports_reasoning_effort` is the second source.
 pub fn props_from(body: &str) -> Props {
     let doc = match parse(body) {
         Ok(d) => d,
-        Err(_) => return Props { n_ctx: None, vision: None, template_thinks: None },
+        Err(_) => {
+            return Props {
+                n_ctx: None,
+                vision: None,
+                template_thinks: None,
+                reasoning_source: String::new(),
+            }
+        }
+    };
+    let template = doc.get("chat_template").and_then(|j| j.as_str());
+    let effort = doc
+        .at(&["chat_template_caps", "supports_reasoning_effort"])
+        .and_then(|j| j.as_bool());
+    let (template_thinks, reasoning_source) = if template.map(|t| t.contains("<think>")) == Some(true) {
+        (Some(true), "/props chat_template <think>".to_string())
+    } else if effort == Some(true) {
+        (Some(true), "/props chat_template_caps.supports_reasoning_effort".to_string())
+    } else if template.is_some() {
+        (Some(false), "/props chat_template <think>".to_string())
+    } else if let Some(effort) = effort {
+        (Some(effort), "/props chat_template_caps.supports_reasoning_effort".to_string())
+    } else {
+        (None, String::new())
     };
     Props {
         n_ctx: doc
@@ -464,10 +490,8 @@ pub fn props_from(body: &str) -> Props {
             .get("modalities")
             .and_then(|m| m.get("vision"))
             .and_then(|j| j.as_bool()),
-        template_thinks: doc
-            .get("chat_template")
-            .and_then(|j| j.as_str())
-            .map(|t| t.contains("<think>")),
+        template_thinks,
+        reasoning_source,
     }
 }
 
@@ -736,6 +760,18 @@ mod tests {
     }
 
     #[test]
+    fn props_reads_reasoning_effort_without_a_think_marker() {
+        // Glimmer's native channel has no `<think>` marker. Its capability table is
+        // the engine's own statement that a reasoning request is supported.
+        let body = r#"{"chat_template":"{{ message.get('reasoning') }}",
+            "chat_template_caps":{"supports_reasoning_effort":true,
+            "reasoning_effort_levels":["low","medium","high","xhigh"]}}"#;
+        let p = props_from(body);
+        assert_eq!(p.template_thinks, Some(true));
+        assert_eq!(p.reasoning_source, "/props chat_template_caps.supports_reasoning_effort");
+    }
+
+    #[test]
     fn a_template_without_a_think_block_is_not_reasoning() {
         let p = props_from(r#"{"chat_template":"{{- '<|im_start|>' + message.role -}}" }"#);
         assert_eq!(p.template_thinks, Some(false));
@@ -753,7 +789,12 @@ mod tests {
         );
         apply_props(
             &mut list,
-            Props { n_ctx: Some(8192), vision: Some(false), template_thinks: Some(false) },
+            Props {
+                n_ctx: Some(8192),
+                vision: Some(false),
+                template_thinks: Some(false),
+                reasoning_source: "/props chat_template <think>".into(),
+            },
         );
         let a = list.iter().find(|m| m.id == "a").expect("a");
         let b = list.iter().find(|m| m.id == "b").expect("b");
