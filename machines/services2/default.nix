@@ -32,6 +32,7 @@
     ./llm-node.nix
 
     ./configuration.nix
+    ./oom.nix
     ./hardware-configuration.nix
     # NVIDIA driver for the RTX 3060 that runs Strata's CUDA engine.
     ./nvidia.nix

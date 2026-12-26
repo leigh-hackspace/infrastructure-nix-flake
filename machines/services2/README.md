@@ -29,6 +29,21 @@ The vhosts no longer depend on this box at all: they are rows in `common/front-d
 
 Things that bind `0.0.0.0` because the scrape/proxy comes from another box: the exporters and services2's status dashboard.  Grafana, gatus and Prometheus used to be in that list; they are on services1 now and bind loopback.
 
+## Memory pressure
+
+`./oom.nix` makes `earlyoom` act before the kernel OOM killer. It uses available RAM as the only gate, sends SIGTERM below 10% and SIGKILL below 5%, and ignores `sshd`, `sshd-session` and PID 1. `sshd` also gets `OOMScoreAdjust=-1000`. Builds are preferred victims. The build daemon is capped at 4 GiB throttled and 6 GiB refusing, with two jobs. `vm.panic_on_oom=0` is explicit.
+
+This preserves the login path. It does not guarantee that every workload survives. The engine remains killable, and a build that needs more than 6 GiB fails instead of taking the box down.
+
+Re-verify after a switch with:
+
+```bash
+systemctl cat earlyoom.service
+systemctl show sshd.service -p OOMScoreAdjust --value
+systemctl show nix-daemon.service -p MemoryHigh -p MemoryMax --value
+sysctl vm.panic_on_oom
+```
+
 ## What it does not have
 
 - **A NIC that survives its own second transmit queue.** On roughly half of boots the I211's TX queue 1 never comes up, and the driver's recovery is a `Reset adapter` loop every ~9.5 s that also throws away the DHCP lease. 14 874 watchdog events across five boots, 14 837 of them on queue 1, queue 0 never once — and the same generation produced both wedged and healthy boots, so it was never a config fault. `./nic.nix` pins the NIC to one combined queue before `systemd-networkd` runs and a guard unit fails if the pin did not take; `docs/services2-nic-tx-hang-2026-12-07.md` is the fault, what is ruled out with receipts, and the escalation list if it ever returns on queue 0.
