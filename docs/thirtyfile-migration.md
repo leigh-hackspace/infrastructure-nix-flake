@@ -14,13 +14,15 @@ The folder space is **Hackspace files**, at `/mnt/filestore`. The **Filestore me
 
 The group contains the ThirtyFile accounts created for active authentik users with an email address who are direct members of `Members`, `Infra`, `Directors` or `Trusted`. Their ThirtyFile accounts have no password. OIDC uses `link` provisioning and matches their verified email addresses. The folder-space ACL is the access gate after sign-in. ThirtyFile does not use authentik's `groups` claim for this gate.
 
-The first-start administrator password is in `/home/leigh-admin/.thirtyfile-admin-password` on services1. The file is mode `0600`. Do not print it.
+Native ThirtyFile password sign-in is off. The sign-in lock is off too. With OIDC as the only provider, the sign-in page goes straight to Authentik.
+
+The administrator account for `cjdell` uses `me@chrisdell.info`, has no ThirtyFile password, and is an owner of the folder space. It signs in through Authentik by matching the verified email.
 
 Authentik contains duplicate email addresses. Review them before you open the public name to new users. Review case-only duplicates too, because ThirtyFile matches accounts by email.
 
 ## Single sign-on
 
-The existing authentik provider, pk 34, is enabled with its existing client id and secret. The issuer is `https://id.leighhack.org/application/o/filestore/`. Token endpoint authentication is `client_secret_post`.
+The existing authentik provider, pk 34, is enabled with its existing client id and secret. The issuer is `https://id.leighhack.org/application/o/filestore/`. Token endpoint authentication is `client_secret_post`. Native password sign-in is set to `nobody`.
 
 Both of these strict authorization redirect URIs are registered on the authentik provider:
 
