@@ -14,6 +14,8 @@ The folder space is **Hackspace files**, at `/mnt/filestore`. The **Filestore me
 
 Only **Hackspace files** is enabled in Spaces. **My files** and **All files** are disabled. Personal spaces and user-created spaces are off, so they do not reappear.
 
+The origin vhost hides the **Shared with me** and **My share links** sidebar entries in both interface styles. Sharing URLs and permissions are unchanged.
+
 No Authentik user has a ThirtyFile account before their first sign-in. OIDC uses `create` provisioning. The first sign-in creates the account and adds it to **Filestore members**. Only the `admin` recovery account exists before then.
 
 Native ThirtyFile password sign-in is off. The sign-in lock is off too. With OIDC as the only provider, the sign-in page goes straight to Authentik. New accounts have no ThirtyFile password and are not asked to choose one.

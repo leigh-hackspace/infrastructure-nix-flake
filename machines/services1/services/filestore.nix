@@ -32,6 +32,12 @@
     extraConfig = ''
       proxy_http_version 1.1;
       proxy_request_buffering off;
+      # ThirtyFile has no setting for these sidebar links. Hide only the
+      # sidebar entries in the HTML; sharing URLs and permissions stay intact.
+      sub_filter_once off;
+      sub_filter_types text/html;
+      sub_filter '<head>' '<head><style>a[href="/shared-with-me"],a[href="/shares"],section[aria-labelledby="mac-nav-shared"]{display:none!important}</style>';
+      proxy_set_header Accept-Encoding "";
     '';
     locations = {
       # WebDAV clients send a whole file in one request. The guide requires no
