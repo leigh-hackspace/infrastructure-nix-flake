@@ -12,7 +12,7 @@ The first start is complete. The site URL is `https://filestore.leighhack.org`.
 
 The folder space is **Hackspace files**, at `/mnt/filestore`. The **Filestore members** group has **Editor** access to it. The `admin` account is its owner.
 
-The group contains the active authentik users who are direct members of `Members`, `Infra`, `Directors` or `Trusted`. Their ThirtyFile accounts have no password. OIDC uses `link` provisioning and matches their verified email addresses. The folder-space ACL is the access gate after sign-in. ThirtyFile does not use authentik's `groups` claim for this gate.
+The group contains the ThirtyFile accounts created for active authentik users with an email address who are direct members of `Members`, `Infra`, `Directors` or `Trusted`. Their ThirtyFile accounts have no password. OIDC uses `link` provisioning and matches their verified email addresses. The folder-space ACL is the access gate after sign-in. ThirtyFile does not use authentik's `groups` claim for this gate.
 
 The first-start administrator password is in `/home/leigh-admin/.thirtyfile-admin-password` on services1. The file is mode `0600`. Do not print it.
 
