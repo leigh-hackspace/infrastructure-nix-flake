@@ -102,7 +102,7 @@ let
       pack = "muse-glimmer-1.5-30b";
       modelId = "Muse-Glimmer-1.5-30B";
       title = "Muse Glimmer 1.5 30B (FQ4_G256 + DFlash mix) on the RTX 3060";
-      note = "Betelgeuse v0.10.1, agent mode with the mixed DFlash draft. Reasoning is off for the fastest small agent turns; clients can ask for low reasoning when they want it. The target and draft digests are pinned in `machines/services2/llm-node-packs.nix`.";
+      note = "Betelgeuse v0.10.1, agent mode with the mixed DFlash draft. Reasoning is disabled server-wide with `--reasoning off` for the fastest small agent turns. The target and draft digests are pinned in `machines/services2/llm-node-packs.nix`.";
       switchable = true;
       via = "strata-services2.int.leighhack.org";
       loadMs = 300000;
