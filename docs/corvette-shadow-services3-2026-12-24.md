@@ -45,7 +45,7 @@ The next product gates are live object-lifecycle validation and real-camera thro
 
 ## Loopback web UI
 
-The module configures the embedded dashboard on `127.0.0.1:8971`. It has no public vhost, DNS row, or firewall opening. From another host, forward the loopback port with `ssh -L 8971:127.0.0.1:8971 leigh-admin@10.3.1.22`, then open `https://127.0.0.1:8971/`. The certificate is self-signed, so the browser warning is expected for this preview.
+The embedded dashboard remains on `127.0.0.1:8971` on services3. A socat forwarder on `10.3.1.22:8972` accepts connections from services1 alone and forwards the existing TLS connection. The services1 origin vhost proxies HTTPS to that forwarder. The LAN-only name is `https://corvette-shadow.int.leighhack.org/`. There is no public vhost, public DNS row, or Corvette bind change. The upstream certificate is self-signed, so the browser warning is expected for this preview.
 
 The first start generates the TLS files and a random administrator password. The password is stored only at `/var/lib/corvette-shadow/admin.password`, root-owned with mode `0600`. Retrieve it directly on the host; do not paste it into chat or logs. The administrator verifier is `/var/lib/corvette-shadow/admin.phc`.
 

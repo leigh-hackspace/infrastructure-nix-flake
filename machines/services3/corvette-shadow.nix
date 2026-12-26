@@ -26,6 +26,7 @@
   ...
 }: let
   cfg = config.services.corvette-shadow;
+  HOSTS = import ../../common/hosts.nix;
 
   corvetteSrc = pkgs.fetchFromGitHub {
     owner = "luizbon";
@@ -181,6 +182,20 @@ in {
         ExecStart = "${corvette}/bin/corvette-nvr serve ${stateDir}/corvette-shadow.yaml";
         User = "corvette-shadow";
         StateDirectory = "corvette-shadow";
+      };
+    };
+
+    # Corvette itself stays on 127.0.0.1. This forwarder is the only LAN hop, and
+    # socat's range option admits services1 alone. It forwards the existing TLS
+    # connection; it does not create a plaintext Corvette listener.
+    systemd.services.corvette-shadow-forward = INFRA.mkNeverGiveUp {
+      description = "services1-only forwarder to the loopback Corvette dashboard";
+      wantedBy = ["multi-user.target"];
+      after = ["network-online.target" "corvette-shadow.service"];
+      wants = ["network-online.target"];
+      serviceConfig = {
+        ExecStart = "${pkgs.socat}/bin/socat TCP4-LISTEN:8972,bind=${HOSTS.services3},reuseaddr,fork,range=${HOSTS.services1}/32 TCP4:127.0.0.1:8971";
+        User = "corvette-shadow";
       };
     };
   };

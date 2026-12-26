@@ -576,6 +576,15 @@ in {
     # Origin rows: services1 keeps the vhost, the door keeps the name.
     # ---------------------------------------------------------------------------
 
+    "corvette-shadow.int.leighhack.org" = {
+      upstream = "origin";
+      websockets = true;
+      note = ''
+        LAN-only evaluation preview. services1 proxies HTTPS to services3's
+        services1-only forwarder; Corvette itself remains on 127.0.0.1. Corvette's
+        own admin login is used, so this row deliberately has no sso gate.
+      '';
+    };
     "filestore.int.leighhack.org" = {
       upstream = "origin";
       bodySize = filestoreBodySize;

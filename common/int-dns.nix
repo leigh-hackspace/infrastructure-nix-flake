@@ -92,6 +92,7 @@
     "api"
     "api-doors"
     "bar"
+    "corvette-shadow"
     "doors"
     "filestore"
     "firewall"

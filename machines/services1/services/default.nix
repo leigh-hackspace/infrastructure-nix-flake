@@ -30,6 +30,7 @@
     # the picture comes from Frigate's own API and the post goes straight to Slack. Read its header
     # before touching the flags — the ordering against the broker and Frigate is the point.
     ./camera-feed.nix
+    ./corvette-shadow.nix
     ./cockpit.nix
     ./door-entry-management-system.nix
     ./filestore.nix
