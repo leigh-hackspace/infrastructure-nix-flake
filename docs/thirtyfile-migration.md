@@ -12,6 +12,8 @@ The first start is complete. The site URL is `https://filestore.leighhack.org`.
 
 The folder space is **Hackspace files**, at `/mnt/filestore`. The **Filestore members** group has **Editor** access to it. The `admin` account is its owner.
 
+Only **Hackspace files** is enabled in Spaces. **My files** and **All files** are disabled. Personal spaces and user-created spaces are off, so they do not reappear.
+
 No Authentik user has a ThirtyFile account before their first sign-in. OIDC uses `create` provisioning. The first sign-in creates the account and adds it to **Filestore members**. Only the `admin` recovery account exists before then.
 
 Native ThirtyFile password sign-in is off. The sign-in lock is off too. With OIDC as the only provider, the sign-in page goes straight to Authentik. New accounts have no ThirtyFile password and are not asked to choose one.
