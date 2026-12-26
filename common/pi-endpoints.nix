@@ -88,7 +88,7 @@ in {
   #
   # Thinking is *not* declared here, and does not need to be: `/props` is refused on this socket
   # (one `/props` body is one loaded model's settings), so the answer moved onto the row —
-  # `crates/llm-hub/src/plan.rs` carries the card's measured `/props chat_template <think>` with
+  # `crates/llm-hub/src/plan.rs` carries the card's measured `/props` reasoning claim with
   # its source, `common-rs/llm::models_from` reads it, and a row nothing reported still has no
   # `reasoning` field, which is pi's "not reasoning" default rather than a claim.
   "llm-hub" = {
