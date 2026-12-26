@@ -571,8 +571,6 @@
             "Muse-Glimmer-1.5-30B"
             "--temp"
             "0"
-            "--reasoning"
-            "off"
             "--glimmer-mode"
             "agent"
             "--glimmer-draft"
