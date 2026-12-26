@@ -24,6 +24,8 @@ Authentik contains duplicate email addresses. Review them before you open the pu
 
 The existing authentik provider, pk 34, is enabled with its existing client id and secret. The issuer is `https://id.leighhack.org/application/o/filestore/`. Token endpoint authentication is `client_secret_post`. Native password sign-in is set to `nobody`.
 
+The provider's `email` property mapping emits `email_verified` as true when the authentik user has an email address. ThirtyFile requires this claim before it can match an existing account by email. Provider pk 34 is used only by the filestore application.
+
 Both of these strict authorization redirect URIs are registered on the authentik provider:
 
 - `https://filestore.int.leighhack.org/api/auth/sso/oidc/callback`
