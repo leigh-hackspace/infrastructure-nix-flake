@@ -50,6 +50,12 @@
   # is for corvette's secret resolver, not for Nix.
   configFile = pkgs.writeText "corvette-shadow.yaml" ''
     # Rendered by machines/services3/corvette-shadow.nix. Do not hand-edit.
+    # The embedded dashboard listens on 127.0.0.1 only. Its TLS files and the
+    # administrator verifier are provisioned below, never in the Nix store.
+    https:
+      port: 8971
+      certificate: tls/chain.pem
+      private_key: tls/key.pem
     storage:
       # Relative to the config file, by the rule in the comment above.
       directory: recordings
@@ -64,49 +70,49 @@
         enabled: true
     cameras:
       main_space:
-        streams: [{url: "rtsp://admin:''${CORVETTE_RTSP_PASSWORD}@main_space.int.leighhack.org", roles: [record, detect]}]
+        streams: [{url: "rtsp://admin:''${CORVETTE_RTSP_PASSWORD}@main_space.int.leighhack.org", roles: [record, detect, live]}]
         decode: true
         hwaccel: cpu
         mobilenet: true
         motion: {contour_area: 20}
       social_space:
-        streams: [{url: "rtsp://root:''${CORVETTE_RTSP_PASSWORD}@cam9.int.leighhack.org:554/stream=0", roles: [record, detect]}]
+        streams: [{url: "rtsp://root:''${CORVETTE_RTSP_PASSWORD}@cam9.int.leighhack.org:554/stream=0", roles: [record, detect, live]}]
         decode: true
         hwaccel: cpu
         mobilenet: true
         motion: {contour_area: 20}
       woodwork:
-        streams: [{url: "rtsp://admin:''${CORVETTE_RTSP_PASSWORD}@woodwork.int.leighhack.org", roles: [record, detect]}]
+        streams: [{url: "rtsp://admin:''${CORVETTE_RTSP_PASSWORD}@woodwork.int.leighhack.org", roles: [record, detect, live]}]
         decode: true
         hwaccel: cpu
         mobilenet: true
         motion: {contour_area: 20}
       workshop:
-        streams: [{url: "rtsp://admin:''${CORVETTE_RTSP_PASSWORD}@workshop.int.leighhack.org", roles: [record, detect]}]
+        streams: [{url: "rtsp://admin:''${CORVETTE_RTSP_PASSWORD}@workshop.int.leighhack.org", roles: [record, detect, live]}]
         decode: true
         hwaccel: cpu
         mobilenet: true
         motion: {contour_area: 20}
       workshop_corridor:
-        streams: [{url: "rtsp://admin:''${CORVETTE_RTSP_PASSWORD}@workshop-corridor.int.leighhack.org", roles: [record, detect]}]
+        streams: [{url: "rtsp://admin:''${CORVETTE_RTSP_PASSWORD}@workshop-corridor.int.leighhack.org", roles: [record, detect, live]}]
         decode: true
         hwaccel: cpu
         mobilenet: true
         motion: {contour_area: 20}
       pi_room:
-        streams: [{url: "rtsp://thingino:thingino@cam5.int.leighhack.org:554/ch1", roles: [record, detect]}]
+        streams: [{url: "rtsp://thingino:thingino@cam5.int.leighhack.org:554/ch1", roles: [record, detect, live]}]
         decode: true
         hwaccel: cpu
         mobilenet: true
         motion: {contour_area: 20}
       cnc:
-        streams: [{url: "rtsp://root:''${CORVETTE_RTSP_PASSWORD}@cam7.int.leighhack.org:554/stream=0", roles: [record, detect]}]
+        streams: [{url: "rtsp://root:''${CORVETTE_RTSP_PASSWORD}@cam7.int.leighhack.org:554/stream=0", roles: [record, detect, live]}]
         decode: true
         hwaccel: cpu
         mobilenet: true
         motion: {contour_area: 20}
       cam8:
-        streams: [{url: "rtsp://thingino:thingino@cam8.int.leighhack.org:554/ch0", roles: [record, detect]}]
+        streams: [{url: "rtsp://thingino:thingino@cam8.int.leighhack.org:554/ch0", roles: [record, detect, live]}]
         decode: true
         hwaccel: cpu
         mobilenet: true
@@ -126,8 +132,27 @@
   stateDir = "/var/lib/corvette-shadow";
 
   placeConfig = pkgs.writeShellScript "corvette-shadow-place-config" ''
+    set -eu
     ${pkgs.coreutils}/bin/install -m 0644 ${bundle}/corvette-shadow.yaml ${stateDir}/corvette-shadow.yaml
     ${pkgs.coreutils}/bin/install -m 0644 ${bundle}/mobilenet.tflite ${stateDir}/mobilenet.tflite
+    ${pkgs.coreutils}/bin/install -d -o corvette-shadow -g corvette-shadow -m 0750 ${stateDir}/tls
+    if [ ! -s ${stateDir}/tls/chain.pem ] || [ ! -s ${stateDir}/tls/key.pem ]; then
+      tmp=$(${pkgs.coreutils}/bin/mktemp -d)
+      trap '${pkgs.coreutils}/bin/rm -rf "$tmp"' EXIT
+      ${pkgs.openssl}/bin/openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+        -subj '/CN=localhost' \
+        -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+        -keyout "$tmp/key.pem" -out "$tmp/chain.pem"
+      ${pkgs.coreutils}/bin/install -o corvette-shadow -g corvette-shadow -m 0644 "$tmp/chain.pem" ${stateDir}/tls/chain.pem
+      ${pkgs.coreutils}/bin/install -o corvette-shadow -g corvette-shadow -m 0600 "$tmp/key.pem" ${stateDir}/tls/key.pem
+    fi
+    if [ ! -f ${stateDir}/admin.phc ]; then
+      umask 077
+      ${pkgs.openssl}/bin/openssl rand -base64 32 > ${stateDir}/admin.password
+      ${pkgs.coreutils}/bin/chown root:root ${stateDir}/admin.password
+      ${pkgs.coreutils}/bin/chmod 0600 ${stateDir}/admin.password
+      ${pkgs.util-linux}/bin/runuser -u corvette-shadow -- ${corvette}/bin/corvette-nvr init-admin ${stateDir}/corvette-shadow.yaml < ${stateDir}/admin.password
+    fi
   '';
 in {
   options.services.corvette-shadow = {
