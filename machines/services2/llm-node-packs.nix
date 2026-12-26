@@ -26,11 +26,11 @@
 # `./llm-node.nix` supplies the commands.
 {
   # Menu order is the order a person reads the page in; the join is by id, never by order.
-  # `qwen3.8-flash-next-q2_0` leads because it is what boot loads since 2026-12-12 — the 180B at
-  # 2-bit with the whole 262144 window, ensured at every activation by `systemd.services.llm-node-warm`
-  # in `./llm-node.nix`. `qwen4-35b-a3b-balanced` is the quality row and is one `ensure` away; it held
-  # the boot flag from 2026-12-08 until the second engine on this card was removed.
+  # `muse-glimmer-1.5-30b` leads because it is the boot pack: Betelgeuse's agent profile at
+  # 262144 tokens with its mixed DFlash draft. `qwen3.8-flash-next-q2_0` remains one `ensure`
+  # away. `qwen4-35b-a3b-balanced` is the quality row.
   order = [
+    "muse-glimmer-1.5-30b"
     "qwen3.8-flash-next-q2_0"
     "qwen4-35b-a3b-balanced"
     "qwen4-35b-a3b-ik-iq4_xs"
@@ -152,6 +152,22 @@
       sha256Mmproj = "sha256-OAXeSRQdJpXX05nsZ3Zrn52bX3sABQwfPnizeTvnesY=";
     };
 
+    # **Muse Glimmer 1.5 30B — the fast agentic row.** Betelgeuse v0.10.1 serves the published
+    # FQ4_G256 target with the mixed DFlash draft in `agent` mode at `-c 262144`. The target and
+    # draft are outside the store, and both digests are the values in the model repository's
+    # `SHA256SUMS`. The boot unit loads this pack; the other packs remain available by id.
+    "muse-glimmer-1.5-30b" = {
+      title = "Muse Glimmer 1.5 30B (FQ4_G256 + DFlash mix) — agent, 262144";
+      default = true;
+      loadMs = 300000;
+      log = "/var/lib/llm-node/muse-glimmer.log";
+      packDir = "/home/leigh-admin/Models/Muse-Glimmer-1.5-30B-Betelgeuse-GGUF";
+      packFile = "Muse-Glimmer-1.5-30B-FQ4-G256.gguf";
+      draftFile = "drafts/Muse-Glimmer-DFlash-mix.gguf";
+      sha256 = "sha256-SRBUIj2t4szVkSBtcYY4Uob9hzZ75OBbYpeUjo0nKsg=";
+      sha256Draft = "sha256-pfaZsiXDBQU4YCJ1PlQA/zgGzYWfvLjZT3QrTtZGpmM=";
+    };
+
     # **Qwen3.8-Flash-Next Q2_0 — the full 180B at 2-bit, on the only 30 GiB box that has a
     # fast enough card to make the file tier worth paying.** services3 serves the same pack with
     # every expert in RAM (`machines/services3/strata.nix`); this box cannot, and does not need
@@ -196,7 +212,7 @@
     # `./llm-node.nix` refuses a box that declares two, because the unit's `ExecStart` names one id.
     "qwen3.8-flash-next-q2_0" = {
       title = "Qwen3.8-Flash-Next (Q2_0, 180B) — the full model at 2-bit, experts on the NVMe";
-      default = true;
+      default = false;
       # `ready:` **77 s** after the serve layer spawned the engine, measured on this config
       # through the router's own ssh shape (2026-12-10: `ensure` answers `"loaded"` at +6 s,
       # `/health` 200 at +77 s). The bound is not that number: allocating 23.5–24.5 GiB of

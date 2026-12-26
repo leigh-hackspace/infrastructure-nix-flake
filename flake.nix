@@ -583,6 +583,7 @@
         };
       };
     in {
+      betelgeuse = pkgs.callPackage ./machines/services2/betelgeuse-package.nix {};
       whisper-ws = whisperWsPkg;
       # The wake tier: its own cargo workspace, because an ONNX-runtime dependency tree
       # in the shared lock would dirty every service's build (crates/voice-wake/package.nix).

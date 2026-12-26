@@ -98,6 +98,11 @@
   q4b = P."qwen4-35b-a3b-balanced";
   q20 = P."qwen3.8-flash-next-q2_0";
   ik = P."qwen4-35b-a3b-ik-iq4_xs";
+  muse = P."muse-glimmer-1.5-30b";
+
+  # The pinned Betelgeuse release, packaged from the release archive rather than a
+  # moving source branch. Its model files stay in `./llm-node-packs.nix`.
+  betelgeusePkg = pkgs.callPackage ./betelgeuse-package.nix {};
 
   # The `ik_llama.cpp` engine for the 131K Qwen4 row: the flake's own pinned input
   # built by `./ik-llama-package.nix`, exactly as `.#ik-llama-cuda` builds it at the top
@@ -134,7 +139,7 @@
   # the exposure class is the same one the Strata configs already accept — the value is
   # written into a `pkgs.writeText` output by every row here — and the gate is
   # `infra.buildTimeSecrets`, not the path's mode.
-  ikApiKeyFile = pkgs.writeText "llm-node-ik-api-key" apiKey;
+  apiKeyFile = pkgs.writeText "llm-node-api-key" apiKey;
 
   # The Inkling run config, in the shape `terminal/serve/server.py` reads — the same file
   # shape `./strata.nix` renders for the Coder pack, and with the same `allowed_hosts`, since
@@ -549,6 +554,41 @@
     builtins.toJSON {
       packs = [
         {
+          id = "muse-glimmer-1.5-30b";
+          argv = [
+            "${betelgeusePkg}/bin/bel-server"
+            "-m"
+            "${muse.packDir}/${muse.packFile}"
+            "-c"
+            "262144"
+            "--parallel"
+            "1"
+            "--host"
+            "${HOSTS.services2}"
+            "--port"
+            "8080"
+            "-a"
+            "Muse-Glimmer-1.5-30B"
+            "--temp"
+            "0"
+            "--reasoning"
+            "off"
+            "--glimmer-mode"
+            "agent"
+            "--glimmer-draft"
+            "${muse.packDir}/${muse.draftFile}"
+            "--api-key-file"
+            "${apiKeyFile}"
+          ];
+          stopUnits = [
+            "strata.service"
+          ];
+          env.CUDA_VISIBLE_DEVICES = "0";
+          env.LD_LIBRARY_PATH = "/run/opengl-driver/lib";
+          log = muse.log;
+          loadMs = muse.loadMs;
+        }
+        {
           id = "qwen4-35b-a3b-balanced";
           argv = [
             "${strataPkg}/bin/strata-server"
@@ -631,7 +671,7 @@
             "--moe-cache-mib"
             "512"
             "--api-key-file"
-            "${ikApiKeyFile}"
+            "${apiKeyFile}"
             "--jinja"
             "-ctx-ckpt-i"
             "2048"

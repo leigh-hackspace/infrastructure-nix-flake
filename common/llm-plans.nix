@@ -19,7 +19,7 @@
 #
 # ## What the menu carries today (2026-12-20), and where the rest is
 #
-# Two rows: `services2/qwen3.8-flash-next-q2_0` and `services3/qwen3.8-flash-next-q2_0`. One model on two boxes, at the operator's request on 2026-12-20 — the cleanest possible illustration of why the key is `<box>/<pack>`: one pack id, one engine, one model, two cards, and a bare name is a 404 naming both.
+# Three rows since 2026-12-26: Muse Glimmer on services2, plus the same Q2_0 pack on services2 and services3. The pair still illustrates why the key is `<box>/<pack>`: one pack id, one engine, one model, two cards, and a bare name is a 404 naming both.
 #
 # The three rows that came off the same day (`services2/qwen4-35b-a3b-balanced`, `services2/qwen4-35b-a3b-ik-iq4_xs`, `aibox/qwen3.8-flash-next-iq2xs`) are **deleted**, not parked as a `parked = true` half-row, because `common/check-llm-plans.nix` refuses an `order` that omits a `combos` key (two rows with one qualified id, or a row no scan order reaches, are the same bug) and the alternative was a new flag in the guard for a state nobody had to invent. Their full text — the `note`, the measured `loadMs`, the comments naming the module that owns the sizing — is `git show cea5c8a -- common/llm-plans.nix`, and re-enabling one is that row pasted back into both `order` and `combos`. Nothing here says those packs are bad: five rows came off on 2026-12-10, the Balanced row came back on 2026-12-12, and the three left came off on 2026-12-20 because the operator wants one model offered.
 #
@@ -73,6 +73,7 @@ let
   # Menu order, left to right. A scan order for a person, not a preference — nothing reads
   # this list to choose.
   order = [
+    "services2/muse-glimmer-1.5-30b"
     # The same pack id on the other card, listed next to its twin so the pair is visible on the
     # page: a bare `qwen3.8-flash-next-q2_0` is a 404 naming both boxes, and `<box>/<pack>` is
     # the only way to name one — the collision `docs/llm-hub.md` §8 is built on.
@@ -92,6 +93,23 @@ let
     # experts into VRAM in ~1.8 s, trunk 1.87 GB, 1,814 MiB free afterwards, and decodes 56–79
     # tok/s against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
     # want the whole iGPU and most of its 59 GiB of RAM (2026-12-05, `machines/aibox/STRATA.md`).
+
+    # **Muse Glimmer on the fast agentic card.** Betelgeuse's `agent + mix` profile is the
+    # launch shape; `modelId` is the alias the engine reports, while `pack` is the controller's
+    # join key. The target and draft are the published FQ4_G256 and DFlash files.
+    "services2/muse-glimmer-1.5-30b" = {
+      box = "services2";
+      pack = "muse-glimmer-1.5-30b";
+      modelId = "Muse-Glimmer-1.5-30B";
+      title = "Muse Glimmer 1.5 30B (FQ4_G256 + DFlash mix) on the RTX 3060";
+      note = "Betelgeuse v0.10.1, agent mode with the mixed DFlash draft. Reasoning is off for the fastest small agent turns; clients can ask for low reasoning when they want it. The target and draft digests are pinned in `machines/services2/llm-node-packs.nix`.";
+      switchable = true;
+      via = "strata-services2.int.leighhack.org";
+      loadMs = 300000;
+      params = "30B params, FQ4_G256 INT4 target, 14.38 GB GGUF";
+      speed = "about 60 tok/s on small agent turns; 883-894 tok/s cold prefill at 32K-261K";
+      speedSource = "Betelgeuse v0.10.1 docs/glimmer-server.md, measured 2026-12-21 on RTX 3060";
+    };
 
     # **The same pack on the small-RAM box, and the row that proves the file tier is a real
     # option.** services3 (below) holds this model's whole 31.6 GiB arena in RAM because it has
