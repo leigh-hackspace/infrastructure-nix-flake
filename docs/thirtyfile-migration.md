@@ -16,6 +16,8 @@ The group contains the ThirtyFile accounts created for active authentik users wi
 
 Native ThirtyFile password sign-in is off. The sign-in lock is off too. With OIDC as the only provider, the sign-in page goes straight to Authentik.
 
+All 40 provisioned accounts have their forced ThirtyFile password-change flag cleared. They sign in only through Authentik and are not asked to choose a ThirtyFile password.
+
 The administrator account for `cjdell` uses `me@chrisdell.info`, has no ThirtyFile password, and is an owner of the folder space. It signs in through Authentik by matching the verified email.
 
 Authentik contains duplicate email addresses. Review them before you open the public name to new users. Review case-only duplicates too, because ThirtyFile matches accounts by email.
