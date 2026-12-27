@@ -19,9 +19,9 @@
 #
 # ## What the menu carries today (2026-12-20), and where the rest is
 #
-# Three rows since 2026-12-26: Muse Glimmer on services2, plus the same Q2_0 pack on services2 and services3. The pair still illustrates why the key is `<box>/<pack>`: one pack id, one engine, one model, two cards, and a bare name is a 404 naming both.
+# Four rows since 2026-12-27: the services2 IK performance row, Muse Glimmer, and the same Q2_0 pack on services2 and services3. The pair still illustrates why the key is `<box>/<pack>`: one pack id, one engine, one model, two cards, and a bare name is a 404 naming both.
 #
-# The three rows that came off the same day (`services2/qwen4-35b-a3b-balanced`, `services2/qwen4-35b-a3b-ik-iq4_xs`, `aibox/qwen3.8-flash-next-iq2xs`) are **deleted**, not parked as a `parked = true` half-row, because `common/check-llm-plans.nix` refuses an `order` that omits a `combos` key (two rows with one qualified id, or a row no scan order reaches, are the same bug) and the alternative was a new flag in the guard for a state nobody had to invent. Their full text — the `note`, the measured `loadMs`, the comments naming the module that owns the sizing — is `git show cea5c8a -- common/llm-plans.nix`, and re-enabling one is that row pasted back into both `order` and `combos`. Nothing here says those packs are bad: five rows came off on 2026-12-10, the Balanced row came back on 2026-12-12, and the three left came off on 2026-12-20 because the operator wants one model offered.
+# The rows that came off on 2026-12-20 were `services2/qwen4-35b-a3b-balanced`, `services2/qwen4-35b-a3b-ik-iq4_xs` and `aibox/qwen3.8-flash-next-iq2xs`. The IK row is back as the services2 boot pack. A row is added to both `order` and `combos`, because `common/check-llm-plans.nix` refuses an `order` that omits a `combos` key. Their earlier full text is `git show cea5c8a -- common/llm-plans.nix`.
 #
 # Deleting a row does **not** stop a box serving its pack. `machines/services2/llm-node-packs.nix` still declares all five packs and `llm-node ensure` can still move that card, so a card sitting on a pack no row names still lands on the menu's *unplanned* half as `state: "unplanned — offered by no row, not routable"` — §8's outer join refusing to under-report. `aibox` and `services4` cannot appear that way at all: the hub no longer probes them, and an unplanned row can only come from a card `common/llm-hub-endpoints.nix` asks. Whether aibox's engine should still load its ~50 GiB pack at boot is a box question, open in `docs/follow-ups.md`.
 #
@@ -74,6 +74,7 @@ let
   # this list to choose.
   order = [
     "services2/muse-glimmer-1.5-30b"
+    "services2/qwen4-35b-a3b-ik-iq4_xs"
     # The same pack id on the other card, listed next to its twin so the pair is visible on the
     # page: a bare `qwen3.8-flash-next-q2_0` is a 404 naming both boxes, and `<box>/<pack>` is
     # the only way to name one — the collision `docs/llm-hub.md` §8 is built on.
@@ -93,6 +94,23 @@ let
     # experts into VRAM in ~1.8 s, trunk 1.87 GB, 1,814 MiB free afterwards, and decodes 56–79
     # tok/s against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
     # want the whole iGPU and most of its 59 GiB of RAM (2026-12-05, `machines/aibox/STRATA.md`).
+
+    # **The services2 IK performance row.** This is the boot pack and the fastest measured
+    # single-card arm: `-ncmoe 40`, q4_0 K/V, an 8192 MiB `classlru` expert cache and CUDA
+    # offload batch 16. The MTP drafter is off. `llama-bench` measured 62.9 tok/s decode at
+    # 131072 on services2's RTX 3060; 262144 was not viable on this card.
+    "services2/qwen4-35b-a3b-ik-iq4_xs" = {
+      box = "services2";
+      pack = "qwen4-35b-a3b-ik-iq4_xs";
+      title = "Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) on the RTX 3060 — the 131K performance row";
+      note = "ik_llama.cpp 294604f, UD-IQ4_XS across two shards, all 40 MoE layers on the host, q4_0 K/V, an 8192 MiB classlru expert cache and CUDA offload batch 16. The MTP drafter is off. Measured decode is 62.9 tok/s at 131072 on services2; the earlier MTP arm and the 262144 arms were slower or would not load. `machines/services2/llm-node.nix` owns the argv.";
+      switchable = true;
+      via = "strata-services2.int.leighhack.org";
+      loadMs = 60000;
+      params = "35B params total, ~3B active per token; UD-IQ4_XS GGUF, 30 GB across two shards; all 40 MoE layers on the host";
+      speed = "62.9 tok/s decode at 131072, llama-bench on services2";
+      speedSource = "services2 llama-bench, 2026-12-27; no MTP, -ncmoe 40, 8192 MiB classlru cache, q4_0 K/V";
+    };
 
     # **Muse Glimmer on the fast agentic card.** Betelgeuse's `agent + mix` profile is the
     # launch shape; `modelId` is the alias the engine reports, while `pack` is the controller's

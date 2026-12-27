@@ -26,9 +26,9 @@
 # `./llm-node.nix` supplies the commands.
 {
   # Menu order is the order a person reads the page in; the join is by id, never by order.
-  # `muse-glimmer-1.5-30b` leads because it is the boot pack: Betelgeuse's agent profile at
-  # 262144 tokens with its mixed DFlash draft. `qwen3.8-flash-next-q2_0` remains one `ensure`
-  # away. `qwen4-35b-a3b-balanced` is the quality row.
+  # `qwen4-35b-a3b-ik-iq4_xs` is the boot pack: the measured 131K performance row with
+  # `-ncmoe 40`, q4_0 K/V and an 8192 MiB `classlru` expert cache. Muse Glimmer remains
+  # switchable by id. `qwen3.8-flash-next-q2_0` and `qwen4-35b-a3b-balanced` remain available.
   order = [
     "muse-glimmer-1.5-30b"
     "qwen3.8-flash-next-q2_0"
@@ -111,30 +111,21 @@
       sha256Mtp = "sha256-qIwV0nsnG7N5/wN1XEm+p2HVwX7FXdsLPvNuGj7ry8I=";
     };
 
-    # **Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) — the 131K row.** The engine is
+    # **Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) — the 131K performance row.** The engine is
     # `ik_llama.cpp` at 294604f, built by `./ik-llama-package.nix` for sm_86 / CUDA 13.0,
-    # not the Strata engine: it has no `q4-lite` decode fault and its expert cache is a
-    # VRAM-resident hot set. The row moved off UD-IQ2_XS on 2026-12-17: the 2-bit pack's
-    # agent sessions ran visible thinking loops, and `unsloth/Qwen4-35B-A3B-GGUF`
-    # discussion #64 measured the same card and RAM class on UD-IQ4_XS + MTP: 43.2 tok/s
-    # at `-ncmoe 40` and 51.4 at `-ncmoe 34`, both at 131,072, with the drafter accepted
-    # 57-84 % of the time and 53-55 tok/s held through a ~45k-token agentic session.
-    # That arm ships here: `-ncmoe 34`, `--spec-type mtp` on the published `Q8_0` drafter,
-    # `-ngld 99`, `--moe-cache-mib 512`, `q8_0` K / `q4_0` V, flash attention on. IQ4_XS
-    # thinks longer than a bigger quant: a client that caps `max_tokens` low (the
-    # discussion saw 5,000) can cut a thought off and return empty. This stack's rows
-    # declare `maxTokens: 32768`, so the cap is not on this path.
-    #
-    # The n-gram table (shard 2) is a property of the model, not of the quant: the repo
-    # publishes the identical 10.73 GiB object (`sha256Shard2` below equals the
-    # UD-IQ2_XS pin it replaces), so the swap hard-linked the existing shard 2 to the new
-    # filename and downloaded only shard 1 (`./STRATA.md`). `-ctv turbo4` is a mainline
-    # cache type and is **invalid** here; `q4_0` is the V-side choice. The `mmproj` is
-    # pinned on disk but not on the argv: no vision arm has been loaded on this row, so
-    # `--mmproj` is not passed and the row reports text (`./STRATA.md`).
+    # not the Strata engine. The boot arm is `-ncmoe 40`, q4_0 K/V, flash attention, an
+    # 8192 MiB `classlru` expert cache and `-cuda offload-batch-size=16`. The MTP drafter
+    # is off in this arm: the measured `llama-bench` decode was 62.9 tok/s at 131072,
+    # against 14-23 tok/s at 262144 and the earlier MTP arm. The n-gram table (shard 2) is
+    # a property of the model, not of the quant: the repo publishes the identical 10.73 GiB
+    # object (`sha256Shard2` below equals the UD-IQ2_XS pin it replaces), so the swap
+    # hard-linked the existing shard 2 and downloaded only shard 1 (`./STRATA.md`).
+    # `-ctv turbo4` is a mainline cache type and is **invalid** here. The `mmproj` is pinned
+    # on disk but not on the argv: no vision arm has been loaded on this row, so `--mmproj`
+    # is not passed and the row reports text (`./STRATA.md`).
     "qwen4-35b-a3b-ik-iq4_xs" = {
-      title = "Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS + MTP) — the 131K row";
-      default = false;
+      title = "Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) — the 131K performance row";
+      default = true;
       loadMs = 60000;
       log = "/var/lib/llm-node/qwen4-ik.log";
       packDir = "/home/leigh-admin/Models/Qwen4-35B-A3B-ik";
@@ -155,10 +146,10 @@
     # **Muse Glimmer 1.5 30B — the fast agentic row.** Betelgeuse v0.10.1 serves the published
     # FQ4_G256 target with the mixed DFlash draft in `agent` mode at `-c 262144`. The target and
     # draft are outside the store, and both digests are the values in the model repository's
-    # `SHA256SUMS`. The boot unit loads this pack; the other packs remain available by id.
+    # `SHA256SUMS`. This pack remains available by id; it is not the boot pack.
     "muse-glimmer-1.5-30b" = {
       title = "Muse Glimmer 1.5 30B (FQ4_G256 + DFlash mix) — agent, 262144";
-      default = true;
+      default = false;
       loadMs = 300000;
       log = "/var/lib/llm-node/muse-glimmer.log";
       packDir = "/home/leigh-admin/Models/Muse-Glimmer-1.5-30B-Betelgeuse-GGUF";
@@ -207,9 +198,9 @@
     # card (4,754 slots, 6.12 GiB) and lost the arena (20.98 GiB pinned, file tier 4.5 GiB, 0.1
     # GiB of page cache left) and the run (20.2–24.8 tok/s); `q4_0` keeps more experts in RAM
     # and reads fewer blobs off the disk. See `STRATA.md` for both arms' lines.
-    # **The box's inference default since 2026-12-12, and the pack `llm-node-warm.service` ensures at
-    # every boot.** Exactly one pack may carry `default = true`; the assertion beside the unit in
-    # `./llm-node.nix` refuses a box that declares two, because the unit's `ExecStart` names one id.
+    # This was the box's inference default from 2026-12-12. It remains available by id. Exactly
+    # one pack may carry `default = true`; the assertion beside the unit in `./llm-node.nix`
+    # refuses a box that declares two, because the unit's `ExecStart` names one id.
     "qwen3.8-flash-next-q2_0" = {
       title = "Qwen3.8-Flash-Next (Q2_0, 180B) — the full model at 2-bit, experts on the NVMe";
       default = false;

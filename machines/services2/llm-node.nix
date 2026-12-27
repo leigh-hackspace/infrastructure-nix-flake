@@ -630,23 +630,14 @@
     }
     {
       id = "qwen4-35b-a3b-ik-iq4_xs";
-      # The 131K Qwen4 row: `ik_llama.cpp` on the UD-IQ4_XS GGUF pair, not the
-      # Strata engine, so the argv is the engine's own flags. `-ncmoe 34` puts 34 of
-      # the 40 MoE layers on the host so the 4-bit experts and the 131,072-token
-      # `q8_0`/`q4_0` KV both fit the 12 GiB card — the arm `unsloth/Qwen4-35B-A3B-GGUF`
-      # discussion #64 measured at 51.4 tok/s with the drafter on the same card class,
-      # and `./STRATA.md` re-measures here. `--moe-cache-mib 512` keeps 512 MiB of
-      # the host experts hot in VRAM. `-md` names the published `Q8_0` MTP drafter and
-      # `--spec-type mtp` arms it (`--spec-type mtp` is this fork's stage name — the
-      # discussion's mainline `draft-mtp` — and `-ngld 99` puts the drafter fully on
-      # the card). The 2-bit row's `-ncmoe 14` is gone: IQ4_XS experts are ~1.7x the
-      # bytes, so 26 layers in VRAM no longer coexists with the 131K KV. `-m` names
-      # shard 1 and the engine's split-file reader loads shard 2 from the same
-      # `packDir`. `--alias` is the fork's `-a` (`common.cpp:1897`, not mainline's
-      # `--model-id`) and sets the `/v1/models` id to the pack id, which is what
-      # `plan.rs` joins on. `--jinja` uses the GGUF's embedded template; `-ctx-ckpt-i
-      # 2048` is the checkpoint interval for the rewind path; `--metrics` is on
-      # because the earlier arms ran with it. `-ctv turbo4` is **invalid on this
+      # The 131K Qwen4 boot row: `ik_llama.cpp` on the UD-IQ4_XS GGUF pair, not the
+      # Strata engine. The measured arm puts all 40 MoE layers on the host, uses q4_0 K/V,
+      # keeps an 8192 MiB `classlru` expert cache in VRAM and sets the CUDA offload batch
+      # to 16. The MTP drafter is off; its earlier arm was slower on this card. `-m` names
+      # shard 1 and the engine's split-file reader loads shard 2 from the same `packDir`.
+      # `--alias` sets the `/v1/models` id to the pack id, which is what `plan.rs` joins on.
+      # `--jinja` uses the GGUF's embedded template; `-ctx-ckpt-i 2048` is the checkpoint
+      # interval for the rewind path; `--metrics` is on. `-ctv turbo4` is **invalid on this
       # fork** — the cache types are `q8_0`/`q4_0`/`q8_KV`-family only (`STRATA.md`).
       argv = [
         "${ikPkg}/bin/llama-server"
@@ -657,23 +648,21 @@
         "-ngl"
         "99"
         "-ncmoe"
-        "34"
-        "-md"
-        "${ik.packDir}/${ik.mtpFile}"
-        "--spec-type"
-        "mtp"
-        "-ngld"
-        "99"
+        "40"
         "-c"
         "131072"
         "-ctk"
-        "q8_0"
+        "q4_0"
         "-ctv"
         "q4_0"
         "-fa"
         "1"
         "--moe-cache-mib"
-        "512"
+        "8192"
+        "--moe-cache-policy"
+        "classlru"
+        "-cuda"
+        "offload-batch-size=16"
         "--api-key-file"
         "${apiKeyFile}"
         "--jinja"
