@@ -115,8 +115,9 @@
     # `ik_llama.cpp` at 294604f, built by `./ik-llama-package.nix` for sm_86 / CUDA 13.0,
     # not the Strata engine. The boot arm is `-ncmoe 40`, q4_0 K/V, flash attention, an
     # 8192 MiB `classlru` expert cache and `-cuda offload-batch-size=16`. The MTP drafter
-    # is off in this arm: the measured `llama-bench` decode was 62.9 tok/s at 131072,
-    # against 14-23 tok/s at 262144 and the earlier MTP arm. The n-gram table (shard 2) is
+    # is off in this arm: the measured `llama-bench` decode was 62.9 tok/s at 131072
+    # with pinned host memory and 60.0 tok/s with the no-pinned fallback. The fallback
+    # is required on this 30 GiB box, whose unit limit is 26 GiB. The n-gram table (shard 2) is
     # a property of the model, not of the quant: the repo publishes the identical 10.73 GiB
     # object (`sha256Shard2` below equals the UD-IQ2_XS pin it replaces), so the swap
     # hard-linked the existing shard 2 and downloaded only shard 1 (`./STRATA.md`).

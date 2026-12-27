@@ -680,6 +680,10 @@
       ];
       env = {
         CUDA_VISIBLE_DEVICES = "0";
+        # The 30 GiB box cannot prefault the 27.30 GiB pinned host buffer inside
+        # the unit's 26 GiB memory limit. The engine's own fallback avoids that
+        # allocation; the same 131K arm measured 60.0 tok/s with it.
+        GGML_CUDA_NO_PINNED = "1";
       };
       # `loadMs` is the measured cold cost, and `ensure` honoured it: the switch from
       # the Q2_0 pack answered `"loaded"` with `switchMs: 5761` on 2026-12-17, the
