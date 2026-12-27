@@ -227,6 +227,13 @@ in {
     enable = true;
     environmentFile = config.sops.templates."gatus-slack-env".path;
     settings = {
+      # The default in-memory store forgets triggered alerts on restart.
+      # SQLite keeps them, so an already-down endpoint will not page again.
+      storage = {
+        type = "sqlite";
+        path = "/var/lib/gatus/gatus.db";
+      };
+
       web.address = "127.0.0.1";
       web.port = 8999;
       alerting.slack = {
