@@ -27,7 +27,7 @@
 {
   # Menu order is the order a person reads the page in; the join is by id, never by order.
   # `qwen4-35b-a3b-ik-iq4_xs` is the boot pack: the measured 131K performance row with
-  # `-ncmoe 40`, q4_0 K/V and an 8192 MiB `classlru` expert cache. Muse Glimmer remains
+  # `-ncmoe 36`, q4_0 K/V and a 6144 MiB `classlru` expert cache. Muse Glimmer remains
   # switchable by id. `qwen3.8-flash-next-q2_0` and `qwen4-35b-a3b-balanced` remain available.
   order = [
     "muse-glimmer-1.5-30b"
@@ -113,11 +113,10 @@
 
     # **Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) — the 131K performance row.** The engine is
     # `ik_llama.cpp` at 294604f, built by `./ik-llama-package.nix` for sm_86 / CUDA 13.0,
-    # not the Strata engine. The boot arm is `-ncmoe 40`, q4_0 K/V, flash attention, an
-    # 8192 MiB `classlru` expert cache and `-cuda offload-batch-size=16`. The MTP drafter
-    # is off in this arm: the measured `llama-bench` decode was 62.9 tok/s at 131072
-    # with pinned host memory and 60.0 tok/s with the no-pinned fallback. The fallback
-    # is required on this 30 GiB box, whose unit limit is 26 GiB. The n-gram table (shard 2) is
+    # not the Strata engine. The boot arm is `-ncmoe 36`, q4_0 K/V, flash attention, a
+    # 6144 MiB `classlru` expert cache and `-cuda offload-batch-size=16`. The MTP drafter
+    # is off in this arm. The no-pinned fallback is required on this 30 GiB box, whose
+    # unit limit is 26 GiB. Its `llama-bench` decode was 60.6 tok/s at 131072. The n-gram table (shard 2) is
     # a property of the model, not of the quant: the repo publishes the identical 10.73 GiB
     # object (`sha256Shard2` below equals the UD-IQ2_XS pin it replaces), so the swap
     # hard-linked the existing shard 2 and downloaded only shard 1 (`./STRATA.md`).

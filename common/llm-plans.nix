@@ -95,21 +95,21 @@ let
     # tok/s against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
     # want the whole iGPU and most of its 59 GiB of RAM (2026-12-05, `machines/aibox/STRATA.md`).
 
-    # **The services2 IK performance row.** This is the boot pack and the fastest measured
-    # single-card arm: `-ncmoe 40`, q4_0 K/V, an 8192 MiB `classlru` expert cache and CUDA
-    # offload batch 16. The MTP drafter is off. `llama-bench` measured 62.9 tok/s decode at
-    # 131072 on services2's RTX 3060; 262144 was not viable on this card.
+    # **The services2 IK performance row.** This is the boot pack and the fastest viable
+    # single-card arm: `-ncmoe 36`, q4_0 K/V, a 6144 MiB `classlru` expert cache, CUDA
+    # offload batch 16 and the no-pinned fallback. The MTP drafter is off. `llama-bench`
+    # measured 60.6 tok/s decode at 131072 on services2's RTX 3060; 262144 was not viable.
     "services2/qwen4-35b-a3b-ik-iq4_xs" = {
       box = "services2";
       pack = "qwen4-35b-a3b-ik-iq4_xs";
       title = "Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) on the RTX 3060 — the 131K performance row";
-      note = "ik_llama.cpp 294604f, UD-IQ4_XS across two shards, all 40 MoE layers on the host, q4_0 K/V, an 8192 MiB classlru expert cache and CUDA offload batch 16. The MTP drafter is off. The 30 GiB box uses `GGML_CUDA_NO_PINNED=1`; that arm measured 60.0 tok/s at 131072, against 62.9 tok/s with pinned host memory. The earlier MTP arm and the 262144 arms were slower or would not load. `machines/services2/llm-node.nix` owns the argv.";
+      note = "ik_llama.cpp 294604f, UD-IQ4_XS across two shards, 36 MoE layers on the host, q4_0 K/V, a 6144 MiB classlru expert cache and CUDA offload batch 16. The MTP drafter is off. The 30 GiB box uses `GGML_CUDA_NO_PINNED=1`; this arm measured 60.6 tok/s at 131072. The earlier MTP arm and the 262144 arms were slower or would not load. `machines/services2/llm-node.nix` owns the argv.";
       switchable = true;
       via = "strata-services2.int.leighhack.org";
       loadMs = 60000;
-      params = "35B params total, ~3B active per token; UD-IQ4_XS GGUF, 30 GB across two shards; all 40 MoE layers on the host";
-      speed = "60.0 tok/s decode at 131072 with the no-pinned fallback; 62.9 tok/s with pinned host memory";
-      speedSource = "services2 llama-bench, 2026-12-27; no MTP, -ncmoe 40, 8192 MiB classlru cache, q4_0 K/V";
+      params = "35B params total, ~3B active per token; UD-IQ4_XS GGUF, 30 GB across two shards; 36 MoE layers on the host";
+      speed = "60.6 tok/s decode at 131072 with the no-pinned fallback";
+      speedSource = "services2 llama-bench, 2026-12-27; no MTP, -ncmoe 36, 6144 MiB classlru cache, q4_0 K/V";
     };
 
     # **Muse Glimmer on the fast agentic card.** Betelgeuse's `agent + mix` profile is the

@@ -631,8 +631,8 @@
     {
       id = "qwen4-35b-a3b-ik-iq4_xs";
       # The 131K Qwen4 boot row: `ik_llama.cpp` on the UD-IQ4_XS GGUF pair, not the
-      # Strata engine. The measured arm puts all 40 MoE layers on the host, uses q4_0 K/V,
-      # keeps an 8192 MiB `classlru` expert cache in VRAM and sets the CUDA offload batch
+      # Strata engine. The viable arm puts 36 MoE layers on the host, uses q4_0 K/V,
+      # keeps a 6144 MiB `classlru` expert cache in VRAM and sets the CUDA offload batch
       # to 16. The MTP drafter is off; its earlier arm was slower on this card. `-m` names
       # shard 1 and the engine's split-file reader loads shard 2 from the same `packDir`.
       # `--alias` sets the `/v1/models` id to the pack id, which is what `plan.rs` joins on.
@@ -648,7 +648,7 @@
         "-ngl"
         "99"
         "-ncmoe"
-        "40"
+        "36"
         "-c"
         "131072"
         "-ctk"
@@ -658,7 +658,7 @@
         "-fa"
         "1"
         "--moe-cache-mib"
-        "8192"
+        "6144"
         "--moe-cache-policy"
         "classlru"
         "-cuda"
@@ -682,7 +682,7 @@
         CUDA_VISIBLE_DEVICES = "0";
         # The 30 GiB box cannot prefault the 27.30 GiB pinned host buffer inside
         # the unit's 26 GiB memory limit. The engine's own fallback avoids that
-        # allocation; the same 131K arm measured 60.0 tok/s with it.
+        # allocation; this 131K arm measured 60.6 tok/s with it.
         GGML_CUDA_NO_PINNED = "1";
       };
       # `loadMs` is the measured cold cost, and `ensure` honoured it: the switch from
