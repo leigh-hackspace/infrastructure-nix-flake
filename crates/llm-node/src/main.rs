@@ -24,19 +24,14 @@
 //! * `ensure PACK` — start it, or say it is already running. This is the only verb that
 //!   changes anything, and it is idempotent by state rather than by argument.
 //!
-//! ## Why a child and not a unit
+//! ## Why units, with a child fallback
 //!
-//! systemd could own both engines with `Conflicts=`, and then the router would need to
-//! start units on another machine — which is root ssh with the fleet's key, or polkit, or a
-//! listener. Owning the engine as a child makes the switch an unprivileged operation by
-//! construction: the `llm-node` account already has the right to stop what it started, and
-//! nothing else. The cost, stated plainly: nothing watches the child. `Restart =
-//! always`'s supervision is replaced by `status`, which the router runs on every request
-//! that names a pack and on its probe timer, and by
-//! `llm-node-warm.service` at boot. A child that dies is therefore reported as
-//! `dead` — a third value, on purpose, next to `loaded` and `never loaded here`, because
-//! "this box has nothing" and "this box had something and lost it" are different facts and
-//! only the second is an incident.
+//! services2 declares a systemd unit for every command pack. The unit owns the engine,
+//! its environment, its log, and its memory limits. A later load never inherits an ssh
+//! session's cgroup. The controller still supports a child for a box that declares no
+//! unit: that fallback is supervised by `status`, not by init. A child that dies is
+//! reported as `dead`, next to `loaded` and `idle`, because "this box has nothing" and
+//! "this box had something and lost it" are different facts.
 //!
 //! ## Why lazy
 //!
@@ -95,17 +90,14 @@ struct Pack {
     /// Cold-load cost in milliseconds, measured on this box. Advisory: the router renders
     /// it for the human choosing a row and never routes on it.
     load_ms: u64,
-    /// A systemd unit that *provides* this pack instead of a child process. Set for the
-    /// pack this box already ships as a unit (services2's `strata.service`: root, its own
-    /// state dir, `Restart = always`, a `ConditionPathExists` on the pack index, and
-    /// minutes of measured tuning around when it may restart). Taking that supervision away
-    /// to gain one uniform code path would leave pi's coding endpoint supervised by a
-    /// controller instead of by init — worse, for no benefit. So the node **yields** to the
-    /// unit rather than replacing it: it stops the unit to load its own pack, and starts it
-    /// again to hand the card back. If this program is broken, the unit it never touched is
-    /// still what booted.
+    /// A systemd unit that *provides* this pack instead of a child process. services2
+    /// declares one for every command pack; the Coder pack uses `strata.service`, with its
+    /// own state dir, `Restart = always`, and a `ConditionPathExists` on the pack index.
+    /// The node **yields** to these units: it stops the current unit to load another pack,
+    /// and starts the requested unit to hand the card back. The child path remains for a
+    /// box that declares no unit, and is supervised by `status`, not by init.
     unit: String,
-    /// Units to stop before starting this pack's child — the inverse half of `unit`.
+    /// Units to stop before starting this pack — the inverse half of `unit`.
     stop_units: Vec<String>,
     /// Environment for the pack's **serve** process (not the engine it spawns: the serve
     /// layer inherits `env` from its config itself). Needed because the serve layer is what
@@ -190,11 +182,24 @@ fn unit_active(systemctl: &str, unit: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn unitctl(systemctl: &str, verb: &str, unit: &str) {
+fn unitctl(systemctl: &str, verb: &str, unit: &str) -> Result<(), String> {
     // Not `--no-block`: the point is that when `ensure` returns, the card is in the state
     // the name asked for. A non-blocking start would let the router forward a completion to
     // a port nothing listens on yet, which reads as a dead engine.
-    let _ = Command::new(systemctl).args([verb, unit]).status();
+    let status = Command::new(systemctl)
+        .args([verb, unit])
+        .status()
+        .map_err(|e| format!("systemctl {verb} {unit}: {e}"))?;
+    if !status.success() {
+        return Err(format!("systemctl {verb} {unit} failed with {status}"));
+    }
+    let active = unit_active(systemctl, unit);
+    if (verb == "start" && !active) || (verb == "stop" && active) {
+        return Err(format!(
+            "systemctl {verb} {unit} did not change the unit state"
+        ));
+    }
+    Ok(())
 }
 
 fn load_packs(path: &str) -> Result<Vec<Pack>, String> {
@@ -596,12 +601,18 @@ fn cmd_ensure(packs: &str, state_file: &str, kill: &str, systemctl: &str, settle
     reap();
     for other in declared.iter().filter(|p| p.id != want) {
         if !other.unit.is_empty() && unit_active(systemctl, &other.unit) {
-            unitctl(systemctl, "stop", &other.unit);
+            if let Err(e) = unitctl(systemctl, "stop", &other.unit) {
+                eprintln!("llm-node: {e}");
+                return 1;
+            }
         }
     }
     for u in pack.stop_units.iter() {
         if unit_active(systemctl, u) {
-            unitctl(systemctl, "stop", u);
+            if let Err(e) = unitctl(systemctl, "stop", u) {
+                eprintln!("llm-node: {e}");
+                return 1;
+            }
         }
     }
     if settle > 0 {
@@ -611,7 +622,11 @@ fn cmd_ensure(packs: &str, state_file: &str, kill: &str, systemctl: &str, settle
     // state dir, restart policy and conditions, and this process records only that it moved
     // the card.
     let pid = if !pack.unit.is_empty() {
-        unitctl(systemctl, "start", &pack.unit);
+        if let Err(e) = unitctl(systemctl, "start", &pack.unit) {
+            write_state(state_file, &State { loaded: String::new(), pid: 0, ..Default::default() }).ok();
+            eprintln!("llm-node: cannot start {want}: {e}");
+            return 1;
+        }
         0
     } else {
         match start_pack(pack) {
@@ -671,7 +686,10 @@ fn cmd_stop(state_file: &str, kill: &str, systemctl: &str, packs: &str) -> i32 {
     // while it was fully occupied.
     let unit_stopped = match declared.iter().find(|p| p.id == st.loaded) {
         Some(p) if !p.unit.is_empty() && unit_active(systemctl, &p.unit) => {
-            unitctl(systemctl, "stop", &p.unit);
+            if let Err(e) = unitctl(systemctl, "stop", &p.unit) {
+                eprintln!("llm-node: {e}");
+                return 1;
+            }
             true
         }
         _ => false,
@@ -794,6 +812,42 @@ mod tests {
         assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "qwen"), 0);
         assert!(!Path::new(&format!("{d}/unit-active")).exists(), "the unit was stopped");
         assert!(alive(read_state(&state).pid));
+    }
+
+    #[test]
+    fn a_failed_unit_start_is_not_recorded_as_loaded() {
+        if !have_kill() {
+            eprintln!("skipping: no {KILL} in this sandbox");
+            return;
+        }
+        let (packs, state, systemctl, _d) = fixture("fx-fail-start");
+        std::fs::write(&systemctl, "#!/bin/sh\nexit 1\n").expect("writable");
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).ok();
+        assert_eq!(cmd_ensure(&packs, &state, KILL, &systemctl, 0, "ink"), 1);
+        assert_eq!(read_state(&state).loaded, "", "a failed start must stay idle");
+    }
+
+    #[test]
+    fn a_failed_unit_stop_keeps_the_last_known_state() {
+        if !have_kill() {
+            eprintln!("skipping: no {KILL} in this sandbox");
+            return;
+        }
+        let (packs, state, systemctl, d) = fixture("fx-fail-stop");
+        write_state(
+            &state,
+            &State { loaded: "ink".into(), pid: 0, started_unix: epoch(), switches: 1 },
+        )
+        .expect("writable");
+        std::fs::write(format!("{d}/unit-active"), "").expect("writable");
+        std::fs::write(
+            &systemctl,
+            format!("#!/bin/sh\ncase \"$1\" in\n  is-active) test -e {d}/unit-active ;;\n  stop) exit 1 ;;\nesac\n"),
+        )
+        .expect("writable");
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).ok();
+        assert_eq!(cmd_stop(&state, KILL, &systemctl, &packs), 1);
+        assert_eq!(read_state(&state).loaded, "ink", "a failed stop must not clear the state");
     }
 
     #[test]

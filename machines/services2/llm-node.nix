@@ -547,207 +547,247 @@
   defaultPackIds = builtins.attrNames (lib.filterAttrs (id: p: p.default) P);
   defaultPackId = builtins.head defaultPackIds;
 
-  # The four packs, in the one form `crates/llm-node` reads. The Coder pack names a **unit**;
-  # the other three name a command the node owns. `loadMs` is the measured cold cost, shown to
-  # whoever is choosing a row and never used to choose one for them.
-  packsJson = pkgs.writeText "llm-node-packs.json" (
-    builtins.toJSON {
-      packs = [
-        {
-          id = "muse-glimmer-1.5-30b";
-          argv = [
-            "${betelgeusePkg}/bin/bel-server"
-            "-m"
-            "${muse.packDir}/${muse.packFile}"
-            "-c"
-            "262144"
-            "--parallel"
-            "1"
-            "--host"
-            "${HOSTS.services2}"
-            "--port"
-            "8080"
-            "-a"
-            "Muse-Glimmer-1.5-30B"
-            "--temp"
-            "0"
-            "--glimmer-mode"
-            "agent"
-            "--glimmer-draft"
-            "${muse.packDir}/${muse.draftFile}"
-            "--api-key-file"
-            "${apiKeyFile}"
-          ];
-          stopUnits = [
-            "strata.service"
-          ];
-          env.CUDA_VISIBLE_DEVICES = "0";
-          env.LD_LIBRARY_PATH = "/run/opengl-driver/lib";
-          log = muse.log;
-          loadMs = muse.loadMs;
-        }
-        {
-          id = "qwen4-35b-a3b-balanced";
-          argv = [
-            "${strataPkg}/bin/strata-server"
-            "--engine"
-            "strata"
-            "--config"
-            "${balancedConfig}"
-            "--host"
-            "${HOSTS.services2}"
-            "--port"
-            "8080"
-          ];
-          # One card, one model on it. `strata.service` is the Coder pack's unit and
-          # `Restart = always` is why the *unit* has to be stopped rather than the process
-          # killed: a killed engine is restarted by init mid-switch. (Until 2026-12-12 this
-          # list also named `magnitude.service`, the second engine on the card.)
-          stopUnits = [
-            "strata.service"
-          ];
-          # The same two switches the Compact row carries, for the same reasons: the request line
-          # is this row's permanent record (`cached` vs `read` is whether a turn paid a prefill),
-          # and the debug line is what the model actually said, thinking included. The card-wins
-          # switch matters *more* here, not less: this row is the one an agent runs on, and greedy
-          # decoding in thinking is what replays the same plan and tool call turn after turn.
-          env = {
-            STRATA_REQUEST_LINES = "1";
-            STRATA_DEBUG = "1";
-            STRATA_CARD_WINS_GREEDY = "1";
-            # Two engines on one card are not a thing, so the tier that answers here must not be
-            # asked for `--parallel`; the serve layer reads this as the row's slot count.
-            CUDA_VISIBLE_DEVICES = "0";
-          };
-          log = q4b.log;
-          loadMs = q4b.loadMs;
-        }
-        {
-          id = "qwen4-35b-a3b-ik-iq4_xs";
-          # The 131K Qwen4 row: `ik_llama.cpp` on the UD-IQ4_XS GGUF pair, not the
-          # Strata engine, so the argv is the engine's own flags. `-ncmoe 34` puts 34 of
-          # the 40 MoE layers on the host so the 4-bit experts and the 131,072-token
-          # `q8_0`/`q4_0` KV both fit the 12 GiB card — the arm `unsloth/Qwen4-35B-A3B-GGUF`
-          # discussion #64 measured at 51.4 tok/s with the drafter on the same card class,
-          # and `./STRATA.md` re-measures here. `--moe-cache-mib 512` keeps 512 MiB of
-          # the host experts hot in VRAM. `-md` names the published `Q8_0` MTP drafter and
-          # `--spec-type mtp` arms it (`--spec-type mtp` is this fork's stage name — the
-          # discussion's mainline `draft-mtp` — and `-ngld 99` puts the drafter fully on
-          # the card). The 2-bit row's `-ncmoe 14` is gone: IQ4_XS experts are ~1.7x the
-          # bytes, so 26 layers in VRAM no longer coexists with the 131K KV. `-m` names
-          # shard 1 and the engine's split-file reader loads shard 2 from the same
-          # `packDir`. `--alias` is the fork's `-a` (`common.cpp:1897`, not mainline's
-          # `--model-id`) and sets the `/v1/models` id to the pack id, which is what
-          # `plan.rs` joins on. `--jinja` uses the GGUF's embedded template; `-ctx-ckpt-i
-          # 2048` is the checkpoint interval for the rewind path; `--metrics` is on
-          # because the earlier arms ran with it. `-ctv turbo4` is **invalid on this
-          # fork** — the cache types are `q8_0`/`q4_0`/`q8_KV`-family only (`STRATA.md`).
-          argv = [
-            "${ikPkg}/bin/llama-server"
-            "-m"
-            "${ik.packDir}/${ik.packFile}"
-            "--alias"
-            "qwen4-35b-a3b-ik-iq4_xs"
-            "-ngl"
-            "99"
-            "-ncmoe"
-            "34"
-            "-md"
-            "${ik.packDir}/${ik.mtpFile}"
-            "--spec-type"
-            "mtp"
-            "-ngld"
-            "99"
-            "-c"
-            "131072"
-            "-ctk"
-            "q8_0"
-            "-ctv"
-            "q4_0"
-            "-fa"
-            "1"
-            "--moe-cache-mib"
-            "512"
-            "--api-key-file"
-            "${apiKeyFile}"
-            "--jinja"
-            "-ctx-ckpt-i"
-            "2048"
-            "--metrics"
-            "--host"
-            "${HOSTS.services2}"
-            "--port"
-            "8080"
-          ];
-          # One card, one model on it: the same rule as every other row here.
-          stopUnits = [
-            "strata.service"
-          ];
-          env = {
-            CUDA_VISIBLE_DEVICES = "0";
-          };
-          # `loadMs` is the measured cold cost, and `ensure` honoured it: the switch from
-          # the Q2_0 pack answered `"loaded"` with `switchMs: 5761` on 2026-12-17, the
-          # mmap'd 24 GB shard pair reading fast, and `/health` answered 200 at that same
-          # +5.8 s — `/v1/models` too, with `max_model_len: 65536`. One early `/health`
-          # curl did print `000`: that was the probe's own `-m 5` cap expiring while the
-          # same run hammered the engine, not the engine's timing — later probes were 200
-          # stably. The bound is the wait `ensure` allows, not a promise about tick 0.
-          log = ik.log;
-          loadMs = ik.loadMs;
-        }
-        {
-          id = "qwen3.8-flash-next-coder-iq1m";
-          argv = [];
-          unit = "strata.service";
-          log = "/var/lib/strata/strata.log";
-          loadMs = P."qwen3.8-flash-next-coder-iq1m".loadMs;
-        }
-        {
-          id = "qwen3.8-flash-next-q2_0";
-          argv = [
-            "${strataPkg}/bin/strata-server"
-            "--engine"
-            "strata"
-            "--config"
-            "${q20Config}"
-            "--host"
-            "${HOSTS.services2}"
-            "--port"
-            "8080"
-          ];
-          # The same rule as the Qwen4 row: stop the unit, do not kill the process.
-          stopUnits = [
-            "strata.service"
-          ];
-          log = q20.log;
-          loadMs = q20.loadMs;
-        }
-        {
-          id = "inkling-2-mini";
-          argv = [
-            "${inklingPkg}/bin/strata-server"
-            "--engine"
-            "strata"
-            "--config"
-            "${inklingConfig}"
-            "--host"
-            "${HOSTS.services2}"
-            "--port"
-            "8080"
-          ];
-          # The card has to be empty first, and `strata.service` is what occupies it for the
-          # other pack. `Restart = always` is why stopping the *unit* is the only correct
-          # move: killing the engine process would have systemd start it again mid-switch.
-          stopUnits = [
-            "strata.service"
-          ];
-          log = ink.log;
-          loadMs = ink.loadMs;
-        }
+  # The packs, in the one form `crates/llm-node` reads. The Coder pack names `strata.service`.
+  # Every command pack also names a generated systemd unit, so no engine inherits an ssh
+  # session's cgroup. `loadMs` is the measured cold cost, shown to whoever is choosing a row
+  # and never used to choose one for them.
+  packRows = map (p:
+    p
+    // {
+      unit =
+        if (p.unit or "") != ""
+        then p.unit
+        else "llm-node-${p.id}.service";
+    }) [
+    {
+      id = "muse-glimmer-1.5-30b";
+      argv = [
+        "${betelgeusePkg}/bin/bel-server"
+        "-m"
+        "${muse.packDir}/${muse.packFile}"
+        "-c"
+        "262144"
+        "--parallel"
+        "1"
+        "--host"
+        "${HOSTS.services2}"
+        "--port"
+        "8080"
+        "-a"
+        "Muse-Glimmer-1.5-30B"
+        "--temp"
+        "0"
+        "--glimmer-mode"
+        "agent"
+        "--glimmer-draft"
+        "${muse.packDir}/${muse.draftFile}"
+        "--api-key-file"
+        "${apiKeyFile}"
       ];
+      stopUnits = [
+        "strata.service"
+      ];
+      env.CUDA_VISIBLE_DEVICES = "0";
+      env.LD_LIBRARY_PATH = "/run/opengl-driver/lib";
+      log = muse.log;
+      loadMs = muse.loadMs;
     }
+    {
+      id = "qwen4-35b-a3b-balanced";
+      argv = [
+        "${strataPkg}/bin/strata-server"
+        "--engine"
+        "strata"
+        "--config"
+        "${balancedConfig}"
+        "--host"
+        "${HOSTS.services2}"
+        "--port"
+        "8080"
+      ];
+      # One card, one model on it. `strata.service` is the Coder pack's unit and
+      # `Restart = always` is why the *unit* has to be stopped rather than the process
+      # killed: a killed engine is restarted by init mid-switch. (Until 2026-12-12 this
+      # list also named `magnitude.service`, the second engine on the card.)
+      stopUnits = [
+        "strata.service"
+      ];
+      # The same two switches the Compact row carries, for the same reasons: the request line
+      # is this row's permanent record (`cached` vs `read` is whether a turn paid a prefill),
+      # and the debug line is what the model actually said, thinking included. The card-wins
+      # switch matters *more* here, not less: this row is the one an agent runs on, and greedy
+      # decoding in thinking is what replays the same plan and tool call turn after turn.
+      env = {
+        STRATA_REQUEST_LINES = "1";
+        STRATA_DEBUG = "1";
+        STRATA_CARD_WINS_GREEDY = "1";
+        # Two engines on one card are not a thing, so the tier that answers here must not be
+        # asked for `--parallel`; the serve layer reads this as the row's slot count.
+        CUDA_VISIBLE_DEVICES = "0";
+      };
+      log = q4b.log;
+      loadMs = q4b.loadMs;
+    }
+    {
+      id = "qwen4-35b-a3b-ik-iq4_xs";
+      # The 131K Qwen4 row: `ik_llama.cpp` on the UD-IQ4_XS GGUF pair, not the
+      # Strata engine, so the argv is the engine's own flags. `-ncmoe 34` puts 34 of
+      # the 40 MoE layers on the host so the 4-bit experts and the 131,072-token
+      # `q8_0`/`q4_0` KV both fit the 12 GiB card — the arm `unsloth/Qwen4-35B-A3B-GGUF`
+      # discussion #64 measured at 51.4 tok/s with the drafter on the same card class,
+      # and `./STRATA.md` re-measures here. `--moe-cache-mib 512` keeps 512 MiB of
+      # the host experts hot in VRAM. `-md` names the published `Q8_0` MTP drafter and
+      # `--spec-type mtp` arms it (`--spec-type mtp` is this fork's stage name — the
+      # discussion's mainline `draft-mtp` — and `-ngld 99` puts the drafter fully on
+      # the card). The 2-bit row's `-ncmoe 14` is gone: IQ4_XS experts are ~1.7x the
+      # bytes, so 26 layers in VRAM no longer coexists with the 131K KV. `-m` names
+      # shard 1 and the engine's split-file reader loads shard 2 from the same
+      # `packDir`. `--alias` is the fork's `-a` (`common.cpp:1897`, not mainline's
+      # `--model-id`) and sets the `/v1/models` id to the pack id, which is what
+      # `plan.rs` joins on. `--jinja` uses the GGUF's embedded template; `-ctx-ckpt-i
+      # 2048` is the checkpoint interval for the rewind path; `--metrics` is on
+      # because the earlier arms ran with it. `-ctv turbo4` is **invalid on this
+      # fork** — the cache types are `q8_0`/`q4_0`/`q8_KV`-family only (`STRATA.md`).
+      argv = [
+        "${ikPkg}/bin/llama-server"
+        "-m"
+        "${ik.packDir}/${ik.packFile}"
+        "--alias"
+        "qwen4-35b-a3b-ik-iq4_xs"
+        "-ngl"
+        "99"
+        "-ncmoe"
+        "34"
+        "-md"
+        "${ik.packDir}/${ik.mtpFile}"
+        "--spec-type"
+        "mtp"
+        "-ngld"
+        "99"
+        "-c"
+        "131072"
+        "-ctk"
+        "q8_0"
+        "-ctv"
+        "q4_0"
+        "-fa"
+        "1"
+        "--moe-cache-mib"
+        "512"
+        "--api-key-file"
+        "${apiKeyFile}"
+        "--jinja"
+        "-ctx-ckpt-i"
+        "2048"
+        "--metrics"
+        "--host"
+        "${HOSTS.services2}"
+        "--port"
+        "8080"
+      ];
+      # One card, one model on it: the same rule as every other row here.
+      stopUnits = [
+        "strata.service"
+      ];
+      env = {
+        CUDA_VISIBLE_DEVICES = "0";
+      };
+      # `loadMs` is the measured cold cost, and `ensure` honoured it: the switch from
+      # the Q2_0 pack answered `"loaded"` with `switchMs: 5761` on 2026-12-17, the
+      # mmap'd 24 GB shard pair reading fast, and `/health` answered 200 at that same
+      # +5.8 s — `/v1/models` too, with `max_model_len: 65536`. One early `/health`
+      # curl did print `000`: that was the probe's own `-m 5` cap expiring while the
+      # same run hammered the engine, not the engine's timing — later probes were 200
+      # stably. The bound is the wait `ensure` allows, not a promise about tick 0.
+      log = ik.log;
+      loadMs = ik.loadMs;
+    }
+    {
+      id = "qwen3.8-flash-next-coder-iq1m";
+      argv = [];
+      unit = "strata.service";
+      log = "/var/lib/strata/strata.log";
+      loadMs = P."qwen3.8-flash-next-coder-iq1m".loadMs;
+    }
+    {
+      id = "qwen3.8-flash-next-q2_0";
+      argv = [
+        "${strataPkg}/bin/strata-server"
+        "--engine"
+        "strata"
+        "--config"
+        "${q20Config}"
+        "--host"
+        "${HOSTS.services2}"
+        "--port"
+        "8080"
+      ];
+      # The same rule as the Qwen4 row: stop the unit, do not kill the process.
+      stopUnits = [
+        "strata.service"
+      ];
+      log = q20.log;
+      loadMs = q20.loadMs;
+    }
+    {
+      id = "inkling-2-mini";
+      argv = [
+        "${inklingPkg}/bin/strata-server"
+        "--engine"
+        "strata"
+        "--config"
+        "${inklingConfig}"
+        "--host"
+        "${HOSTS.services2}"
+        "--port"
+        "8080"
+      ];
+      # The card has to be empty first, and `strata.service` is what occupies it for the
+      # other pack. `Restart = always` is why stopping the *unit* is the only correct
+      # move: killing the engine process would have systemd start it again mid-switch.
+      stopUnits = [
+        "strata.service"
+      ];
+      log = ink.log;
+      loadMs = ink.loadMs;
+    }
+  ];
+  packsJson = pkgs.writeText "llm-node-packs.json" (
+    builtins.toJSON {packs = packRows;}
   );
+
+  # Each command pack gets its own unit. The limits are a safety boundary, not a promise
+  # that the current 30 GiB box can serve every pack comfortably. `earlyoom` acts first;
+  # these limits are the backstop. A 64 GiB upgrade is the comfortable configuration.
+  commandRows = lib.filter (p: p.argv != []) packRows;
+  packUnits = lib.listToAttrs (map (p: {
+      name = "llm-node-${p.id}";
+      value = {
+        description = "Inference pack ${p.id}";
+        after = ["network-online.target"];
+        wants = ["network-online.target"];
+        serviceConfig = {
+          ExecStart = lib.escapeShellArgs p.argv;
+          Environment = lib.mapAttrsToList (k: v: "${k}=${lib.escapeShellArg v}") (p.env or {});
+          StateDirectory = "llm-node";
+          WorkingDirectory = "/var/lib/llm-node";
+          MemoryHigh = "20G";
+          MemoryMax = "26G";
+          OOMScoreAdjust = 1000;
+          Restart = "always";
+          RestartSec = "30";
+          TimeoutStartSec = "360";
+          TimeoutStopSec = "120";
+          StandardOutput = "append:${p.log}";
+          StandardError = "append:${p.log}";
+        };
+        unitConfig = {
+          StartLimitIntervalSec = 300;
+          StartLimitBurst = 3;
+        };
+      };
+    })
+    commandRows);
 
   # The forced command. The *verbs* are written out by hand, and anything that is not one of
   # them is a refusal that quotes what it was given; the pack ids in `ensure` come from the pack
@@ -842,43 +882,29 @@ in {
       }
     ];
 
-    # **The boot unit `crates/llm-node`'s own header describes but the flake never declared.**
-    # Until 2026-12-12 the card came up loaded because a *different* module — `./magnitude.nix` —
-    # had `wantedBy = multi-user.target` and its own model download. With that engine removed there
-    # was no unit at all, and a reboot left the box with nothing on the card: `llm-node status`
-    # reporting `"loaded": null`, `strata-services2.int` 502, and pi falling back to a remote
-    # endpoint nobody chose.
-    #
-    # `Type = oneshot` with `RemainAfterExit`: `llm-node ensure` forks the serve parent and exits,
-    # so the unit's own process is short but its cgroup still holds the engine. `RemainAfterExit`
-    # is what stops systemd killing that cgroup the moment `ensure` returns — the whole engine would
-    # die with a unit that "finished". `TimeoutStartSec` has to be above the pack's `loadMs`
-    # (Q2_0: 240 s, page-locking 23.5 GiB of complement on a 30 GiB box); the 120 s default would
-    # kill a load that was simply still working. `StateDirectory` is what makes `/var/lib/llm-node`
-    # exist on a box that has never run the controller.
-    #
-    # **What this unit owns, and what it does not.** `RemainAfterExit` is the load-bearing part:
-    # `ensure` forks the serve parent and exits, and without it systemd would take the engine's
-    # cgroup down the moment the unit "finished". It does **not** keep later loads under it.
-    # Measured 2026-12-12 on this box: `systemctl status llm-node-warm` reports `Tasks: 0` while
-    # the Q2_0 engine is loaded, because every load after the boot one arrives over ssh and its
-    # child inherits the ssh session's scope (`/user.slice/user-1234.slice/session-21.scope`),
-    # not the unit's. So the verb that takes a model off the card is `llm-node stop`, not
-    # `systemctl stop llm-node-warm`; the same thing was verified on aibox the same day, where
-    # stopping the warm unit left the engine answering `/health`.
-    systemd.services.llm-node-warm = {
-      description = "Load services2's default pack on the RTX 3060 at boot";
-      after = ["network-online.target"];
-      wants = ["network-online.target"];
-      wantedBy = ["multi-user.target"];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        StateDirectory = "llm-node";
-        TimeoutStartSec = 360;
-        ExecStart = "${cfg.package}/bin/llm-node ensure ${defaultPackId} --packs /etc/llm-node/packs.json --state /var/lib/llm-node/state.json";
+    # **The boot unit starts the default pack's generated unit.** `llm-node ensure` asks
+    # systemd to start `llm-node-<id>.service`; it does not fork an engine into this unit or
+    # into an ssh session. `RemainAfterExit` keeps this small controller unit active. The
+    # generated pack unit owns the engine and its cgroup, including the memory limits.
+    # `TimeoutStartSec` stays above the pack's `loadMs` (Muse: 300 s). `StateDirectory` creates
+    # `/var/lib/llm-node` for the controller's state and the pack logs.
+    systemd.services =
+      packUnits
+      // {
+        llm-node-warm = {
+          description = "Load services2's default pack on the RTX 3060 at boot";
+          after = ["network-online.target"];
+          wants = ["network-online.target"];
+          wantedBy = ["multi-user.target"];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            StateDirectory = "llm-node";
+            TimeoutStartSec = 360;
+            ExecStart = "${cfg.package}/bin/llm-node ensure ${defaultPackId} --packs /etc/llm-node/packs.json --state /var/lib/llm-node/state.json";
+          };
+        };
       };
-    };
 
     environment.systemPackages = [cfg.package];
 

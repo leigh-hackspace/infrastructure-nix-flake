@@ -31,9 +31,11 @@ Things that bind `0.0.0.0` because the scrape/proxy comes from another box: the 
 
 ## Memory pressure
 
-`./oom.nix` makes `earlyoom` act before the kernel OOM killer. It uses available RAM as the only gate, sends SIGTERM below 10% and SIGKILL below 5%, and ignores `sshd`, `sshd-session` and PID 1. `sshd` also gets `OOMScoreAdjust=-1000`. Builds are preferred victims. The build daemon is capped at 4 GiB throttled and 6 GiB refusing, with two jobs. `vm.panic_on_oom=0` is explicit.
+`./oom.nix` makes `earlyoom` act before the kernel OOM killer. It uses available RAM as the only gate, sends SIGTERM below 10% and SIGKILL below 5%, and ignores `sshd`, `sshd-session` and PID 1. `sshd` and its per-connection units also get `OOMScoreAdjust=-1000`. Builds and inference engines are preferred victims. The build daemon is capped at 4 GiB throttled and 6 GiB refusing, with two jobs. `vm.panic_on_oom=0` is explicit.
 
-This preserves the login path. It does not guarantee that every workload survives. The engine remains killable, and a build that needs more than 6 GiB fails instead of taking the box down.
+Every `llm-node` command pack now has its own systemd unit. The units use `MemoryHigh=20G` and `MemoryMax=26G`, and name the engine as the preferred OOM victim. The Coder unit uses `MemoryHigh=24G` and `MemoryMax=28G`. `earlyoom` acts before those backstops. A build that needs more than 6 GiB fails instead of taking the box down.
+
+The 30 GiB box still has no comfortable inference headroom. The 64 GiB upgrade is the comfortable configuration. An external watchdog must treat an unreachable box as down and use a bounded reboot or power-cycle runbook; it must not spend hours trying to rescue a sinking box.
 
 Re-verify after a switch with:
 

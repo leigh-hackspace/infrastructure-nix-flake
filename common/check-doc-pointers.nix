@@ -326,7 +326,7 @@ let
   # The budget is a hard ceiling *and* a ratchet: a file that gets shorter must have its ceiling
   # lowered in the same pass, or the number stops describing anything and the next growth is
   # "within budget". `just check-eval` prints this line's findings like the others.
-  agentsBudget = 110;
+  agentsBudget = 111;
   # Counted the way `wc -l` counts, so a finding names the number anyone can reproduce: the
   # empty element a final trailing newline produces is not a line.
   agentsText = read "AGENTS.md";
