@@ -1001,3 +1001,7 @@ prompt eval time =  113748.74 ms /  63207 tokens (    1.80 ms per token,   555.6
 ## UD-IQ4_XS 131K server arm (2026-12-27)
 
 The `-ncmoe 40` arm with an 8192 MiB cache measured 62.9 tok/s in `llama-bench`, but its server did not stay up. Pinned allocation exceeded the unit's 26 GiB limit. The no-pinned fallback then hit CUDA out-of-memory. The `-ncmoe 36` arm with a 6144 MiB cache loaded, but a later long prompt crashed in flash attention with CUDA out-of-memory. The stable boot arm is `-ncmoe 36` with a 5120 MiB `classlru` cache and `GGML_CUDA_NO_PINNED=1`. It measured 59.6 tok/s at 131072 and passed a 60,023-token completion. The 40-layer and 24-layer cache arms failed to allocate the cache.
+
+## q4-lite conversation cache (2026-12-28)
+
+The pinned engine now carries the upstream #8097 conversation-cache port. `strata-q4lite-conversation-cache.patch` saves and restores the GDN, convolution, PLE and attention state, and parks target and drafter KV in pinned host RAM. `llm-node.nix` sets a 4096 MiB cache budget, a 1024 MiB free-RAM floor, a 4096-token minimum and four slots. The direct A → B → A test resumed at 4999 tokens and read one token; the MTP test resumed at 4199 tokens and read one token. The deployed Balanced service answered the same probe with `cached_tokens: 6021` on the third request and logged `parked` and `restored`. The Python `/metrics` cache row still describes only the serve layer, not these engine variables. Re-verify with `grep -a 'conversation cache' /var/lib/llm-node/qwen4-balanced.log`.
