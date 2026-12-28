@@ -95,7 +95,7 @@
 
   P = PACKS.packs;
   ink = P."inkling-2-mini";
-  q4b = P."qwen4-35b-a3b-balanced";
+  # q4b = P."qwen4-35b-a3b-balanced";
   q20 = P."qwen3.8-flash-next-q2_0";
   ik = P."qwen4-35b-a3b-ik-iq4_xs";
   muse = P."muse-glimmer-1.5-30b";
@@ -413,12 +413,14 @@
   # (measured: `prompt (71295 tokens) leaves no room to answer in the context (65536)`).
   # `--kv int8` for the same reason as Compact's: `q4_0` faults in decode on this engine build,
   # and `--max-ctx` does not change that.
-  balancedConfig = qwen4ConfigFor {
+  /*
+     balancedConfig = qwen4ConfigFor {
     pack = q4b;
     maxCtx = "262144";
     modelName = "qwen4-35b-a3b-balanced";
     log = q4b.log;
   };
+  */
 
   # **Qwen3.8-Flash-Next Q2_0 — the full 180B at 2-bit, on the file tier.** The same CUDA
   # `strata` binary `./strata.nix` runs for the Coder pack (one derivation, one engine build —
@@ -599,7 +601,8 @@
       log = muse.log;
       loadMs = muse.loadMs;
     }
-    {
+    /*
+       {
       id = "qwen4-35b-a3b-balanced";
       argv = [
         "${strataPkg}/bin/strata-server"
@@ -635,6 +638,7 @@
       log = q4b.log;
       loadMs = q4b.loadMs;
     }
+    */
     {
       id = "qwen4-35b-a3b-ik-iq4_xs";
       # The 131K Qwen4 boot row: `ik_llama.cpp` on the UD-IQ4_XS GGUF pair, not the

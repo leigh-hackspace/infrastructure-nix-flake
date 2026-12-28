@@ -28,11 +28,11 @@
   # Menu order is the order a person reads the page in; the join is by id, never by order.
   # `qwen4-35b-a3b-ik-iq4_xs` is the boot pack: the measured 131K performance row with
   # `-ncmoe 36`, q4_0 K/V and a 5120 MiB `classlru` expert cache. Muse Glimmer remains
-  # switchable by id. `qwen3.8-flash-next-q2_0` and `qwen4-35b-a3b-balanced` remain available.
+  # switchable by id. The Balanced Strata row is commented out; the IK row is the Qwen4 pack.
   order = [
     "muse-glimmer-1.5-30b"
     "qwen3.8-flash-next-q2_0"
-    "qwen4-35b-a3b-balanced"
+    # "qwen4-35b-a3b-balanced"
     "qwen4-35b-a3b-ik-iq4_xs"
     "qwen3.8-flash-next-coder-iq1m"
     "inkling-2-mini"
@@ -85,7 +85,8 @@
     # The counterpart, from the same day: a 3060 owner on the tracker measured Balanced passing
     # their 13 golden cases and 3/3 needle retrieval at 32.7k, where Compact failed a factual
     # case — and measured its prefill at 255 tok/s, which is this box's 305-310.
-    "qwen4-35b-a3b-balanced" = {
+    /*
+       "qwen4-35b-a3b-balanced" = {
       title = "Qwen4-35B-A3B (Balanced) — quality row, experts tiered into RAM";
       # Not the boot pack: see `qwen3.8-flash-next-q2_0` below.
       default = false;
@@ -110,6 +111,7 @@
       sha256Ple = "sha256-LZj+HDB/qASX38XhCsR6/d7gFUohD0IEMf5RgxzaLGA=";
       sha256Mtp = "sha256-qIwV0nsnG7N5/wN1XEm+p2HVwX7FXdsLPvNuGj7ry8I=";
     };
+    */
 
     # **Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) — the 131K performance row.** The engine is
     # `ik_llama.cpp` at 294604f, built by `./ik-llama-package.nix` for sm_86 / CUDA 13.0,
