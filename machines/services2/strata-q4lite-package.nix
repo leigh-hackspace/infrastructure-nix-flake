@@ -102,6 +102,12 @@ stdenv.mkDerivation (finalAttrs: {
 
   inherit src;
 
+  # Port of upstream PR #8097's conversation cache, adapted to this pin.  It
+  # checkpoints GDN/conv, PLE and indexer state, and parks target + drafter KV
+  # in pinned host RAM.  The unsupported paged/elastic-indexer/seal/Ward layouts
+  # fail closed instead of restoring a partial conversation.
+  patches = [./patches/strata-q4lite-conversation-cache.patch];
+
   # The standalone project inside the tree; the cmake setup hook runs
   # `mkdir -p build; cd build; cmake $cmakeDir`, so this is relative to `build/` — the same
   # shape as ./strata-package.nix's `../engine` and aibox's copy.

@@ -1,0 +1,605 @@
+--- a/engine/src/q4lite/q4_attn.hpp
++++ b/engine/src/q4lite/q4_attn.hpp
+@@ -91,6 +91,13 @@
+ bool attn_state_assign_paged(const AttnShape& s, int max_ctx, void* meta_base, uint8_t* const* pools, int n_pools, int32_t* ext_page_table, AttnState& out);
+ void attn_state_reset(const AttnShape& s, const AttnState& st, cudaStream_t stream);
+ 
++// A conversation snapshot or a parked conversation's KV.  `full = false` is the
++// non-KV indexer state at `pos`; `full = true` also carries every KV pool page
++// below `pos`.  The identity page table needs no copy.  Paged, elastic-indexer,
++// seal and Ward states are refused rather than restored incompletely.
++size_t attn_blob_bytes(const AttnShape& s, const AttnState& st, int pos, bool full);
++bool attn_blob_io(const AttnShape& s, const AttnState& st, int pos, bool full, uint8_t* host, bool save, cudaStream_t stream);
++
+ // per-call scratch for up to max_n tokens
+ struct AttnScratch {
+     float* q = nullptr;                // [max_n][nh*hd]  normed + roped queries
+--- a/engine/src/q4lite/q4_attn.cu
++++ b/engine/src/q4lite/q4_attn.cu
+@@ -598,6 +598,63 @@
+     return true;
+ }
+ 
++namespace {
++struct BlobSeg { uint8_t* dev = nullptr; size_t bytes = 0; };
++
++bool attn_blob_supported(const AttnState& st) {
++    return !st.paged && !st.ix_elastic && !st.ix_i8 && !st.ix_env && !st.ward.centroids && !kv_is_seal(st.kv_fmt);
++}
++
++int attn_blob_segs(const AttnShape& s, const AttnState& st, int pos, bool full, BlobSeg* out) {
++    if (!attn_blob_supported(st) || pos < 0 || pos > st.max_ctx || !st.ix_tail || !st.ix_dead || !st.ix_pooled || !st.ix_block_pos) return -1;
++    int n = 0;
++    const size_t ixb = (size_t) s.ixd * 4, blk = (size_t) pos / 4;
++    out[n++] = {(uint8_t*) st.ix_tail, (size_t) kTail * ixb};
++    out[n++] = {(uint8_t*) st.ix_dead, ixb};
++    out[n++] = {(uint8_t*) st.ix_block_pos, 4};
++    if (full) out[n++] = {(uint8_t*) st.ix_pooled, (blk + 1) * ixb};
++    else out[n++] = {(uint8_t*) st.ix_pooled + blk * ixb, ixb};
++    if (full) {
++        KvPoolSpec sp[4];
++        const int np = attn_kv_pool_specs(s, st.max_ctx, sp);
++        uint8_t* pools[4] = {nullptr, nullptr, nullptr, nullptr};
++        if (st.kv_fmt == kKvFp16) { pools[0] = (uint8_t*) st.k_pool; pools[1] = (uint8_t*) st.v_pool; }
++        else if (st.kv_fmt == kKvInt8 || st.kv_fmt == kKvFp8) { pools[0] = (uint8_t*) st.k_q; pools[1] = (uint8_t*) st.v_q; pools[2] = (uint8_t*) st.k_scale; pools[3] = (uint8_t*) st.v_scale; }
++        else if (st.kv_fmt == kKvQ4) { pools[0] = st.k_q4; pools[1] = st.v_q4; }
++        else { pools[0] = (uint8_t*) st.k_q; pools[1] = (uint8_t*) st.k_scale; pools[2] = st.v_q4; }
++        const size_t cells = ((size_t) pos + 3) / 4 * 4;
++        for (int i = 0; i < np; ++i) {
++            if (!pools[i]) return -1;
++            out[n++] = {pools[i], (size_t) sp[i].per_cell * cells};
++        }
++    }
++    return n;
++}
++}  // namespace
++
++size_t attn_blob_bytes(const AttnShape& s, const AttnState& st, int pos, bool full) {
++    BlobSeg sg[8];
++    const int n = attn_blob_segs(s, st, pos, full, sg);
++    if (n < 0) return 0;
++    size_t b = 0;
++    for (int i = 0; i < n; ++i) b += al16(sg[i].bytes);
++    return b;
++}
++
++bool attn_blob_io(const AttnShape& s, const AttnState& st, int pos, bool full, uint8_t* host, bool save, cudaStream_t stream) {
++    BlobSeg sg[8];
++    const int n = attn_blob_segs(s, st, pos, full, sg);
++    if (n < 0 || !host) return false;
++    size_t off = 0;
++    for (int i = 0; i < n; ++i) {
++        const cudaError_t e = save ? cudaMemcpyAsync(host + off, sg[i].dev, sg[i].bytes, cudaMemcpyDeviceToHost, stream)
++                                   : cudaMemcpyAsync(sg[i].dev, host + off, sg[i].bytes, cudaMemcpyHostToDevice, stream);
++        if (e != cudaSuccess) return false;
++        off += al16(sg[i].bytes);
++    }
++    return true;
++}
++
+ void attn_state_reset(const AttnShape& s, const AttnState& st, cudaStream_t stream) {
+     const size_t pages = st.ix_elastic ? (size_t) st.ix_init_pages : (size_t) st.max_ctx / 4;
+     cudaMemsetAsync(st.ix_tail, 0, (size_t) kTail * s.ixd * 4, stream);
+--- a/engine/src/q4lite/q4_mixers.hpp
++++ b/engine/src/q4lite/q4_mixers.hpp
+@@ -31,6 +31,12 @@
+     virtual bool rollback(int pos0, int n_keep, std::string&) { (void)pos0; (void)n_keep; return false; }
+     virtual bool rollback_on_stream(int pos0, int n_keep, cudaStream_t s, std::string& err) { (void)s; return rollback(pos0, n_keep, err); }
+     virtual size_t state_bytes() const { return 0; }
++    // Conversation checkpoints: the recurrent/conv state and the indexer tail
++    // (`full = false`), or only the attention KV and pooled keys (`full = true`).
++    virtual size_t snap_bytes(int pos, bool full) const { (void)pos; (void)full; return 0; }
++    virtual bool snap_io(int pos, bool full, uint8_t* host, bool save, cudaStream_t s, std::string& err) {
++        (void)pos; (void)full; (void)host; (void)save; (void)s; err = "conversation snapshots are not supported"; return false;
++    }
+     // ---- batch slots (--parallel N, EngineOptions::slots): independent sequences, each with its own GDN / conv / KV state.  set_slot(k) picks the slot every later call (gdn, attn, graph /
+     // window calls, ensure_ctx) works on; reset_slot(k) empties one slot (reset() empties all).  gdn_batch / attn_batch run ONE decode token of each of B rows from different slots:
+     // row r of x / xr / y is slot slots[r] at position pos[r]; the projections run once over the rows, the recurrences per slot.  Speculative windows (MTP) exist for slot 0 only.
+--- a/engine/src/q4lite/q4_mixers_fn.cu
++++ b/engine/src/q4lite/q4_mixers_fn.cu
+@@ -1062,6 +1062,57 @@
+     }
+ 
+     size_t state_bytes() const override { return arena_bytes_ + static_cast<size_t>(radix_arena_.pool_bytes()); }
++    size_t snap_bytes(int pos, bool full) const override {
++        // The serve cache is a single-conversation path.  A paged arena has a
++        // shared physical map, and a Loop has more than one state per layer;
++        // both are refused instead of saving only part of the conversation.
++        if (S_ != 1 || T_ != 1 || radix_arena_.active()) return 0;
++        size_t b = 0;
++        for (int il = 0; il < nl_; ++il) {
++            const int k = base_ + il;
++            if (gdn_state_present(gdn_[k].st)) {
++                if (full) continue;
++                const GdnState& st = gdn_[k].st;
++                if (!st.hist || (!st.S && !st.S_bf16)) return 0;
++                b += st.S ? gdn_state_bytes(gs_) : gdn_state_bytes_bf16(gs_);
++                b += gdn_hist_bytes(gs_);
++            } else if (attn_state_present(attn_[k].st)) {
++                const size_t one = attn_blob_bytes(as_, attn_[k].st, pos, full);
++                if (!one) return 0;
++                b += one;
++            }
++        }
++        return b;
++    }
++    bool snap_io(int pos, bool full, uint8_t* host, bool save, cudaStream_t s, std::string& err) override {
++        if (!host || !snap_bytes(pos, full)) { err = "conversation snapshot layout is unsupported"; return false; }
++        size_t off = 0;
++        for (int il = 0; il < nl_; ++il) {
++            const int k = base_ + il;
++            if (gdn_state_present(gdn_[k].st)) {
++                if (full) continue;
++                GdnState& st = gdn_[k].st;
++                const size_t a = st.S ? gdn_state_bytes(gs_) : gdn_state_bytes_bf16(gs_);
++                const size_t h = gdn_hist_bytes(gs_);
++                const void* state = st.S ? (const void*) st.S : (const void*) st.S_bf16;
++                cudaError_t e1 = save ? cudaMemcpyAsync(host + off, state, a, cudaMemcpyDeviceToHost, s)
++                                      : cudaMemcpyAsync(const_cast<void*>(state), host + off, a, cudaMemcpyHostToDevice, s);
++                cudaError_t e2 = save ? cudaMemcpyAsync(host + off + a, st.hist, h, cudaMemcpyDeviceToHost, s)
++                                      : cudaMemcpyAsync(st.hist, host + off + a, h, cudaMemcpyHostToDevice, s);
++                if (e1 != cudaSuccess || e2 != cudaSuccess) { err = std::string("snapshot copy (gdn): ") + cudaGetErrorString(e1 != cudaSuccess ? e1 : e2); return false; }
++                off += a + h;
++            } else if (attn_state_present(attn_[k].st)) {
++                if (!attn_blob_io(as_, attn_[k].st, pos, full, host + off, save, s)) { err = "snapshot copy (attention)"; return false; }
++                off += attn_blob_bytes(as_, attn_[k].st, pos, full);
++            }
++        }
++        if (!save && !full) {
++            for (size_t il = 0; il < gdn_.size(); ++il) { gdn_[il].pending = false; gdn_[il].vb.n = 0; attn_[il].pending = false; attn_[il].vb.n = 0; }
++            for (size_t il = 0; il < pos_.size(); ++il) pos_[il] = pos;
++            verify_mode_ = false;
++        }
++        return true;
++    }
+     bool ensure_ctx(int cells, std::string& err) override {
+         if (radix_arena_.active()) {
+             if (!radix_arena_.ensure_slot_cells(slot_, cells, own_, err)) return false;
+--- a/engine/src/q4lite/q4_engine.hpp
++++ b/engine/src/q4lite/q4_engine.hpp
+@@ -81,6 +81,15 @@
+     // pos, the speculative windows ...) works on the CURRENT slot (select_slot); with one slot nothing changes.  MTP speculation is for slot 0 only.  reset() empties the current slot.
+     int slots() const;
+     size_t state_bytes() const;          // the mixers' state arena (all slots): GDN / conv / KV (static pools) / indexer state + scratch
++    // Host-RAM conversation checkpoints and parked KV.  A snapshot restores the
++    // recurrent/PLE/indexer state at pos; the caller loads the KV of [0, pos)
++    // first with kv_load.  All copies finish on the engine stream.
++    size_t snap_bytes() const;
++    bool snap_save(uint8_t* host, std::string& err);
++    bool snap_load(const uint8_t* host, int& pos_out, std::string& err);
++    size_t kv_bytes(int pos) const;
++    bool kv_save(int pos, uint8_t* host, std::string& err);
++    bool kv_load(int pos, const uint8_t* host, std::string& err);
+     int slot() const;
+     bool select_slot(int k);
+     int slot_pos(int k) const;
+--- a/engine/src/q4lite/q4_engine.cu
++++ b/engine/src/q4lite/q4_engine.cu
+@@ -850,6 +850,82 @@
+     cudaStreamSynchronize(I.s);
+ }
+ 
++// ---- conversation checkpoints and parked KV (q4_engine.hpp)
++namespace {
++struct SnapHdr { int32_t magic, pos, ctx0, ctx1; };
++constexpr int32_t kSnapMagic = 0x51344453;   // "SD4Q"
++}
++
++size_t Q4Engine::snap_bytes() const {
++    if (!p_ || !m_ || !p_->mix || p_->nslots != 1 || p_->loop || opt.loop_passes >= 2) return 0;
++    const Q4Cfg& c = m_->cfg;
++    return sizeof(SnapHdr) + sizeof(float) * c.hcD() * (c.ple_conv_k - 1) * c.ngram + p_->mix->snap_bytes(pos_, false);
++}
++
++bool Q4Engine::snap_save(uint8_t* host, std::string& err) {
++    if (!p_ || !m_ || !p_->mix || !host || p_->nslots != 1 || p_->loop || opt.loop_passes >= 2) { err = "snapshot: engine is not a single-conversation engine"; return false; }
++    Impl& I = *p_;
++    const Q4Cfg& c = m_->cfg;
++    if (I.spec_open || I.win_mode || I.win_req) { err = "snapshot inside a speculative window"; return false; }
++    if (!cu_ok(cudaStreamSynchronize(I.s), "snapshot sync", err)) return false;
++    const SnapHdr h{kSnapMagic, pos_, I.ple_ctx[0], I.ple_ctx[1]};
++    std::memcpy(host, &h, sizeof h);
++    const size_t pb = sizeof(float) * c.hcD() * (c.ple_conv_k - 1) * c.ngram;
++    if (I.ple_hist && cudaMemcpyAsync(host + sizeof h, I.ple_hist, pb, cudaMemcpyDeviceToHost, I.s) != cudaSuccess) { err = "snapshot copy (ple)"; return false; }
++    if (!I.mix->snap_io(pos_, false, host + sizeof h + pb, true, I.s, err)) return false;
++    return cu_ok(cudaStreamSynchronize(I.s), "snapshot save", err);
++}
++
++bool Q4Engine::snap_load(const uint8_t* host, int& pos_out, std::string& err) {
++    if (!p_ || !m_ || !p_->mix || !host || p_->nslots != 1 || p_->loop || opt.loop_passes >= 2) { err = "snapshot: engine is not a single-conversation engine"; return false; }
++    Impl& I = *p_;
++    const Q4Cfg& c = m_->cfg;
++    SnapHdr h;
++    std::memcpy(&h, host, sizeof h);
++    if (h.magic != kSnapMagic || h.pos < 0 || h.pos > opt.max_ctx) { err = "snapshot: bad header"; return false; }
++    if (!cu_ok(cudaStreamSynchronize(I.s), "snapshot sync", err)) return false;
++    if (opt.kv_elastic && !I.mix->ensure_ctx(std::min(h.pos + 1, opt.max_ctx), err)) return false;
++    const size_t pb = sizeof(float) * c.hcD() * (c.ple_conv_k - 1) * c.ngram;
++    if (I.ple_hist && cudaMemcpyAsync(I.ple_hist, host + sizeof h, pb, cudaMemcpyHostToDevice, I.s) != cudaSuccess) { err = "snapshot copy (ple)"; return false; }
++    if (!I.mix->snap_io(h.pos, false, const_cast<uint8_t*>(host) + sizeof h + pb, false, I.s, err)) return false;
++    if (!cu_ok(cudaStreamSynchronize(I.s), "snapshot load", err)) return false;
++    pos_ = h.pos;
++    I.ple_ctx[0] = h.ctx0;
++    I.ple_ctx[1] = h.ctx1;
++    I.ids_hist.clear();
++    I.pre_valid = false;
++    I.hint.clear();
++    I.gdn_pos_dirty = true;   // the decode graphs read the GDN layers' host position counters
++    I.spec_open = false;
++    I.win_mode = false;
++    I.win_req = false;
++    I.win_sample = false;
++    pos_out = h.pos;
++    return true;
++}
++
++size_t Q4Engine::kv_bytes(int pos) const {
++    if (!p_ || !p_->mix || p_->nslots != 1 || p_->loop || opt.loop_passes >= 2) return 0;
++    return p_->mix->snap_bytes(pos, true);
++}
++
++bool Q4Engine::kv_save(int pos, uint8_t* host, std::string& err) {
++    if (!p_ || !p_->mix || !host || p_->nslots != 1 || p_->loop || opt.loop_passes >= 2) { err = "kv save: unsupported engine state"; return false; }
++    Impl& I = *p_;
++    if (!cu_ok(cudaStreamSynchronize(I.s), "kv save sync", err)) return false;
++    if (!I.mix->snap_io(pos, true, host, true, I.s, err)) return false;
++    return cu_ok(cudaStreamSynchronize(I.s), "kv save", err);
++}
++
++bool Q4Engine::kv_load(int pos, const uint8_t* host, std::string& err) {
++    if (!p_ || !p_->mix || !host || p_->nslots != 1 || p_->loop || opt.loop_passes >= 2) { err = "kv load: unsupported engine state"; return false; }
++    Impl& I = *p_;
++    if (!cu_ok(cudaStreamSynchronize(I.s), "kv load sync", err)) return false;
++    if (opt.kv_elastic && !I.mix->ensure_ctx(std::min(pos + 1, opt.max_ctx), err)) return false;
++    if (!I.mix->snap_io(pos, true, const_cast<uint8_t*>(host), false, I.s, err)) return false;
++    return cu_ok(cudaStreamSynchronize(I.s), "kv load", err);
++}
++
+ bool Q4Engine::mm_enabled() const { return p_ && p_->d_mrope != nullptr; }
+ 
+ bool Q4Engine::enable_mm(std::string& err) {
+--- a/engine/src/q4lite/q4_mtp.hpp
++++ b/engine/src/q4lite/q4_mtp.hpp
+@@ -55,6 +55,12 @@
+     bool init(const GpuModel& target, const EngineOptions& eo, cudaStream_t stream, std::string& err);
+     void destroy();
+     void reset();                       // empty KV cache (the next call starts at position 0)
++    size_t kv_bytes(int pos) const;
++    bool kv_io(int pos, uint8_t* host, bool save, std::string& err);
++    // The drafter's indexer tail and pooled state at pos.  full = true also
++    // carries its KV pages; false is the light half of a conversation snapshot.
++    size_t state_bytes(int pos, bool full) const;
++    bool state_io(int pos, uint8_t* host, bool save, bool full, std::string& err);
+ 
+     // n rows of (R, token): d_R [n][hc*D] device (target streams after the last layer, or the previous step's last_stream()); toks[i] = the token at position
+     // pos0 + i + 1; row i sits at position pos0 + i.  Writes the KV of those positions.  When next_tok != nullptr the head runs on the LAST row and *next_tok is
+--- a/engine/src/q4lite/q4_mtp.cu
++++ b/engine/src/q4lite/q4_mtp.cu
+@@ -1107,6 +1107,19 @@
+     I.last_n = 0;
+ }
+ 
++size_t Q4Mtp::state_bytes(int pos, bool full) const { return p_->arena ? attn_blob_bytes(p_->as, p_->ast, pos, full) : 0; }
++bool Q4Mtp::state_io(int pos, uint8_t* host, bool save, bool full, std::string& err) {
++    Impl& I = *p_;
++    if (!I.arena) return true;
++    if (!host || !attn_blob_bytes(I.as, I.ast, pos, full)) { err = "drafter state layout is unsupported"; return false; }
++    if (cudaStreamSynchronize(I.s) != cudaSuccess) { err = "drafter state sync"; return false; }
++    if (!attn_blob_io(I.as, I.ast, pos, full, host, save, I.s)) { err = "drafter state copy"; return false; }
++    if (cudaStreamSynchronize(I.s) != cudaSuccess) { err = "drafter state copy (sync)"; return false; }
++    if (!save) I.last_n = 0;
++    return true;
++}
++size_t Q4Mtp::kv_bytes(int pos) const { return state_bytes(pos, true); }
++bool Q4Mtp::kv_io(int pos, uint8_t* host, bool save, std::string& err) { return state_io(pos, host, save, true, err); }
+ uint64_t Q4Mtp::bytes() const { return p_->warena_bytes + p_->qarena_bytes + p_->expert_bytes + p_->arena_bytes + p_->shortlist_q4.bytes; }
+ std::string Q4Mtp::report() const {
+     char b[256];
+--- a/engine/src/q4lite/q4_serve.hpp
++++ b/engine/src/q4lite/q4_serve.hpp
+@@ -86,6 +86,56 @@
+     fflush(o);
+ }
+ 
++// Pinned host blobs make the KV copies DMA instead of a second bounce buffer.
++struct Pinned {
++    uint8_t* p = nullptr;
++    size_t n = 0;
++    Pinned() = default;
++    explicit Pinned(size_t bytes) {
++        if (bytes && cudaHostAlloc(reinterpret_cast<void**>(&p), bytes, cudaHostAllocDefault) == cudaSuccess) n = bytes;
++        else { (void)cudaGetLastError(); if (p) cudaFreeHost(p); p = nullptr; n = 0; }
++    }
++    ~Pinned() { if (p) cudaFreeHost(p); }
++    Pinned(Pinned&& o) noexcept : p(o.p), n(o.n) { o.p = nullptr; o.n = 0; }
++    Pinned& operator=(Pinned&& o) noexcept {
++        if (this != &o) { if (p) cudaFreeHost(p); p = o.p; n = o.n; o.p = nullptr; o.n = 0; }
++        return *this;
++    }
++    Pinned(const Pinned&) = delete;
++    Pinned& operator=(const Pinned&) = delete;
++};
++struct Snap { int pos = 0; Pinned b; Pinned mtp; };
++struct Parked {
++    std::vector<int> tok;
++    int kv_pos = 0;
++    Pinned kv, mtp;
++    std::vector<Snap> snaps;
++    uint64_t stamp = 0;
++    size_t bytes() const { size_t b = kv.n + mtp.n; for (const Snap& x : snaps) b += x.b.n + x.mtp.n; return b; }
++};
++inline int env_or(const char* k, int d) { const char* v = std::getenv(k); return v ? std::atoi(v) : d; }
++inline int lcp(const std::vector<int>& a, const std::vector<int>& b) {
++    const size_t m = std::min(a.size(), b.size());
++    size_t i = 0;
++    while (i < m && a[i] == b[i]) ++i;
++    return static_cast<int>(i);
++}
++inline uint64_t serve_mem_available_bytes() {
++    uint64_t r = 0;
++    if (FILE* f = std::fopen("/proc/meminfo", "r")) {
++        char line[256];
++        unsigned long long kb = 0;
++        while (std::fgets(line, sizeof line, f)) if (std::sscanf(line, "MemAvailable: %llu kB", &kb) == 1) break;
++        std::fclose(f);
++        r = kb * 1024ull;
++    }
++    return r;
++}
++inline bool serve_ram_room(size_t need, uint64_t floor_bytes) {
++    const uint64_t avail = serve_mem_available_bytes();
++    return avail >= floor_bytes && (uint64_t) need <= avail - floor_bytes;
++}
++
+ inline double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+ 
+ // stdin on its own thread: STOP is seen while a request runs
+@@ -378,6 +428,101 @@
+     int fed = 0;               // positions of tok whose KV / state is resident (== E.pos() when valid)
+     std::vector<float> lg;
+     std::vector<int> cnt;
++
++    // ---- conversation cache.  The budget is a cap, not a reservation: every
++    // allocation also leaves STRATA_Q4_CONV_MIN_FREE_MIB of physical RAM free.
++    const uint64_t cc_budget = static_cast<uint64_t>(std::max(0, env_or("STRATA_Q4_CONV_CACHE_MIB", 16384))) << 20;
++    const uint64_t cc_floor = static_cast<uint64_t>(std::max(0, env_or("STRATA_Q4_CONV_MIN_FREE_MIB", 2560))) << 20;
++    const int cc_every = std::max(256, env_or("STRATA_Q4_CKPT_EVERY", 4096));
++    const int cc_min = std::max(16, env_or("STRATA_Q4_CONV_MIN", 1024));
++    const int cc_slots = std::max(0, env_or("STRATA_Q4_CONV_SLOTS", 4));
++    bool cc_on = cc_budget > 0 && cfg.loop_passes < 2 && cfg.slots == 1 && E.slots() == 1 && E.snap_bytes() > 0;
++    std::vector<Snap> rs;
++    std::vector<Parked> parked;
++    uint64_t cc_tick = 0;
++    auto cc_used = [&]() {
++        size_t b = 0;
++        for (const Snap& x : rs) b += x.b.n + x.mtp.n;
++        for (const Parked& P : parked) b += P.bytes();
++        return static_cast<uint64_t>(b);
++    };
++    auto cc_log = [&](const char* what, int tokens, uint64_t bytes) {
++        std::fprintf(stderr, "strata serve: conversation cache: %s %d tokens (%.0f MiB) parked=%zu bytes=%llu\n",
++                     what, tokens, bytes / 1048576.0, parked.size(), static_cast<unsigned long long>(cc_used()));
++    };
++    auto cc_room = [&](uint64_t need) -> bool {
++        (void)cudaStreamSynchronize(E.stream());
++        while (cc_used() + need > cc_budget) {
++            size_t lru = parked.size();
++            for (size_t i = 0; i < parked.size(); ++i) {
++                if (parked[i].stamp == ~0ull) continue;   // protected while a restore is in flight
++                if (lru == parked.size() || parked[i].stamp < parked[lru].stamp) lru = i;
++            }
++            if (lru == parked.size()) break;
++            std::fprintf(stderr, "strata serve: conversation cache: dropped 1 superseded conversation of %d tokens parked=%zu\n", parked[lru].kv_pos, parked.size() - 1);
++            parked.erase(parked.begin() + static_cast<long>(lru));
++        }
++        while (cc_used() + need > cc_budget && rs.size() > 2) rs.erase(rs.begin() + 1);
++        return cc_used() + need <= cc_budget && serve_ram_room(static_cast<size_t>(need), cc_floor);
++    };
++    auto cc_snap = [&]() {
++        const int at = E.pos();
++        const size_t need = E.snap_bytes();
++        if (!need) return;
++        const size_t mn = cfg.mtp ? cfg.mtp->state_bytes(at, false) : 0;
++        if (cfg.mtp && !mn) { std::fprintf(stderr, "strata serve: conversation cache: drafter snapshot layout is unsupported at %d\n", at); return; }
++        (void)cudaStreamSynchronize(E.stream());
++        while (!rs.empty() && rs.back().pos >= at) rs.pop_back();
++        if (!cc_room(need + mn)) { std::fprintf(stderr, "strata serve: conversation cache: skip snapshot at %d (no room)\n", at); return; }
++        Snap sn;
++        sn.pos = at;
++        sn.b = Pinned(need);
++        if (mn) sn.mtp = Pinned(mn);
++        std::string e2;
++        if (!sn.b.p || (mn && !sn.mtp.p)) { std::fprintf(stderr, "strata serve: conversation cache: pinned allocation failed; skip snapshot\n"); return; }
++        if (!E.snap_save(sn.b.p, e2) || (mn && !cfg.mtp->state_io(at, sn.mtp.p, true, false, e2))) { std::fprintf(stderr, "q4 cache: snapshot at %d failed: %s\n", at, e2.c_str()); return; }
++        rs.push_back(std::move(sn));
++    };
++    auto cc_park = [&]() -> bool {
++        if (rs.empty() || rs.back().pos < cc_min || cc_slots == 0) return false;
++        const int R = rs.back().pos;
++        const size_t kvb = E.kv_bytes(R), mb = cfg.mtp ? cfg.mtp->kv_bytes(R) : 0;
++        if (!kvb || (cfg.mtp && !mb)) return false;
++        if (!cc_room(kvb + mb)) { std::fprintf(stderr, "strata serve: conversation cache: skip parking %d tokens (no room)\n", R); return false; }
++        if (rs.empty() || rs.back().pos != R) return false;   // room-making thinned the snapshot we were going to park
++        Parked P;
++        P.kv = Pinned(kvb);
++        if (mb) P.mtp = Pinned(mb);
++        std::string e2;
++        const bool ok = P.kv.p && (!mb || P.mtp.p) && E.kv_save(R, P.kv.p, e2) && (!mb || cfg.mtp->kv_io(R, P.mtp.p, true, e2));
++        if (!ok) { std::fprintf(stderr, "strata serve: conversation cache: park failed: %s\n", e2.c_str()); return false; }
++        P.snaps = std::move(rs);
++        rs.clear();
++        P.tok.assign(tok.begin(), tok.begin() + std::min<size_t>(tok.size(), static_cast<size_t>(R)));
++        P.kv_pos = R;
++        P.stamp = ++cc_tick;
++        parked.push_back(std::move(P));
++        while (static_cast<int>(parked.size()) > cc_slots) {
++            size_t lru = parked.size();
++            for (size_t i = 0; i < parked.size(); ++i) {
++                if (parked[i].stamp == ~0ull) continue;
++                if (lru == parked.size() || parked[i].stamp < parked[lru].stamp) lru = i;
++            }
++            if (lru == parked.size()) break;
++            parked.erase(parked.begin() + static_cast<long>(lru));
++        }
++        cc_log("parked", R, kvb + mb);
++        return true;
++    };
++    auto cc_load_snap = [&](const Snap& x, int& p_loaded, std::string& e2) {
++        int loaded = 0;
++        if (!E.snap_load(x.b.p, loaded, e2)) return false;
++        if (cfg.mtp && (!x.mtp.p || !cfg.mtp->state_io(x.pos, x.mtp.p, false, false, e2))) return false;
++        p_loaded = loaded;
++        return loaded == x.pos;
++    };
++    if (cc_budget > 0) std::fprintf(stderr, "strata serve: conversation cache: %s, budget %.0f MiB, free-RAM floor %.0f MiB, snapshot every %d tokens, %d parked slots\n",
++                                    cc_on ? "on" : "unavailable", cc_budget / 1048576.0, cc_floor / 1048576.0, cc_every, cc_slots);
+     if (spec && cfg.lookup.enabled()) {
+         spec->set_lookup(cfg.lookup, static_cast<size_t>(max_ctx) + 4096);
+         std::string werr;
+@@ -420,23 +565,98 @@
+         const int limit = std::min(q.max_new, std::max(0, room));
+         const double t_req = now_s();
+         // ---- the M-RoPE table: a picture request has its own; the first text request after one puts the identity back and starts from an empty context (the resident cells were rotated by the picture's positions)
+-        { bool mf = false; if (mm_table_for(E, mm_req, mp, mm_dirty, err, mf)) { tok.clear(); fed = 0; } if (mf) { proto("ERR image: %s", err.c_str()); return 1; } }
+-        // ---- prefix reuse
++        { bool mf = false; if (mm_table_for(E, mm_req, mp, mm_dirty, err, mf)) { tok.clear(); fed = 0; rs.clear(); parked.clear(); } if (mf) { proto("ERR image: %s", err.c_str()); return 1; } }
++        // ---- prefix reuse and the host-RAM conversation cache
+         int common = 0;
+         {
+             const int m = std::min<int>(static_cast<int>(tok.size()), T0);
+             while (common < m && tok[common] == q.ids[common]) ++common;
+         }
+         int start = 0;
+-        if (!mm_req && fed > 0 && E.pos() == fed && common >= fed && fed < T0) start = fed;   // the resident state is a prefix of this prompt (never for a picture request)
++        if (!mm_req && fed > 0 && E.pos() == fed && common >= fed && fed < T0) start = fed;   // the resident state is a prefix of this prompt
+         if (start > 0 && bypass != res_bypass) start = 0;
++        bool cc_restored = false;
++        if (cc_on && !mm_req && start == 0) {
++            const int lim = std::min(common, T0 - 1);
++            int bpos = 0;
++            for (const Snap& x : rs) if (x.pos <= lim && x.pos > bpos) bpos = x.pos;
++            if (bypass != res_bypass) bpos = 0;
++            int cpos = 0, ci = -1;
++            for (size_t i = 0; i < parked.size(); ++i) {
++                const int li = std::min(lcp(parked[i].tok, q.ids), T0 - 1);
++                for (const Snap& x : parked[i].snaps)
++                    if (x.pos <= li && x.pos <= parked[i].kv_pos && x.pos > cpos) { cpos = x.pos; ci = static_cast<int>(i); }
++            }
++            std::string e2;
++            if (bpos > 0 && bpos >= cpos) {
++                // Rewind the resident branch.  Park its newer KV first when
++                // there is one; otherwise the live KV already covers bpos.
++                const int R = rs.empty() ? 0 : rs.back().pos;
++                int p_loaded = 0;
++                if (R >= bpos + cc_min && cc_park()) {
++                    for (const Snap& x : parked.back().snaps)
++                        if (x.pos == bpos && cc_load_snap(x, p_loaded, e2)) break;
++                } else {
++                    for (const Snap& x : rs) if (x.pos == bpos && cc_load_snap(x, p_loaded, e2)) break;
++                    while (!rs.empty() && rs.back().pos > bpos) rs.pop_back();
++                }
++                if (p_loaded == bpos) {
++                    start = bpos;
++                    cc_restored = true;
++                    if (rs.empty()) cc_snap();
++                    std::fprintf(stderr, "q4 cache: restored resident snapshot %d (common %d of %d)\n", bpos, common, T0);
++                }
++            } else if (cpos > 0 && ci >= 0) {
++                // A parked conversation is the source.  Protect it while the
++                // outgoing resident is parked, then load its KV and snapshot.
++                const bool whole = cpos == parked[static_cast<size_t>(ci)].snaps.back().pos;
++                parked[static_cast<size_t>(ci)].stamp = ~0ull;
++                const bool can_park = fed == 0 || cc_park();
++                size_t k = parked.size();
++                if (can_park) {
++                    for (size_t i = 0; i < parked.size(); ++i) if (parked[i].stamp == ~0ull) { k = i; break; }
++                }
++                uint64_t restored_bytes = 0;
++                if (k < parked.size()) {
++                    Parked& P = parked[k];
++                    P.stamp = ++cc_tick;
++                    restored_bytes = P.kv.n + P.mtp.n;
++                    int p_loaded = 0;
++                    bool ok = E.kv_load(P.kv_pos, P.kv.p, e2) && (!cfg.mtp || !P.mtp.p || cfg.mtp->kv_io(P.kv_pos, P.mtp.p, false, e2));
++                    if (ok) {
++                        ok = false;
++                        for (const Snap& x : P.snaps) if (x.pos == cpos && cc_load_snap(x, p_loaded, e2)) { ok = true; break; }
++                    }
++                    if (ok) {
++                        start = cpos;
++                        cc_restored = true;
++                        rs.clear();
++                        if (whole) {
++                            for (Snap& x : P.snaps) if (x.pos <= cpos) rs.push_back(std::move(x));
++                            parked.erase(parked.begin() + static_cast<long>(k));
++                        } else cc_snap();   // a fork leaves the parked original intact
++                        cc_log("restored", cpos, restored_bytes);
++                    } else std::fprintf(stderr, "q4 cache: restore failed: %s; reading from the start\n", e2.c_str());
++                }
++                for (Parked& P : parked) if (P.stamp == ~0ull) P.stamp = ++cc_tick;
++            } else if (fed > 0) {
++                cc_park();   // a different conversation: set the resident one aside
++                rs.clear();
++            }
++        }
+         if (start == 0) {
+             E.reset();
+             if (df2_dev) df2_dev->reset(E.stream());
+             if (df2_run) df2_run->reset_suffix(E.stream());
+             fed = 0;
++            rs.clear();
++        } else if (cc_restored) {
++            fed = start;
++            if (df2_run) {
++                df2_run->reset_suffix(E.stream());
++                df2_run->ingest_suffix_host(q.ids.data(), start, E.stream());
++            }
+         } else if (df2_run) {
+-            // Re-sync rolling GPU suffix index to the exact reused prefix [0 .. start)
+             df2_run->reset_suffix(E.stream());
+             df2_run->ingest_suffix_host(q.ids.data(), start, E.stream());
+         }
+@@ -456,10 +676,25 @@
+         bool cancelled = false;
+         int last_off = 0, last_n = 0;   // the last prefill chunk: the drafter's rows need it once the first token is known
+         lg.clear();
++        const bool cc_take = cc_on && !mm_req && T0 - 1 >= cc_min;
++        auto next_n = [&](int d) {
++            int n = std::min(cfg.chunk, T0 - d);
++            if (cc_take) {
++                // Leave the final prompt token for spec->start().  The drafter
++                // needs that token only after the first generated token exists.
++                if (d < T0 - 1 && d + n > T0 - 1) n = T0 - 1 - d;
++                const int next_snapshot = (d / cc_every + 1) * cc_every;
++                if (next_snapshot < T0 - 1 && d + n > next_snapshot) n = next_snapshot - d;
++            }
++            return n;
++        };
+         while (done < T0) {
+-            const int n = std::min(cfg.chunk, T0 - done);
++            const int n = next_n(done);
+             const bool last = done + n >= T0;
+-            if (!last) E.hint_next(q.ids.data() + done + n, std::min(cfg.chunk, T0 - done - n));   // the engine gathers the next chunk's PLE rows while the GPU runs this one
++            if (!last) {
++                const int at = done + n;
++                E.hint_next(q.ids.data() + at, std::min(next_n(at), T0 - at));   // the engine gathers the next chunk's PLE rows while the GPU runs this one
++            }
+             if (mm_req) chunk_rows(E, mp, done, n, crow);   // the picture rows of this chunk replace the token embeddings
+             if (!E.forward(q.ids.data() + done, n, last ? 1 : 0, (last && !dev_pick) ? &lg : nullptr, err, (last && dev_pick) ? &dev_tok : nullptr)) {
+                 proto("ERR forward: %s", err.c_str());
+@@ -481,6 +716,7 @@
+             }
+             done += n;
+             fed = done;
++            if (cc_take && !last && done >= cc_min && (done == T0 - 1 || done % cc_every == 0)) cc_snap();
+             const double ms = (now_s() - t0) * 1000.0;
+             proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
+             if (!last && in.stop.load()) { cancelled = true; break; }
+@@ -618,6 +854,7 @@
+         if (std::string(finish) == "nonfinite") {
+             tok.clear();
+             fed = 0;
++            rs.clear();
+             E.reset();
+             if (spec) spec->reset();
+             if (df2_dev) df2_dev->reset(E.stream());

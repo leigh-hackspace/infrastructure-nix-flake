@@ -391,6 +391,12 @@
         qwen4_mtp = "${pack.packDir}/${pack.mtpFile}";
         qwen4_mtp_mode = "off";
         env.CUDA_VISIBLE_DEVICES = "0";
+        # The q4-lite engine reads these itself.  Keep the same admission shape as
+        # strata.nix: a bounded host-RAM cache, four parked slots, and a 1 GiB floor.
+        env.STRATA_Q4_CONV_CACHE_MIB = "4096";
+        env.STRATA_Q4_CONV_MIN_FREE_MIB = "1024";
+        env.STRATA_Q4_CONV_MIN = "4096";
+        env.STRATA_Q4_CONV_SLOTS = "4";
         # `--parallel` is NOT passed: `STRATA_BUILD_FLAG_READY["parallel"]` is False at this pin,
         # so the engine would reject it with exit 2, and upstream's own rule puts this card at
         # "Compact 12 GB: 1-3" slots anyway.
