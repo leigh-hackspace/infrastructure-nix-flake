@@ -19,7 +19,7 @@
 #
 # ## What the menu carries today (2026-12-20), and where the rest is
 #
-# Four rows since 2026-12-27: the services2 IK performance row, Muse Glimmer, and the same Q2_0 pack on services2 and services3. The pair still illustrates why the key is `<box>/<pack>`: one pack id, one engine, one model, two cards, and a bare name is a 404 naming both.
+# Four rows since 2026-12-29: the services2 Unsloth UD-IQ2_XS performance row, Muse Glimmer, and the same Q2_0 pack on services2 and services3. The pair still illustrates why the key is `<box>/<pack>`: one pack id, one engine, one model, two cards, and a bare name is a 404 naming both.
 #
 # The rows that came off on 2026-12-20 were `services2/qwen4-35b-a3b-balanced`, `services2/qwen4-35b-a3b-ik-iq4_xs` and `aibox/qwen3.8-flash-next-iq2xs`. The IK row is back as the services2 boot pack. A row is added to both `order` and `combos`, because `common/check-llm-plans.nix` refuses an `order` that omits a `combos` key. Their earlier full text is `git show cea5c8a -- common/llm-plans.nix`.
 #
@@ -74,7 +74,7 @@ let
   # this list to choose.
   order = [
     "services2/muse-glimmer-1.5-30b"
-    "services2/qwen4-35b-a3b-ik-iq4_xs"
+    "services2/qwen4-35b-a3b-unsloth-ud-iq2_xs"
     # The same pack id on the other card, listed next to its twin so the pair is visible on the
     # page: a bare `qwen3.8-flash-next-q2_0` is a 404 naming both boxes, and `<box>/<pack>` is
     # the only way to name one — the collision `docs/llm-hub.md` §8 is built on.
@@ -95,21 +95,22 @@ let
     # tok/s against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
     # want the whole iGPU and most of its 59 GiB of RAM (2026-12-05, `machines/aibox/STRATA.md`).
 
-    # **The services2 IK performance row.** This is the boot pack and the fastest viable
+    # **The services2 Unsloth performance row.** This is the boot pack and the fastest viable
     # single-card arm: `-ncmoe 36`, q4_0 K/V, a 5120 MiB `classlru` expert cache, CUDA
     # offload batch 16 and the no-pinned fallback. The MTP drafter is off. `llama-bench`
-    # measured 59.6 tok/s decode at 131072 on services2's RTX 3060; 262144 was not viable.
-    "services2/qwen4-35b-a3b-ik-iq4_xs" = {
+    # measured 871.88 tok/s prefill at 131000 tokens and 58.37 tok/s decode at 131072 on
+    # services2's RTX 3060 on 2026-12-29.
+    "services2/qwen4-35b-a3b-unsloth-ud-iq2_xs" = {
       box = "services2";
-      pack = "qwen4-35b-a3b-ik-iq4_xs";
-      title = "Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) on the RTX 3060 — the 131K performance row";
-      note = "ik_llama.cpp 294604f, UD-IQ4_XS across two shards, 36 MoE layers on the host, q4_0 K/V, a 5120 MiB classlru expert cache and CUDA offload batch 16. The MTP drafter is off. The 30 GiB box uses `GGML_CUDA_NO_PINNED=1`; this arm measured 59.6 tok/s at 131072. The earlier MTP arm and the 262144 arms were slower or would not load. `machines/services2/llm-node.nix` owns the argv.";
+      pack = "qwen4-35b-a3b-unsloth-ud-iq2_xs";
+      title = "Qwen4-35B-A3B (Unsloth UD-IQ2_XS, ik_llama.cpp) on the RTX 3060 — the 131K performance row";
+      note = "Unsloth Dynamic v3.5 UD-IQ2_XS across two shards, 36 MoE layers on the host, q4_0 K/V, a 5120 MiB classlru expert cache and CUDA offload batch 16. The MTP drafter is off. The 30 GiB box uses `GGML_CUDA_NO_PINNED=1`. `machines/services2/llm-node.nix` owns the argv.";
       switchable = true;
       via = "strata-services2.int.leighhack.org";
       loadMs = 60000;
-      params = "35B params total, ~3B active per token; UD-IQ4_XS GGUF, 30 GB across two shards; 36 MoE layers on the host";
-      speed = "59.6 tok/s decode at 131072 with the no-pinned fallback";
-      speedSource = "services2 llama-bench, 2026-12-27; no MTP, -ncmoe 36, 5120 MiB classlru cache, q4_0 K/V";
+      params = "35B params total, ~3B active per token; Unsloth Dynamic v3.5 UD-IQ2_XS GGUF, 24.0 GB across two shards; 36 MoE layers on the host";
+      speed = "871.88 tok/s prefill at 131000 tokens; 58.37 tok/s decode at 131072";
+      speedSource = "services2 llama-bench, 2026-12-29; Unsloth Dynamic v3.5 UD-IQ2_XS, -ncmoe 36, 5120 MiB classlru cache, q4_0 K/V";
     };
 
     # **Muse Glimmer on the fast agentic card.** Betelgeuse's `agent + mix` profile is the

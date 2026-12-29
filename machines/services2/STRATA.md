@@ -1005,3 +1005,9 @@ The `-ncmoe 40` arm with an 8192 MiB cache measured 62.9 tok/s in `llama-bench`,
 ## q4-lite conversation cache (2026-12-28)
 
 The pinned engine now carries the upstream #8097 conversation-cache port. `strata-q4lite-conversation-cache.patch` saves and restores the GDN, convolution, PLE and attention state, and parks target and drafter KV in pinned host RAM. `llm-node.nix` sets a 4096 MiB cache budget, a 1024 MiB free-RAM floor, a 4096-token minimum and four slots. The direct A → B → A test resumed at 4999 tokens and read one token; the MTP test resumed at 4199 tokens and read one token. The deployed Balanced service answered the same probe with `cached_tokens: 6021` on the third request and logged `parked` and `restored`. The Python `/metrics` cache row still describes only the serve layer, not these engine variables. Re-verify with `grep -a 'conversation cache' /var/lib/llm-node/qwen4-balanced.log`.
+
+## Unsloth Dynamic v3.5 UD-IQ2_XS (2026-12-29)
+
+The new Unsloth GGUF pair is at `/home/leigh-admin/Models/Qwen4-35B-A3B-Unsloth/UD-IQ2_XS`. The boot row is `qwen4-35b-a3b-unsloth-ud-iq2_xs`, served by `ik_llama.cpp` with `-ncmoe 36`, q4_0 K/V, a 5120 MiB `classlru` cache and `GGML_CUDA_NO_PINNED=1`.
+
+`llama-bench` measured **871.88 tok/s** for a 131000-token prompt and **58.37 tok/s** for 32 generated tokens at `-c 131072`. `/v1/models` reported `max_model_len: 131072`. The row is text-only; no `mmproj` is passed.

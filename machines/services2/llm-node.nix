@@ -97,7 +97,7 @@
   ink = P."inkling-2-mini";
   # q4b = P."qwen4-35b-a3b-balanced";
   q20 = P."qwen3.8-flash-next-q2_0";
-  ik = P."qwen4-35b-a3b-ik-iq4_xs";
+  ik = P."qwen4-35b-a3b-unsloth-ud-iq2_xs";
   muse = P."muse-glimmer-1.5-30b";
 
   # The pinned Betelgeuse release, packaged from the release archive rather than a
@@ -640,8 +640,8 @@
     }
     */
     {
-      id = "qwen4-35b-a3b-ik-iq4_xs";
-      # The 131K Qwen4 boot row: `ik_llama.cpp` on the UD-IQ4_XS GGUF pair, not the
+      id = "qwen4-35b-a3b-unsloth-ud-iq2_xs";
+      # The 131K Qwen4 boot row: `ik_llama.cpp` on the Unsloth UD-IQ2_XS GGUF pair, not the
       # Strata engine. The viable arm puts 36 MoE layers on the host, uses q4_0 K/V,
       # keeps a 5120 MiB `classlru` expert cache in VRAM and sets the CUDA offload batch
       # to 16. The MTP drafter is off; its earlier arm was slower on this card. `-m` names
@@ -655,7 +655,7 @@
         "-m"
         "${ik.packDir}/${ik.packFile}"
         "--alias"
-        "qwen4-35b-a3b-ik-iq4_xs"
+        "qwen4-35b-a3b-unsloth-ud-iq2_xs"
         "-ngl"
         "99"
         "-ncmoe"
@@ -693,7 +693,7 @@
         CUDA_VISIBLE_DEVICES = "0";
         # The 30 GiB box cannot prefault the 27.30 GiB pinned host buffer inside
         # the unit's 26 GiB memory limit. The engine's own fallback avoids that
-        # allocation; this 131K arm measured 59.6 tok/s with it.
+        # allocation; this 131K arm measured 58.37 tok/s with it.
         GGML_CUDA_NO_PINNED = "1";
       };
       # `loadMs` is the measured cold cost, and `ensure` honoured it: the switch from

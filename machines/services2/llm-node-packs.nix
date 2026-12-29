@@ -26,14 +26,14 @@
 # `./llm-node.nix` supplies the commands.
 {
   # Menu order is the order a person reads the page in; the join is by id, never by order.
-  # `qwen4-35b-a3b-ik-iq4_xs` is the boot pack: the measured 131K performance row with
-  # `-ncmoe 36`, q4_0 K/V and a 5120 MiB `classlru` expert cache. Muse Glimmer remains
-  # switchable by id. The Balanced Strata row is commented out; the IK row is the Qwen4 pack.
+  # `qwen4-35b-a3b-unsloth-ud-iq2_xs` is the boot pack: the new Unsloth Dynamic v3.5
+  # UD-IQ2_XS 131K performance row with `-ncmoe 36`, q4_0 K/V and a 5120 MiB `classlru`
+  # expert cache. Muse Glimmer remains switchable by id. The Balanced Strata row is commented out.
   order = [
     "muse-glimmer-1.5-30b"
     "qwen3.8-flash-next-q2_0"
     # "qwen4-35b-a3b-balanced"
-    "qwen4-35b-a3b-ik-iq4_xs"
+    "qwen4-35b-a3b-unsloth-ud-iq2_xs"
     "qwen3.8-flash-next-coder-iq1m"
     "inkling-2-mini"
   ];
@@ -113,36 +113,21 @@
     };
     */
 
-    # **Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) — the 131K performance row.** The engine is
+    # **Qwen4-35B-A3B (Unsloth Dynamic v3.5 UD-IQ2_XS) — the 131K performance row.** The engine is
     # `ik_llama.cpp` at 294604f, built by `./ik-llama-package.nix` for sm_86 / CUDA 13.0,
     # not the Strata engine. The boot arm is `-ncmoe 36`, q4_0 K/V, flash attention, a
     # 5120 MiB `classlru` expert cache and `-cuda offload-batch-size=16`. The MTP drafter
     # is off in this arm. The no-pinned fallback is required on this 30 GiB box, whose
-    # unit limit is 26 GiB. Its `llama-bench` decode was 59.6 tok/s at 131072. The n-gram table (shard 2) is
-    # a property of the model, not of the quant: the repo publishes the identical 10.73 GiB
-    # object (`sha256Shard2` below equals the UD-IQ2_XS pin it replaces), so the swap
-    # hard-linked the existing shard 2 and downloaded only shard 1 (`./STRATA.md`).
-    # `-ctv turbo4` is a mainline cache type and is **invalid** here. The `mmproj` is pinned
-    # on disk but not on the argv: no vision arm has been loaded on this row, so `--mmproj`
-    # is not passed and the row reports text (`./STRATA.md`).
-    "qwen4-35b-a3b-ik-iq4_xs" = {
-      title = "Qwen4-35B-A3B (ik_llama.cpp, UD-IQ4_XS) — the 131K performance row";
+    # unit limit is 26 GiB. `llama-bench` measured 871.88 tok/s prefill at 131000 tokens
+    # and 58.37 tok/s decode at 131072 on 2026-12-29. The row is text-only: no `mmproj`
+    # is passed and the row reports text.
+    "qwen4-35b-a3b-unsloth-ud-iq2_xs" = {
+      title = "Qwen4-35B-A3B (Unsloth UD-IQ2_XS, ik_llama.cpp) — the 131K performance row";
       default = true;
       loadMs = 60000;
-      log = "/var/lib/llm-node/qwen4-ik.log";
-      packDir = "/home/leigh-admin/Models/Qwen4-35B-A3B-ik";
-      packFile = "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf";
-      mmprojFile = "mmproj-F16.gguf";
-      mtpFile = "mtp-Qwen4-35B-A3B-Q8_0.gguf";
-      # Published LFS digests from the repo, read 2026-12-17 (`CHECKSUMS-iq4xs.sha256`
-      # next to the files). Shard 2's digest is the value the UD-IQ2_XS row already
-      # pinned, which is what proves the hard link is the published byte; the drafter is
-      # pinned so a silently-replaced 1.9 GB file is a build failure rather than a quiet
-      # quality change.
-      sha256 = "sha256-msHW0gdlavRXVx96zQaJbwrxpxxAzRTqHJnSwdK9GDI=";
-      sha256Shard2 = "sha256-QZuThW55pvIzgWDZjTtrdQQsV3hq+SwwEEBbe4CNxLQ=";
-      sha256Mtp = "sha256-Ce57vtjrboEIxNXq2/s08k6JmnTrrmWmZ157DWYNfPY=";
-      sha256Mmproj = "sha256-OAXeSRQdJpXX05nsZ3Zrn52bX3sABQwfPnizeTvnesY=";
+      log = "/var/lib/llm-node/qwen4-unsloth-ik.log";
+      packDir = "/home/leigh-admin/Models/Qwen4-35B-A3B-Unsloth/UD-IQ2_XS";
+      packFile = "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf";
     };
 
     # **Muse Glimmer 1.5 30B — the fast agentic row.** Betelgeuse v0.10.1 serves the published
