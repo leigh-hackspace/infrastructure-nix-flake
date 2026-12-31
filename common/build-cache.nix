@@ -187,6 +187,19 @@
       hub_free_mb=$(timeout 60 ${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=5 \
         -o IdentitiesOnly=yes leigh-admin@${cfg.hub} 'df --output=avail -BM / | tail -1 | tr -dc 0-9' 2>/dev/null)
     fi
+    # An empty probe means the hub is not answering at all, and the copy below would then
+    # spend its whole timeout failing and hold the big lock for the duration. Measured
+    # 2026-12-31 with aibox down: every run held it ~22 minutes failing, 582 runs in twelve
+    # days, and every nix command on the box queued behind it — which reads as "evaluation
+    # is just slow". The header's promise (a box that cannot reach the hub loses the sharing
+    # and nothing else) needs the script to stop here, not at the copy. Trim the spool the
+    # way the copy-failure path does, so a hub that stays down does not grow it.
+    if [ "${lib.boolToString selfIsHub}" != "true" ] && [ -z "$hub_free_mb" ]; then
+      printf 'cache push: hub %s did not answer the free-space probe — not publishing\n' "${cfg.hub}"
+      tail -n ${toString spoolMax} ${spoolFile} > ${spoolFile}.new && mv ${spoolFile}.new ${spoolFile}
+      exit 0
+    fi
+
     if [ -n "$hub_free_mb" ] && [ "$hub_free_mb" -lt ${toString cfg.hubMinFreeMegabytes} ]; then
       printf 'cache push: hub has %sM free, under the %sM floor — not publishing\n' \
         "$hub_free_mb" "${toString cfg.hubMinFreeMegabytes}"
