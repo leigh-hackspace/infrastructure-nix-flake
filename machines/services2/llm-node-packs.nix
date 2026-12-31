@@ -8,9 +8,9 @@
 #
 # ## Why a file and not two
 #
-# `common/llm-plans.nix` states that the menu offers `services2/inkling-2-mini`; something
-# on the box has to state that it can actually load that pack, with which command, at what
-# cost. If those were written down twice, the menu could offer a pack the box refuses — which
+# `common/llm-plans.nix` states which packs the menu offers; something on the box has to
+# state that it can actually load each pack, with which command, at what cost. If those were
+# written down twice, the menu could offer a pack the box refuses — which
 # is the drift `docs/pi-agent-models.md` is about, in a new costume. So the box declares its
 # packs here, the router's table is checked **against** it, and the ids are the only part the
 # two share: the command line stays on the box, because it contains paths, a key file and
@@ -26,17 +26,14 @@
 # `./llm-node.nix` supplies the commands.
 {
   # Menu order is the order a person reads the page in; the join is by id, never by order.
-  # `qwen4-35b-a3b-unsloth-ud-iq2_xs` is the boot pack: the new Unsloth Dynamic v3.5
-  # UD-IQ2_XS 131K performance row with `-ncmoe 36`, q4_0 K/V and a 5120 MiB `classlru`
-  # expert cache. Muse Glimmer remains switchable by id. The Balanced Strata row is commented out.
+  # The GSQ-RCO pack is the boot pack. Muse Glimmer remains switchable by id. The Balanced
+  # Strata row is commented out.
   order = [
     "muse-glimmer-1.5-30b"
     "qwen3.8-flash-next-q2_0"
     # "qwen4-35b-a3b-balanced"
-    "qwen4-35b-a3b-unsloth-ud-iq2_xs"
     "qwen4-35b-a3b-gsq-rco-iq3_xxs"
     "qwen3.8-flash-next-coder-iq1m"
-    "inkling-2-mini"
   ];
 
   packs = {
@@ -114,13 +111,13 @@
     };
     */
 
-    # **Qwen4-35B-A3B GSQ-RCO IQ3_XXS — the fast GGUF row.** The prepared pack lives outside the
-    # store. The main CUDA engine uses `q4_lite` geometry, 131072 context, k8v4 KV and a three-token
-    # MTP window. Fresh serve-layer runs measured 119.30, 148.80, 127.04 and 140.43 tok/s. The
-    # answer key passed 9/9 twice. The Unsloth row remains the boot pack.
+    # **Qwen4-35B-A3B GSQ-RCO IQ3_XXS — the fast GGUF row and the boot pack.** The prepared pack
+    # lives outside the store. The main CUDA engine uses `q4_lite` geometry, 131072 context,
+    # k8v4 KV and a three-token MTP window. Fresh serve-layer runs measured 119.30, 148.80,
+    # 127.04 and 140.43 tok/s. The answer key passed 9/9 twice.
     "qwen4-35b-a3b-gsq-rco-iq3_xxs" = {
       title = "Qwen4-35B-A3B (GSQ-RCO IQ3_XXS) — the fast GGUF row";
-      default = false;
+      default = true;
       loadMs = 120000;
       log = "/var/lib/llm-node/qwen4-gsq-iq3_xxs.log";
       packDir = "/home/leigh-admin/Strata/gsq-iq3_xxs/pack";
@@ -130,23 +127,6 @@
       expertProfile = "/home/leigh-admin/Strata/gsq-iq3_xxs/expert-profile.bin";
       mtp = "/home/leigh-admin/Strata/gsq-iq3_xxs/mtp/rt";
       mtpDraftVocab = "/home/leigh-admin/Strata/gsq-iq3_xxs/mtp/draft_vocab.bin";
-    };
-
-    # **Qwen4-35B-A3B (Unsloth Dynamic v3.5 UD-IQ2_XS) — the 131K performance row.** The engine is
-    # `ik_llama.cpp` at 294604f, built by `./ik-llama-package.nix` for sm_86 / CUDA 13.0,
-    # not the Strata engine. The boot arm is `-ncmoe 36`, q4_0 K/V, flash attention, a
-    # 5120 MiB `classlru` expert cache and `-cuda offload-batch-size=16`. The MTP drafter
-    # is off in this arm. The no-pinned fallback is required on this 30 GiB box, whose
-    # unit limit is 26 GiB. `llama-bench` measured 871.88 tok/s prefill at 131000 tokens
-    # and 58.37 tok/s decode at 131072 on 2026-12-29. The row is text-only: no `mmproj`
-    # is passed and the row reports text.
-    "qwen4-35b-a3b-unsloth-ud-iq2_xs" = {
-      title = "Qwen4-35B-A3B (Unsloth UD-IQ2_XS, ik_llama.cpp) — the 131K performance row";
-      default = true;
-      loadMs = 60000;
-      log = "/var/lib/llm-node/qwen4-unsloth-ik.log";
-      packDir = "/home/leigh-admin/Models/Qwen4-35B-A3B-Unsloth/UD-IQ2_XS";
-      packFile = "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf";
     };
 
     # **Muse Glimmer 1.5 30B — the fast agentic row.** Betelgeuse v0.10.1 serves the published
@@ -266,30 +246,6 @@
     #
     # `sha256` values are the published `SHA256SUMS.txt` digests of the files as downloaded
     # 2026-12-06, so a silently-replaced 11 GB pack is a build failure, not a quiet quality
-    # change — the same rule `inkling-2-mini` above applies to its own file.
-
-    # Thinking Machines' Inkling 2 Mini, Strata's own SQ-10 pack: 26.4B looped MoE, all
-    # 3,072 experts in VRAM, 1.87 GB of trunk, ~1.8 s to load, 56–79 tok/s decode with the
-    # built-in DSpark drafter (measured 2026-11-30 on this card, `docs/llm-hub.md`).
-    #
-    # The pack file and its tokenizer live outside the store, like every other model here
-    # (`machines/services2/STRATA.md` is the argument: model data survives parking, GC and
-    # bumps because it was never in the path anything hashes). Its digest is pinned below so
-    # a silently-replaced 10 GB file is a build failure rather than a quiet quality change.
-    "inkling-2-mini" = {
-      title = "Inkling 2 Mini (SQ-10)";
-      default = false;
-      loadMs = 2000;
-      log = "/var/lib/llm-node/inkling.log";
-      packDir = "/home/leigh-admin/Models/Inkling-2-Mini-Strata";
-      packFile = "Inkling-2-Mini-SQ-10.strata";
-      # `sha256sum` of the file as downloaded from `strata-engine/Inkling-2-Mini-Strata`
-      # on 2026-11-30, which matches the repo's own SHA256SUMS.txt.
-      sha256 = "sha256-rJ1FqtA+STDb2dRvnF7OIrL3Wh2kWh5JvSTNVYsGWTQ=";
-      # The picture shard is optional: without it the same pack answers text, and the engine
-      # says so at start rather than failing.
-      visionFile = "Inkling-2-Mini-Vision.strata";
-      sha256Vision = "sha256-ZYnv9H+cILw6A9+pPUTfEL9PBKjMYu6KSk3VHSNvxnc=";
-    };
+    # change — the same rule the other packs above apply to their own files.
   };
 }

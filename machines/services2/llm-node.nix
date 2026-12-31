@@ -56,10 +56,10 @@
 # cannot prove it is there — and a load that fails on a missing 10 GB file is a slow,
 # confusing failure. Check with:
 #
-#   sha256sum /home/leigh-admin/Models/Inkling-2-Mini-Strata/Inkling-2-Mini-SQ-10.strata
-#     # must print the digest pinned in ./llm-node-packs.nix
+#   sha256sum /home/leigh-admin/Models/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-ngram-Q8_0.gguf
+#     # must match the pack's published digest
 #   sudo -u root /run/current-system/sw/bin/llm-node packs        # what this box offers
-#   sudo -u root /run/current-system/sw/bin/llm-node ensure inkling-2-mini
+#   sudo -u root /run/current-system/sw/bin/llm-node ensure qwen4-35b-a3b-gsq-rco-iq3_xxs
 #   curl -s -m 60 http://10.3.1.21:8080/v1/models                 # and what answers
 #
 # and hand the router nothing until the last two agree.
@@ -76,44 +76,15 @@
   ID = import ../../common/llm-hub-identity.nix;
   HOSTS = import ../../common/hosts.nix;
 
-  # The Inkling engine: the *same* package file services2's Coder engine is built from, with
-  # its own pinned input (`flakeInputs."strata-inkling"`, which the flake puts in every
-  # module's arguments) and the target list upstream needs to build at all. Both halves of
-  # the override are explained at `flake.nix`'s `packages.strata-inkling-cuda`, where the
-  # same derivation is exposed for building on its own — the `undefined reference to
-  # strata::kernels::cpu::expert_layout()` link failure of the unguarded `pinned_shared_test`
-  # is the reason the targets are named, and `strata`/`strata-device` must stay in the list
-  # because the install phase installs them unconditionally.
-  inklingPkg =
-    (pkgs.callPackage ./strata-package.nix {
-      src = flakeInputs."strata-inkling";
-    }).overrideAttrs
-    (final: prev: {
-      makeFlags = ["strata" "strata-device" "strata-inkling"];
-      postInstall = (prev.postInstall or "") + "\nfor b in strata-inkling; do f=$(find . -name \"$b\" -type f | head -1); if [ -n \"$f\" ]; then install -Dm755 \"$f\" \"$out/bin/$b\"; fi; done\n";
-    });
-
   P = PACKS.packs;
-  ink = P."inkling-2-mini";
   # q4b = P."qwen4-35b-a3b-balanced";
   q20 = P."qwen3.8-flash-next-q2_0";
-  ik = P."qwen4-35b-a3b-unsloth-ud-iq2_xs";
   muse = P."muse-glimmer-1.5-30b";
   gsq = P."qwen4-35b-a3b-gsq-rco-iq3_xxs";
 
   # The pinned Betelgeuse release, packaged from the release archive rather than a
   # moving source branch. Its model files stay in `./llm-node-packs.nix`.
   betelgeusePkg = pkgs.callPackage ./betelgeuse-package.nix {};
-
-  # The `ik_llama.cpp` engine for the 131K Qwen4 row: the flake's own pinned input
-  # built by `./ik-llama-package.nix`, exactly as `.#ik-llama-cuda` builds it at the top
-  # level — the same `pkgs` (services2's `cudaSupport = true` set), the same CUDA 13.0
-  # package set, so one derivation and one 36-minute build, not two. Read the package
-  # header for the arch pin and the linker flag before touching the input.
-  ikPkg = pkgs.callPackage ./ik-llama-package.nix {
-    src = flakeInputs.ik-llama;
-    cudaPackages = pkgs.cudaPackages_13_0;
-  };
 
   # The standalone Qwen4 host, on the CUDA backend — the build shape that makes
   # `STRATA_Q4_OPT` real (see ./strata-q4lite-package.nix's header for the gate and the 1-vs-0
@@ -141,84 +112,6 @@
   # written into a `pkgs.writeText` output by every row here — and the gate is
   # `infra.buildTimeSecrets`, not the path's mode.
   apiKeyFile = pkgs.writeText "llm-node-api-key" apiKey;
-
-  # The Inkling run config, in the shape `terminal/serve/server.py` reads — the same file
-  # shape `./strata.nix` renders for the Coder pack, and with the same `allowed_hosts`, since
-  # both engines take the card in turn and answer the *same* front-door name on the same
-  # port. `arch = "inkling2_loop"` is what selects the looped-MoE engine inside the server,
-  # and `model_name` is the pack's id from `./llm-node-packs.nix`: **not** a display name and
-  # not free. `common/llm-plans.nix` joins the menu to what an engine reports by matching the
-  # pack id against the reported model id, so renaming this string deletes a row from the
-  # menu while leaving the box perfectly healthy — the drift `docs/pi-agent-models.md` is
-  # about, in the one place this feature could still produce it.
-  inklingConfig = pkgs.writeText "llm-node-inkling.json" (
-    builtins.toJSON {
-      arch = "inkling2_loop";
-      exe = "${inklingPkg}/bin/strata-inkling";
-      args = [
-        "--native"
-        "${ink.packDir}/${ink.packFile}"
-        # 64K, not the 128K the pack asks for, and `k8v8` rather than the default fp16.
-        # On a 12 GiB card the auto host-KV offload left only ~6.6K tokens of KV resident
-        # and mapped 124K of context's KV into system RAM, which is the path upstream
-        # Niko1221/Strata#6789 reports as a decode collapse on this exact card and pack
-        # (6.0 -> 28-38 tok/s from these two flags). The pack does not get shorter; the
-        # conversation gets a budget, and the alternative is a card that spends its time
-        # shuttling KV over PCIe instead of generating.
-        "--max-context"
-        "65536"
-        "--kv"
-        "k8v8"
-        # Two slots. With one, any side request (a title, a summary, another tab) replaces
-        # the parked conversation and the next turn re-reads the whole history — upstream
-        # #7083 and `docs/BATCHING.md` say the same thing, and `/props` on this engine
-        # reported `total_slots: 1` until now. Costs ~164 MiB of VRAM per upstream.
-        "--parallel"
-        "2"
-        "--draft"
-        "auto"
-        # Measured on this card 2026-11-30: 41.1 tok/s with no drafter, 56.2 with DSpark,
-        # 78.9 with DSpark and `--turbo-max`. DSpark is selected by the environment, not by
-        # `--draft` alone (see `env` below), which is why both are here.
-        "--turbo-max"
-        # Pictures, when the shard is beside the pack: measured 2026-11-30 on this card with
-        # the reader on the CPU (upstream's own rule gives the CPU reader every card under
-        # 24 GiB — the GPU reader would keep 1–1.4 GiB the experts are using), 5.0 s for a
-        # 224×224 picture end to end, correct answer. Drop the two flags if the file is not
-        # there; the engine then serves text and says so at start.
-        "--vision"
-        "${ink.packDir}/${ink.visionFile}"
-        "--vision-reader"
-        "cpu"
-      ];
-      # The server counts slots from these args (`--batch|--slots|--parallel`), so the
-      # config has to agree with them rather than be the place that wishes it.
-      parallel = 2;
-      cwd = "${ink.packDir}";
-      tokenizer = "${ink.packDir}";
-      model_name = "inkling-2-mini";
-      log = ink.log;
-      allowed_hosts = [
-        "10.3.1.21"
-        "services2"
-        "services2.int.leighhack.org"
-        "strata-services2.int.leighhack.org"
-      ];
-      api_key = apiKey;
-      # The driver's `libcuda.so.1`, which NixOS exposes here and the CUDA runtime looks for
-      # on `LD_LIBRARY_PATH` — the same line and the same reason as `./strata.nix`.
-      lib_dirs = ["/run/opengl-driver/lib"];
-      env.CUDA_VISIBLE_DEVICES = "0";
-      # Not flags: this engine reads them from the environment.
-      #   STRATA_INK_DRAFTER      selects the DSpark drafter (`--draft auto` does not pick it,
-      #                           which is why the 41 tok/s we measured had no drafter in it).
-      #   STRATA_INKLING_SHARED_PREFIX  the prompt-checkpoint reuse for a *new* request that
-      #                           shares a prefix with an earlier one (upstream #6764); off by
-      #                           default, and without it only an exact continuation is reused.
-      env.STRATA_INK_DRAFTER = "dspark";
-      env.STRATA_INKLING_SHARED_PREFIX = "1";
-    }
-  );
 
   # The serve layer for the Qwen4 pack. **`strata-server` does not exist in
   # ./strata-q4lite-package.nix** — that derivation installs only `bin/strata-q4-lite`, exactly
@@ -656,73 +549,6 @@
     }
     */
     {
-      id = "qwen4-35b-a3b-unsloth-ud-iq2_xs";
-      # The 131K Qwen4 boot row: `ik_llama.cpp` on the Unsloth UD-IQ2_XS GGUF pair, not the
-      # Strata engine. The viable arm puts 36 MoE layers on the host, uses q4_0 K/V,
-      # keeps a 5120 MiB `classlru` expert cache in VRAM and sets the CUDA offload batch
-      # to 16. The MTP drafter is off; its earlier arm was slower on this card. `-m` names
-      # shard 1 and the engine's split-file reader loads shard 2 from the same `packDir`.
-      # `--alias` sets the `/v1/models` id to the pack id, which is what `plan.rs` joins on.
-      # `--jinja` uses the GGUF's embedded template; `-ctx-ckpt-i 2048` is the checkpoint
-      # interval for the rewind path; `--metrics` is on. `-ctv turbo4` is **invalid on this
-      # fork** — the cache types are `q8_0`/`q4_0`/`q8_KV`-family only (`STRATA.md`).
-      argv = [
-        "${ikPkg}/bin/llama-server"
-        "-m"
-        "${ik.packDir}/${ik.packFile}"
-        "--alias"
-        "qwen4-35b-a3b-unsloth-ud-iq2_xs"
-        "-ngl"
-        "99"
-        "-ncmoe"
-        "36"
-        "-c"
-        "131072"
-        "-ctk"
-        "q4_0"
-        "-ctv"
-        "q4_0"
-        "-fa"
-        "1"
-        "--moe-cache-mib"
-        "5120"
-        "--moe-cache-policy"
-        "classlru"
-        "-cuda"
-        "offload-batch-size=16"
-        "--api-key-file"
-        "${apiKeyFile}"
-        "--jinja"
-        "-ctx-ckpt-i"
-        "2048"
-        "--metrics"
-        "--host"
-        "${HOSTS.services2}"
-        "--port"
-        "8080"
-      ];
-      # One card, one model on it: the same rule as every other row here.
-      stopUnits = [
-        "strata.service"
-      ];
-      env = {
-        CUDA_VISIBLE_DEVICES = "0";
-        # The 30 GiB box cannot prefault the 27.30 GiB pinned host buffer inside
-        # the unit's 26 GiB memory limit. The engine's own fallback avoids that
-        # allocation; this 131K arm measured 58.37 tok/s with it.
-        GGML_CUDA_NO_PINNED = "1";
-      };
-      # `loadMs` is the measured cold cost, and `ensure` honoured it: the switch from
-      # the Q2_0 pack answered `"loaded"` with `switchMs: 5761` on 2026-12-17, the
-      # mmap'd 24 GB shard pair reading fast, and `/health` answered 200 at that same
-      # +5.8 s — `/v1/models` too, with `max_model_len: 65536`. One early `/health`
-      # curl did print `000`: that was the probe's own `-m 5` cap expiring while the
-      # same run hammered the engine, not the engine's timing — later probes were 200
-      # stably. The bound is the wait `ensure` allows, not a promise about tick 0.
-      log = ik.log;
-      loadMs = ik.loadMs;
-    }
-    {
       id = "qwen3.8-flash-next-coder-iq1m";
       argv = [];
       unit = "strata.service";
@@ -767,28 +593,6 @@
       ];
       log = gsq.log;
       loadMs = gsq.loadMs;
-    }
-    {
-      id = "inkling-2-mini";
-      argv = [
-        "${inklingPkg}/bin/strata-server"
-        "--engine"
-        "strata"
-        "--config"
-        "${inklingConfig}"
-        "--host"
-        "${HOSTS.services2}"
-        "--port"
-        "8080"
-      ];
-      # The card has to be empty first, and `strata.service` is what occupies it for the
-      # other pack. `Restart = always` is why stopping the *unit* is the only correct
-      # move: killing the engine process would have systemd start it again mid-switch.
-      stopUnits = [
-        "strata.service"
-      ];
-      log = ink.log;
-      loadMs = ink.loadMs;
     }
   ];
   packsJson = pkgs.writeText "llm-node-packs.json" (

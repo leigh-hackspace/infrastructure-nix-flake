@@ -40,6 +40,20 @@ pkgs.writeText "llm-node-qwen4-gsq-iq3_xxs.json" (
       gsq.mtpDraftVocab
       "--memory-limit-mib"
       "26000"
+      # Park long conversations in host RAM, and spill evicted or refused parks to NVMe.
+      # The 1 GiB floor is the admission margin; the spill tier keeps the session files.
+      "--conversation-cache-mib"
+      "8192"
+      "--conversation-cache-slots"
+      "4"
+      "--conversation-cache-min-tokens"
+      "4096"
+      "--conversation-cache-min-free-mib"
+      "1024"
+      "--conversation-spill-dir"
+      "/var/lib/strata/conversation-spill"
+      "--conversation-spill-mib"
+      "12288"
     ];
     cwd = gsq.packDir;
     tokenizer = "${gsq.packDir}/tokenizer";

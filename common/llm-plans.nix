@@ -74,7 +74,6 @@ let
   # this list to choose.
   order = [
     "services2/muse-glimmer-1.5-30b"
-    "services2/qwen4-35b-a3b-unsloth-ud-iq2_xs"
     # The same pack id on the other card, listed next to its twin so the pair is visible on the
     # page: a bare `qwen3.8-flash-next-q2_0` is a 404 naming both boxes, and `<box>/<pack>` is
     # the only way to name one — the collision `docs/llm-hub.md` §8 is built on.
@@ -86,8 +85,8 @@ let
   combos = {
     # ── services2, the RTX 3060 ─────────────────────────────────────────────────────────
     #
-    # The box's controller declares six packs (`machines/services2/llm-node-packs.nix`), and
-    # `llm-node ensure` can move the card to any of them. The menu offers four services2 rows.
+    # The box's controller declares four packs (`machines/services2/llm-node-packs.nix`), and
+    # `llm-node ensure` can move the card to any of them. The menu offers three services2 rows.
     # A pack without a row is still loadable, but it is not routable through the menu. That is
     # not the box's shape changing: two of the fleet's boxes are
     # switchable, and for the same reason — one card, packs that each want all of it. services2's
@@ -97,34 +96,15 @@ let
     # tok/s against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
     # want the whole iGPU and most of its 59 GiB of RAM (2026-12-05, `machines/aibox/STRATA.md`).
 
-    # **The services2 Unsloth performance row.** This is the boot pack and the fastest viable
-    # single-card arm: `-ncmoe 36`, q4_0 K/V, a 5120 MiB `classlru` expert cache, CUDA
-    # offload batch 16 and the no-pinned fallback. The MTP drafter is off. `llama-bench`
-    # measured 871.88 tok/s prefill at 131000 tokens and 58.37 tok/s decode at 131072 on
-    # services2's RTX 3060 on 2026-12-29.
-    "services2/qwen4-35b-a3b-unsloth-ud-iq2_xs" = {
-      box = "services2";
-      pack = "qwen4-35b-a3b-unsloth-ud-iq2_xs";
-      title = "Qwen4-35B-A3B (Unsloth UD-IQ2_XS, ik_llama.cpp) on the RTX 3060 — the 131K performance row";
-      note = "Unsloth Dynamic v3.5 UD-IQ2_XS across two shards, 36 MoE layers on the host, q4_0 K/V, a 5120 MiB classlru expert cache and CUDA offload batch 16. The MTP drafter is off. The 30 GiB box uses `GGML_CUDA_NO_PINNED=1`. `machines/services2/llm-node.nix` owns the argv.";
-      switchable = true;
-      via = "strata-services2.int.leighhack.org";
-      loadMs = 60000;
-      params = "35B params total, ~3B active per token; Unsloth Dynamic v3.5 UD-IQ2_XS GGUF, 24.0 GB across two shards; 36 MoE layers on the host";
-      speed = "871.88 tok/s prefill at 131000 tokens; 58.37 tok/s decode at 131072";
-      speedSource = "services2 llama-bench, 2026-12-29; Unsloth Dynamic v3.5 UD-IQ2_XS, -ncmoe 36, 5120 MiB classlru cache, q4_0 K/V";
-    };
-
     # **The GSQ-RCO GGUF row.** The main CUDA engine uses `q4_lite` geometry. The measured
     # config has 131072 context, k8v4 KV and a three-token MTP window. Four fresh serve-layer
-    # runs measured 119.30-148.80 tok/s, and the answer key passed 9/9 twice. The Unsloth row
-    # remains the boot pack, so the current generation is unchanged until someone selects this
-    # row.
+    # runs measured 119.30-148.80 tok/s, and the answer key passed 9/9 twice. GSQ is the
+    # services2 boot pack.
     "services2/qwen4-35b-a3b-gsq-rco-iq3_xxs" = {
       box = "services2";
       pack = "qwen4-35b-a3b-gsq-rco-iq3_xxs";
       title = "Qwen4-35B-A3B (GSQ-RCO IQ3_XXS) on the RTX 3060 — the fast GGUF row";
-      note = "The prepared GSQ-RCO IQ3_XXS GGUF pack with the main CUDA engine at q4_lite geometry, 131072 context, k8v4 KV and a three-token MTP window. The Unsloth row remains the boot pack. `machines/services2/llm-node.nix` owns the argv.";
+      note = "The prepared GSQ-RCO IQ3_XXS GGUF pack with the main CUDA engine at q4_lite geometry, 131072 context, k8v4 KV and a three-token MTP window. GSQ is the services2 boot pack. `machines/services2/llm-node.nix` owns the argv.";
       switchable = true;
       via = "strata-services2.int.leighhack.org";
       loadMs = 120000;
