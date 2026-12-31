@@ -715,6 +715,7 @@ mod tests {
                 card: String::new(),
                 addr: "10.0.0.9".into(),
                 pack: pack.into(),
+                abliterated: false,
                 model_id: String::new(),
                 title: key.into(),
                 note: String::new(),

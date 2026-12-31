@@ -79,6 +79,8 @@ pub struct Combo {
     /// anything reads the address out of it for the same reason.
     pub addr: String,
     pub pack: String,
+    /// Whether the plan declares this row as abliterated. The home page shows a badge.
+    pub abliterated: bool,
     /// The name the engine calls this model, when it is not the pack id — the second join
     /// key, and the reason it exists rather than being folded into `pack`: a pack id is the
     /// *box's* name for a row (it must not contain `/`, or the qualified `<box>/<pack>` id
@@ -191,6 +193,7 @@ fn combo_of(r: &Json) -> Combo {
             }
         },
         pack: s(r, "pack"),
+        abliterated: r.get("abliterated").and_then(|j| j.as_bool()).unwrap_or(false),
         model_id: s(r, "modelId"),
         title: s(r, "title"),
         note: s(r, "note"),
@@ -408,6 +411,7 @@ fn item(r: &Row) -> Json {
     pairs.push(("id".to_string(), string(&r.combo.key)));
     pairs.push(("object".to_string(), string("model")));
     pairs.push(("owned_by".to_string(), string(&r.combo.box_id)));
+    pairs.push(("abliterated".to_string(), boolean(r.combo.abliterated)));
     pairs.push(("title".to_string(), string(&r.combo.title)));
     pairs.push(("note".to_string(), string(&r.combo.note)));
     // Size and expected throughput, so a client choosing a row does not have to read the
@@ -608,6 +612,7 @@ mod tests {
             card: String::new(),
             addr: format!("10.0.0.{}", box_id.len()),
             pack: pack.into(),
+            abliterated: false,
             model_id: String::new(),
             title: key.into(),
             note: String::new(),

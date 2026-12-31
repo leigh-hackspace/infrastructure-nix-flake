@@ -78,6 +78,7 @@ let
     # page: a bare `qwen3.8-flash-next-q2_0` is a 404 naming both boxes, and `<box>/<pack>` is
     # the only way to name one — the collision `docs/llm-hub.md` §8 is built on.
     "services2/qwen3.8-flash-next-q2_0"
+    "services2/qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated"
     "services2/qwen4-35b-a3b-gsq-rco-iq3_xxs"
     "services3/qwen3.8-flash-next-q2_0"
   ];
@@ -96,7 +97,23 @@ let
     # tok/s against the Coder pack's 31–32); aibox's Qwen4 Ultra and 125B flash-next packs each
     # want the whole iGPU and most of its 59 GiB of RAM (2026-12-05, `machines/aibox/STRATA.md`).
 
-    # **The GSQ-RCO GGUF row.** The main CUDA engine uses `q4_lite` geometry. The measured
+    # **The abliterated GSQ-RCO row.** Same GSQ-RCO base and quantization as the original,
+    # with refusal behavior reduced. The home page marks this row ABLITERATED.
+    "services2/qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated" = {
+      box = "services2";
+      pack = "qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated";
+      abliterated = true;
+      title = "Qwen4-35B-A3B (GSQ-RCO IQ3_XXS) — ABLITERATED";
+      note = "Abliterated: refusal behavior is reduced. The original GSQ-RCO pack remains available for rollback. Vision is enabled and was tested with an image request.";
+      switchable = true;
+      via = "strata-services2.int.leighhack.org";
+      loadMs = 120000;
+      params = "35B params total, ~3B active per token; abliterated GSQ-RCO IQ3_XXS GGUF with a native expert pack and vision projector";
+      speed = "not yet benchmarked; the original row measured 119.30-148.80 tok/s decode";
+      speedSource = "replacement test, machines/services2/STRATA.md";
+    };
+
+    # **The original GSQ-RCO GGUF row.** The main CUDA engine uses `q4_lite` geometry. The measured
     # config has 131072 context, k8v4 KV and a three-token MTP window. Four fresh serve-layer
     # runs measured 119.30-148.80 tok/s, and the answer key passed 9/9 twice. GSQ is the
     # services2 boot pack.
@@ -208,6 +225,7 @@ in {
       map (key: {
         inherit key;
         box = combos.${key}.box;
+        abliterated = combos.${key}.abliterated or false;
         # Empty for every row whose box answers on one endpoint; a Magnitude row would name
         # its own card because that box has two engines (`plan.rs::Combo::card`), and no live
         # row needs it since 2026-12-10.

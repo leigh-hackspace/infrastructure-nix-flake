@@ -81,6 +81,7 @@
   q20 = P."qwen3.8-flash-next-q2_0";
   muse = P."muse-glimmer-1.5-30b";
   gsq = P."qwen4-35b-a3b-gsq-rco-iq3_xxs";
+  ablit = P."qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated";
 
   # The pinned Betelgeuse release, packaged from the release archive rather than a
   # moving source branch. Its model files stay in `./llm-node-packs.nix`.
@@ -160,9 +161,18 @@
     cudaPackages = pkgs.cudaPackages_13_0;
   };
 
+  strataVision = pkgs.callPackage ./strata-vision.nix {
+    src = flakeInputs.strata;
+  };
+
   gsqConfig = import ./llm-node-gsq-config.nix {
     inherit lib pkgs strataQ4Pkg apiKey;
     gsq = gsq;
+  };
+
+  abliteratedConfig = import ./llm-node-abliterated-config.nix {
+    inherit pkgs strataQ4Pkg strataVision apiKey;
+    ablit = ablit;
   };
 
   # The Qwen4 run config. `arch = "qwen4exp_q4_lite"` is what routes the start through the
@@ -593,6 +603,25 @@
       ];
       log = gsq.log;
       loadMs = gsq.loadMs;
+    }
+    {
+      id = "qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated";
+      argv = [
+        "${strataPkg}/bin/strata-server"
+        "--engine"
+        "strata"
+        "--config"
+        "${abliteratedConfig}"
+        "--host"
+        "${HOSTS.services2}"
+        "--port"
+        "8080"
+      ];
+      stopUnits = [
+        "strata.service"
+      ];
+      log = ablit.log;
+      loadMs = ablit.loadMs;
     }
   ];
   packsJson = pkgs.writeText "llm-node-packs.json" (

@@ -287,6 +287,9 @@ fn context_cell(r: &Row) -> String {
 /// a phone — it is the card's heading.
 fn model_cell(r: &Row) -> String {
     let mut out = format!("<td class=no-label><code>{}</code>", esc(&r.combo.key));
+    if r.combo.abliterated {
+        out.push_str(&badge("abliterated", "ABLITERATED"));
+    }
     if !r.combo.title.is_empty() {
         out.push_str(&format!("<span class=sub>{}</span>", esc(&r.combo.title)));
     }
@@ -421,6 +424,7 @@ pub fn render(hub: &Hub, rows: &[Row]) -> String {
     out.push_str(".badge.warn{background:var(--warn-bg);color:var(--warn-fg)}");
     out.push_str(".badge.err{background:var(--err-bg);color:var(--err-fg)}");
     out.push_str(".badge.muted{background:var(--line);color:var(--muted)}");
+    out.push_str(".badge.abliterated{background:#7a1f1f;color:#fff}");
     out.push_str(".model{margin-top:.6rem;padding-top:.5rem;border-top:1px solid var(--line)}");
     out.push_str(".model code{font-weight:600}");
     out.push_str(".facts{margin:.25rem 0 0;color:var(--muted);font-size:13px}");
@@ -592,6 +596,7 @@ mod tests {
                 card: String::new(),
                 addr: "10.3.1.21".to_string(),
                 pack: "qwen3.8-flash-next-q2_0".to_string(),
+                abliterated: false,
                 model_id: String::new(),
                 title: "Qwen3.8-Flash-Next (Q2_0, 180B) on the RTX 3060".to_string(),
                 note: String::new(),
@@ -614,6 +619,14 @@ mod tests {
             live_speed: live,
             live_speed_asked_unix: Some(1000000600),
         }
+    }
+
+    #[test]
+    fn an_abliterated_row_has_a_visible_badge() {
+        let mut row = menu_row(None);
+        row.combo.abliterated = true;
+        let body = render(&Hub { generated_unix: 1000000600, cards: Vec::new() }, &[row]);
+        assert!(body.contains("<span class=\"badge abliterated\">ABLITERATED</span>"), "{body}");
     }
 
     #[test]

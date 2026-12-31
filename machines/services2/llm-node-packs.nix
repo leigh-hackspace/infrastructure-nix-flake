@@ -111,13 +111,11 @@
     };
     */
 
-    # **Qwen4-35B-A3B GSQ-RCO IQ3_XXS — the fast GGUF row and the boot pack.** The prepared pack
-    # lives outside the store. The main CUDA engine uses `q4_lite` geometry, 262144 context,
-    # k8v4 KV and a three-token MTP window. Fresh serve-layer runs measured 119.30, 148.80,
-    # 127.04 and 140.43 tok/s. The answer key passed 9/9 twice.
+    # **Qwen4-35B-A3B GSQ-RCO IQ3_XXS — the original fast GGUF row.** It stays available
+    # for rollback. The replacement below is the boot pack.
     "qwen4-35b-a3b-gsq-rco-iq3_xxs" = {
       title = "Qwen4-35B-A3B (GSQ-RCO IQ3_XXS) — the fast GGUF row";
-      default = true;
+      default = false;
       loadMs = 120000;
       log = "/var/lib/llm-node/qwen4-gsq-iq3_xxs.log";
       packDir = "/home/leigh-admin/Strata/gsq-iq3_xxs/pack";
@@ -127,6 +125,26 @@
       expertProfile = "/home/leigh-admin/Strata/gsq-iq3_xxs/expert-profile.bin";
       mtp = "/home/leigh-admin/Strata/gsq-iq3_xxs/mtp/rt";
       mtpDraftVocab = "/home/leigh-admin/Strata/gsq-iq3_xxs/mtp/draft_vocab.bin";
+    };
+
+    # **Qwen4-35B-A3B GSQ-RCO IQ3_XXS, abliterated — the boot pack.** The Abiray
+    # Uncensored-abliterated GGUF, split and packed with the same Strata tools as the original.
+    # The existing Q8_0 ngram is byte-identical to this repo's, so it is reused by symlink.
+    # The replacement passed the original 9/9 answer check, the hidden-prompt probe, and a
+    # red-image request at 262144 context with images on.
+    "qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated" = {
+      title = "Qwen4-35B-A3B (GSQ-RCO IQ3_XXS) — ABLITERATED";
+      default = true;
+      loadMs = 120000;
+      log = "/var/lib/llm-node/qwen4-gsq-abliterated.log";
+      packDir = "/home/leigh-admin/Strata/gsq-abliterated-iq3_xxs/pack";
+      nativeGguf = "/home/leigh-admin/Strata/gsq-abliterated-iq3_xxs/trunk/trunk40.gguf";
+      nativeDenseGguf = "/home/leigh-admin/Strata/gsq-abliterated-iq3_xxs/trunk/trunk40.gguf";
+      pleGguf = "/home/leigh-admin/Models/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-ngram-Q8_0.gguf";
+      expertProfile = "/home/leigh-admin/Strata/gsq-iq3_xxs/expert-profile.bin";
+      mtp = "/home/leigh-admin/Strata/gsq-iq3_xxs/mtp/rt";
+      mtpDraftVocab = "/home/leigh-admin/Strata/gsq-iq3_xxs/mtp/draft_vocab.bin";
+      mmproj = "/home/leigh-admin/Models/Qwen4-35B-A3B-GSQ-RCO-Uncensored-Abliterated-IQ3_XXS/mmproj-Qwen4-35B-A3B-Uncensored-BF16.gguf";
     };
 
     # **Muse Glimmer 1.5 30B — the fast agentic row.** Betelgeuse v0.10.1 serves the published
