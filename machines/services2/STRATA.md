@@ -1016,6 +1016,6 @@ The new Unsloth GGUF pair is at `/home/leigh-admin/Models/Qwen4-35B-A3B-Unsloth/
 
 The prepared pack is at `/home/leigh-admin/Strata/gsq-iq3_xxs/pack`. It is switchable, not the boot pack. `strata-cuda-q4lite` builds the main CUDA engine with `STRATA_GEOMETRY=q4_lite`; the existing Coder and Inkling instantiations keep their default geometry.
 
-The first measured config used 32768 context, int8 KV, a three-token MTP window and a 26000 MiB memory limit. Fresh serve-layer runs measured **119.30, 148.80, 127.04 and 140.43 tok/s**. The answer key passed **9/9 twice**. Greedy output varies between runs, so repeated runs and the answer key are the quality check. The row now targets **131072 context with k8v4 KV**. The longer arm needs its own fit and decode check.
+The first measured config used 32768 context, int8 KV, a three-token MTP window and a 26000 MiB memory limit. Fresh serve-layer runs measured **119.30, 148.80, 127.04 and 140.43 tok/s**. The answer key passed **9/9 twice**. Greedy output varies between runs, so repeated runs and the answer key are the quality check. The row now targets **200000 context with k8v4 KV**. The longer arm needs its own fit and decode check.
 
 The Unsloth row remains the default. `llm-node ensure qwen4-35b-a3b-gsq-rco-iq3_xxs` switches to this row. The current pack remains available for rollback.
