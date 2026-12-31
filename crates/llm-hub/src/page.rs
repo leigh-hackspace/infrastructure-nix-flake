@@ -3,10 +3,19 @@
 //! Plain HTML from `common-rs/web`'s reply plumbing, not a wasm bundle. The reason is
 //! the content: every number here is already learned at run time, so there is nothing
 //! for a client-side app to compute — a bundle would only add a build step between a
-//! person and the answer to "how much context does this card take?". The layout still
-//! follows `crates/network-status`'s discipline (a card per endpoint, each fact with
-//! the field it came from underneath in smaller type) because that is what lets a
-//! reader distrust a single number without leaving the page.
+//! person and the answer to "how much context does this card take?".
+//!
+//! The layout is quiet, at the operator's request (2026-12-31): a number stands alone,
+//! and its source travels with it in a `title` attribute. The discipline survives — the
+//! markup still holds the number and the field it came out of together, and `/state`
+//! carries every source field as JSON, so a reader who does not hover still has the
+//! feed to distrust a single number with. What went is the noise: the sentence under
+//! every number, and the paragraph that explained the page.
+//!
+//! The menu is a table on a wide screen and stacked cards on a narrow one, with no
+//! JavaScript: CSS prints each column name above its value. The fault the redesign
+//! answers is mobile — seven columns and a provenance sentence per cell on a phone is
+//! a table nobody can read.
 //!
 //! Ages are rendered from the snapshot's own `generated_unix` rather than the wall
 //! clock. A page that said "10 min ago" against a clock of its own would have to be
@@ -67,17 +76,10 @@ fn group(n: u64) -> String {
     out
 }
 
-/// One fact and the authority it came from, as one row: the value, then the field it
-/// was read out of (`v1/models meta.n_ctx`, `/props default_generation_settings.n_ctx`,
-/// …). The `src` span is dimmed by CSS rather than hidden — the number is what a person
-/// scans for, and the sentence that keeps it honest must not compete with it.
-fn row(label: &str, value: &str, source: &str) -> String {
-    format!(
-        "<p class=row><span class=k>{}</span><span class=v>{}</span><span class=src>{}</span></p>\n",
-        esc(label),
-        esc(value),
-        esc(source),
-    )
+/// One decimal. A throughput measured to 32.55 is no more useful than 32.6, and a column
+/// whose widths vary with the number of digits is a column nobody can compare.
+fn rate(v: f64) -> String {
+    format!("{v:.1}")
 }
 
 fn yes_no(v: Option<bool>) -> &'static str {
@@ -88,53 +90,289 @@ fn yes_no(v: Option<bool>) -> &'static str {
     }
 }
 
-// A three-valued field stays three-valued on the page: `loaded` from an Ollama-style
-// list means *unknown*, and printing `no` would claim an engine is not running on the
-// evidence that it failed to say. Same rule the state file follows.
-fn load_state(v: Option<bool>) -> &'static str {
+/// A state as a pill. The colour carries the verdict at a glance; the word stays the
+/// crate's own (`loaded`, `answers`, `not reported`, `absent`), so the page and
+/// `/state` say the same thing. A three-valued field stays three-valued: `loaded`
+/// from an Ollama-style list is `unknown`, and printing `no` would claim an engine is
+/// not running on the evidence that it failed to say.
+fn badge(class: &str, text: &str) -> String {
+    format!("<span class=\"badge {class}\">{}</span>", esc(text))
+}
+
+fn state_badge(state: &str) -> String {
+    let class = match state {
+        "loaded" => "ok",
+        "answers" => "info",
+        "not loaded now" | "not reported" => "warn",
+        "absent" => "err",
+        _ => "muted",
+    };
+    badge(class, state)
+}
+
+fn load_badge(v: Option<bool>) -> String {
     match v {
-        None => "unknown",
-        Some(true) => "loaded",
-        Some(false) => "not loaded",
+        None => badge("muted", "unknown"),
+        Some(true) => badge("ok", "loaded"),
+        Some(false) => badge("warn", "not loaded"),
     }
 }
 
-fn model_block(m: &Model) -> String {
-    let ctx = match m.context_window {
-        Some(v) => group(v),
-        None => "not reported".to_string(),
-    };
-    let inp = if m.input.is_empty() {
-        "not reported".to_string()
-    } else {
-        m.input.join(", ")
-    };
-    let mut out = format!("<h3>{}</h3>\n", esc(&m.id));
-    out.push_str(&row("max context", &ctx, &m.ctx_source));
-    out.push_str(&row("input", &inp, &m.input_source));
-    out.push_str(&row("reasoning", yes_no(m.reasoning), &m.reasoning_source));
-    out.push_str(&row("state", load_state(m.loaded), "v1/models status.value"));
+/// One cell of the menu table: the value, a short tag under it, and the full
+/// provenance in a `title`. The tag is a fact a person needs ("measured 26 min ago",
+/// "declared"); the sentence that keeps the value honest is one hover away, and the
+/// markup still holds the two together.
+fn cell(value: &str, tag: &str, title: &str, label: &str) -> String {
+    let mut out = format!("<td data-label=\"{}\"", esc(label));
+    if !title.is_empty() {
+        out.push_str(&format!(" title=\"{}\"", esc(title)));
+    }
+    out.push('>');
+    out.push_str(value);
+    if !tag.is_empty() {
+        out.push_str(&format!("<span class=tag>{}</span>", esc(tag)));
+    }
+    out.push_str("</td>\n");
     out
 }
 
-/// The endpoint's own evidence, *above* its models: which two URLs were asked, what
-/// each answered, what the failure said, and when. This is the part of a card that
-/// stays true while an engine is down, which is why it is not a footer.
+/// One fact and the field it came from, as one span: the value visible, the source in
+/// a `title`. Same discipline as `cell()` — a number on this page is only as good as
+/// the sentence saying where it was read, and the sentence no longer competes with it.
+fn fact(label: &str, value: &str, source: &str) -> String {
+    let t = if source.is_empty() {
+        String::new()
+    } else {
+        format!(" title=\"{}\"", esc(source))
+    };
+    format!("<span{t}>{label} {value}</span>")
+}
+
+/// The provenance behind a measured speed cell: which fields the numbers came out of,
+/// the shape of the turn they came from, and the row's declared expectation. This is
+/// the string the page used to print under every number; it is now the hover text, so
+/// it keeps every word and loses none of its checks.
+fn speed_provenance(sp: &common_llm::Speed, now: u64, declared: &str, declared_src: &str) -> String {
+    let mut src = if sp.measured_unix == 0 {
+        "engine's own /metrics".to_string()
+    } else {
+        format!("engine's own /metrics, turn {} ago", ago(sp.measured_unix, now))
+    };
+    // The denominator of a rate is not decoration, but it is not the number either:
+    // a Home Assistant turn whose 45,247-token prompt had 844 tokens new is KV reuse,
+    // and a prefill rate over those 844 tokens means something a reader can only
+    // check if the read/reuse split is stated somewhere (measured 2026-12-12).
+    if let (Some(total), Some(read)) = (sp.prompt_tokens, sp.prompt_read) {
+        src.push_str(&format!(
+            "; {} out, {} of {} prompt tokens read{}",
+            group(sp.output_tokens.unwrap_or(0)),
+            group(read),
+            group(total),
+            match sp.reused {
+                Some(reused) if reused > 0 => format!(", {} reused", group(reused)),
+                _ => String::new(),
+            }
+        ));
+    }
+    if sp.prefill_tok_s.is_none() {
+        if let Some(read) = sp.prompt_read {
+            if read < common_llm::MIN_PREFILL_TOKENS {
+                src.push_str(&format!(
+                    "; prefill needs {} tokens read or more",
+                    group(common_llm::MIN_PREFILL_TOKENS)
+                ));
+            }
+        }
+    }
+    if !declared.is_empty() {
+        src.push_str(&format!("; declared estimate: {declared}, {declared_src}"));
+    }
+    src
+}
+
+/// The throughput cell. The engine's own measurement of the last turn it served is the
+/// value, because it is the only one that is a fact about *this* card today; the tag
+/// says how old that measurement is, and the hover carries the turn's shape and the
+/// row's declared expectation. A card with no measured turn shows the declared
+/// estimate as the value, tagged `declared`, so a cold pack is not shown as zero.
+fn speed_cell(r: &Row, now: u64) -> String {
+    let declared = r.combo.speed.clone();
+    let declared_src = if r.combo.speed_source.is_empty() {
+        "common/llm-plans.nix".to_string()
+    } else {
+        r.combo.speed_source.clone()
+    };
+    match &r.live_speed {
+        Some(sp) => {
+            let mut bits: Vec<String> = Vec::new();
+            if let Some(v) = sp.decode_tok_s {
+                bits.push(format!("{} tok/s decode", rate(v)));
+            }
+            if let Some(v) = sp.prefill_tok_s {
+                bits.push(format!("{} tok/s prefill", rate(v)));
+            }
+            let value = if bits.is_empty() {
+                "<span class=muted>no turn measured</span>".to_string()
+            } else {
+                format!("<span class=num>{}</span>", esc(&bits.join(" · ")))
+            };
+            let tag = if sp.measured_unix == 0 {
+                "measured".to_string()
+            } else {
+                format!("measured {}", ago(sp.measured_unix, now))
+            };
+            cell(&value, &tag, &speed_provenance(sp, now, &declared, &declared_src), "speed")
+        }
+        None if !declared.is_empty() => cell(
+            &format!("<span class=num>{}</span>", esc(&declared)),
+            "declared",
+            &format!("declared estimate: {declared_src}"),
+            "speed",
+        ),
+        None => cell("<span class=muted>no turn measured yet</span>", "", "", "speed"),
+    }
+}
+
+/// What it costs to put this pack on the card. Declared, and declared in the plan table
+/// for the reason `common/llm-plans.nix`'s header gives: the cost of a switch is known
+/// before anyone runs it, and no engine reports it afterwards.
+fn switch_cell(r: &Row) -> String {
+    if !r.combo.switchable {
+        return cell(
+            "<span class=muted>not switchable</span>",
+            "",
+            "this box has one pack",
+            "switch",
+        );
+    }
+    if r.combo.load_ms == 0 {
+        return cell("<span class=num>switchable</span>", "", "no measured cold load", "switch");
+    }
+    cell(
+        &format!("<span class=num>{} s to cold-load</span>", r.combo.load_ms / 1000),
+        "",
+        "measured cold load, common/llm-plans.nix",
+        "switch",
+    )
+}
+
+/// The context cell: the window, a `last reported` tag when the number came from the
+/// card's memory rather than this pass, and the field in the hover.
+fn context_cell(r: &Row) -> String {
+    match r.context_window {
+        Some(v) => {
+            let tag = if r.context_asked_unix.is_some() {
+                "last reported"
+            } else {
+                ""
+            };
+            cell(
+                &format!("<span class=num>{}</span>", group(v)),
+                tag,
+                &r.context_source,
+                "context",
+            )
+        }
+        None => cell(
+            "<span class=muted>not reported</span>",
+            "",
+            &r.context_source,
+            "context",
+        ),
+    }
+}
+
+/// The model cell: the id a client dials, the row's title and the declared size as
+/// dimmed lines under it. It is the wide column, and the only one without a label on
+/// a phone — it is the card's heading.
+fn model_cell(r: &Row) -> String {
+    let mut out = format!("<td class=no-label><code>{}</code>", esc(&r.combo.key));
+    if !r.combo.title.is_empty() {
+        out.push_str(&format!("<span class=sub>{}</span>", esc(&r.combo.title)));
+    }
+    let params = if r.combo.params.is_empty() {
+        "not declared".to_string()
+    } else {
+        r.combo.params.clone()
+    };
+    out.push_str(&format!("<span class=sub>{}</span>", esc(&params)));
+    out.push_str("</td>\n");
+    out
+}
+
+/// The menu as a table: one row per id this router will serve, with the state, the
+/// window, the measured rate and the switch cost side by side, so choosing between two
+/// cards is a comparison rather than a visit to three boxes.
+fn menu_table(rows: &[Row], now: u64) -> String {
+    let mut out = String::new();
+    out.push_str("<section class=menu>\n<h2>The menu</h2>\n");
+    if rows.is_empty() {
+        out.push_str("<p class=muted>No menu rows: this hub serves the page without a ");
+        out.push_str("plan file, so nothing is routable. The cards below are what the ");
+        out.push_str("endpoints answered, and none of them is a model this router will serve.</p>\n");
+        out.push_str("</section>\n");
+        return out;
+    }
+    out.push_str("<p class=meta>Dial any id at <code>/v1/chat/completions</code>. Hover a ");
+    out.push_str("number for its source; <a href=/state>/state</a> carries every source field as JSON.</p>\n");
+    out.push_str("<table><thead><tr><th>model</th><th>state</th><th>context</th><th>speed</th><th>switch</th></tr></thead><tbody>\n");
+    for r in rows {
+        out.push_str("<tr>");
+        out.push_str(&model_cell(r));
+        out.push_str(&format!("<td data-label=\"state\">{}</td>\n", state_badge(&r.state)));
+        out.push_str(&context_cell(r));
+        out.push_str(&speed_cell(r, now));
+        out.push_str(&switch_cell(r));
+        out.push_str("</tr>\n");
+    }
+    out.push_str("</tbody></table>\n</section>\n");
+    out
+}
+
+/// One model on a card: the id, its state pill, and the three measured facts in one
+/// line, each with its field in the hover.
+fn model_line(m: &Model) -> String {
+    let ctx = match m.context_window {
+        Some(v) => format!("<b class=num>{}</b>", group(v)),
+        None => "<b class=muted>not reported</b>".to_string(),
+    };
+    let inp = if m.input.is_empty() {
+        "<b class=muted>not reported</b>".to_string()
+    } else {
+        format!("<b>{}</b>", esc(&m.input.join(", ")))
+    };
+    let reason = format!(
+        "<b{}>{}</b>",
+        if m.reasoning.is_none() { " class=muted" } else { "" },
+        yes_no(m.reasoning)
+    );
+    format!(
+        "<div class=model>\n<code>{}</code> {}\n<p class=facts>\n{}\n{}\n{}\n</p>\n</div>\n",
+        esc(&m.id),
+        load_badge(m.loaded),
+        fact("context", &ctx, &m.ctx_source),
+        fact("input", &inp, &m.input_source),
+        fact("reasoning", &reason, &m.reasoning_source),
+    )
+}
+
+/// The endpoint's own evidence, *above* its models: the URL to dial, each probe's HTTP
+/// status, when it was asked, the failure text if there was one, and the age of a
+/// carried answer. This is the part of a card that stays true while an engine is down,
+/// which is why it is not a footer.
 fn card_head(c: &Card, now: u64) -> String {
     let mut out = format!("<h2>{}</h2>\n", esc(&c.name));
-    if !c.note.is_empty() {
-        out.push_str(&format!("<p class=muted>{}</p>\n", esc(&c.note)));
-    }
     out.push_str(&format!(
-        "<p class=src>dial <a href=\"{}\">{}</a> · GET {} → HTTP {} · GET {} → HTTP {} · asked {}</p>\n",
+        "<p class=meta><a href=\"{}\">{}</a> · models HTTP {} · props HTTP {} · asked {}</p>\n",
         esc(&c.base_url),
         esc(&c.base_url),
-        esc(&c.models_url),
         esc(&c.models_http),
-        esc(&c.props_url),
         esc(&c.props_http),
         esc(&ago(c.asked_unix, now)),
     ));
+    if !c.note.is_empty() {
+        out.push_str(&format!("<p class=sub>{}</p>\n", esc(&c.note)));
+    }
     if let Some(ref e) = c.error {
         out.push_str(&format!("<p class=err>this ask: {}</p>\n", esc(e)));
     }
@@ -148,180 +386,60 @@ fn card_head(c: &Card, now: u64) -> String {
     out
 }
 
-/// One cell: the value, and underneath it the field or the document it came from. Same
-/// discipline as `row()` — a number on this page is only as good as the sentence saying
-/// where it was read, and in a table that sentence has to travel with the number.
-fn cell(value: &str, source: &str) -> String {
-    if source.is_empty() {
-        format!("<td>{}</td>", esc(value))
-    } else {
-        format!("<td>{}<small>{}</small></td>", esc(value), esc(source))
-    }
-}
-
-/// One decimal. A throughput measured to 32.55 is no more useful than 32.6, and a column
-/// whose widths vary with the number of digits is a column nobody can compare.
-fn rate(v: f64) -> String {
-    format!("{v:.1}")
-}
-
-/// One decimal for a duration in seconds too, so "1,576 out in 64.5 s" reads the same way
-/// the rate does and the cell's arithmetic is checkable at a glance.
-fn round1(v: f64) -> String {
-    format!("{v:.1}")
-}
-
-/// The throughput cell. The engine's own measurement of the last turn it served is the
-/// first line, because it is the only one that is a fact about *this* card today; the row's
-/// declared estimate is the second, because it is what a cold pack on a switchable box is
-/// expected to do. Both appear when both exist: they answer different questions.
-fn speed_cell(r: &Row, now: u64) -> String {
-    let declared = r.combo.speed.clone();
-    let declared_src = if r.combo.speed_source.is_empty() {
-        "common/llm-plans.nix".to_string()
-    } else {
-        r.combo.speed_source.clone()
-    };
-    match &r.live_speed {
-        Some(sp) => {
-            // One number per cell: the card's measured decode rate. Everything else — the
-            // turn it came from, how much of that turn's prompt the engine actually read,
-            // the row's declared expectation — is provenance and belongs in the small line
-            // under the number, not in the number itself.
-            let mut bits: Vec<String> = Vec::new();
-            if let Some(v) = sp.decode_tok_s {
-                bits.push(format!("{} tok/s decode", rate(v)));
-            }
-            if let Some(v) = sp.prefill_tok_s {
-                bits.push(format!("{} tok/s prefill", rate(v)));
-            }
-            let value = if bits.is_empty() {
-                "no turn measured".to_string()
-            } else {
-                bits.join(" · ")
-            };
-            // Which fields the number came out of is in `docs/llm-hub.md` §13 and in the
-            // hub's own `/state`; repeating it in every cell is the noise the operator
-            // asked to get rid of.
-            let mut src = if sp.measured_unix == 0 {
-                "engine's own /metrics".to_string()
-            } else {
-                format!("engine's own /metrics, turn {} ago", ago(sp.measured_unix, now))
-            };
-            // The denominator of a rate is not decoration, but it is not the number either:
-            // a Home Assistant turn whose 45,247-token prompt had 844 tokens new is KV reuse,
-            // and a prefill rate over those 844 tokens means something a reader can only
-            // check if the read/reuse split is stated somewhere (measured 2026-12-12).
-            if let (Some(total), Some(read)) = (sp.prompt_tokens, sp.prompt_read) {
-                src.push_str(&format!(
-                    "; {} out, {} of {} prompt tokens read{}",
-                    group(sp.output_tokens.unwrap_or(0)),
-                    group(read),
-                    group(total),
-                    match sp.reused {
-                        Some(reused) if reused > 0 => format!(", {} reused", group(reused)),
-                        _ => String::new(),
-                    }
-                ));
-            }
-            if sp.prefill_tok_s.is_none() {
-                if let Some(read) = sp.prompt_read {
-                    if read < common_llm::MIN_PREFILL_TOKENS {
-                        src.push_str(&format!(
-                            "; prefill needs {} tokens read or more",
-                            group(common_llm::MIN_PREFILL_TOKENS)
-                        ));
-                    }
-                }
-            }
-            if !declared.is_empty() {
-                src.push_str(&format!("; declared estimate: {declared}, {declared_src}"));
-            }
-            cell(&value, &src)
-        }
-        None if !declared.is_empty() => cell(&declared, &format!("declared estimate: {declared_src}")),
-        None => cell("no turn measured yet", ""),
-    }
-}
-
-/// What it costs to put this pack on the card. Declared, and declared in the plan table
-/// for the reason `common/llm-plans.nix`'s header gives: the cost of a switch is known
-/// before anyone runs it, and no engine reports it afterwards.
-fn switch_cell(r: &Row) -> String {
-    if !r.combo.switchable {
-        return cell("not switchable", "this box has one pack");
-    }
-    if r.combo.load_ms == 0 {
-        return cell("switchable", "no measured cold load");
-    }
-    cell(
-        &format!("{} s to cold-load", r.combo.load_ms / 1000),
-        "measured cold load, common/llm-plans.nix",
-    )
-}
-
-/// The menu as a table: one row per id this router will serve, with the window, the size
-/// and the throughput side by side, so choosing between two cards is a comparison rather
-/// than a visit to three boxes.
-fn menu_table(rows: &[Row], now: u64) -> String {
-    let mut out = String::new();
-    out.push_str("<section class=menu>\n<h2>The menu</h2>\n");
-    if rows.is_empty() {
-        out.push_str("<p class=err>No menu rows: this hub is serving the page without a plan ");
-        out.push_str("file, so there is nothing routable to list. The cards below are what the ");
-        out.push_str("endpoints answered, and none of them is a model this router will serve.</p>\n");
-        out.push_str("</section>\n");
-        return out;
-    }
-    out.push_str("<p class=src>Ask one of these ids at <code>/v1/chat/completions</code>. The window and the ");
-    out.push_str("measured rate are asked of the engine on the same pass as the cards below; the parameter ");
-    out.push_str("count and the switch cost are declared in <code>common/llm-plans.nix</code>, and every cell ");
-    out.push_str("names which of the two it is.</p>\n");
-    out.push_str("<table><thead><tr><th>dial this</th><th>on</th><th>state</th><th>context</th><th>size</th><th>speed</th><th>switch</th></tr></thead><tbody>\n");
-    for r in rows {
-        let (ctx, ctx_src) = match r.context_window {
-            Some(v) => (group(v), r.context_source.clone()),
-            None => ("not reported".to_string(), String::new()),
-        };
-        let size = if r.combo.params.is_empty() {
-            "not declared".to_string()
-        } else {
-            r.combo.params.clone()
-        };
-        out.push_str("<tr>");
-        out.push_str(&format!("<td class=id>{}</td>", esc(&r.combo.key)));
-        out.push_str(&format!("<td>{}</td>", esc(&r.combo.title)));
-        out.push_str(&cell(&r.state, ""));
-        out.push_str(&cell(&ctx, &ctx_src));
-        out.push_str(&cell(&size, "declared: common/llm-plans.nix"));
-        out.push_str(&speed_cell(r, now));
-        out.push_str(&switch_cell(r));
-        out.push_str("</tr>\n");
-    }
-    out.push_str("</tbody></table>\n</section>\n");
-    out
-}
-
 /// The whole page, from one snapshot.
 pub fn render(hub: &Hub, rows: &[Row]) -> String {
     let now = hub.generated_unix;
     let mut out = String::new();
     out.push_str("<!doctype html>\n<html lang=en><head><meta charset=utf-8>");
+    out.push_str("<meta name=viewport content=\"width=device-width, initial-scale=1\">");
     out.push_str("<title>Space LLMs</title><style>");
-    out.push_str("body{font:15px/1.45 system-ui;max-width:58rem;margin:1rem auto;padding:0 1rem}");
-    out.push_str("h1,h2,h3{font-weight:600;margin:1rem 0 .2rem}h3{font-size:15px}");
-    out.push_str("section{border:1px solid #bbb;border-radius:6px;padding:.2rem .8rem .6rem;margin:.8rem 0}");
-    out.push_str("p.row{margin:.15rem 0}span.k{display:inline-block;width:8.5rem;opacity:.65}");
-    out.push_str("span.v{font-weight:600;font-variant-numeric:tabular-nums}");
-    out.push_str("p.src{opacity:.6;font-size:13px}p.err{color:#b33;font-size:14px}");
-    out.push_str("table{border-collapse:collapse;width:100%;font-size:14px}th,td{border:1px solid #ccc;padding:.3rem .5rem;vertical-align:top}th{background:#f4f4f4;text-align:left}td.id{font-family:monospace}td small{display:block;opacity:.6;font-size:12px}");
-    out.push_str("a{color:#0645ad}</style></head><body>\n");
+    out.push_str(":root{--bg:#fff;--fg:#1c1e21;--muted:#5f6670;--line:#e3e6ea;--card:#fff;--link:#0b57d0;");
+    out.push_str("--ok-bg:#e4f1e7;--ok-fg:#116329;--info-bg:#e7eef9;--info-fg:#1a4d8f;--warn-bg:#f9f0da;--warn-fg:#7a5c00;--err-bg:#fbe9e7;--err-fg:#a02128}");
+    out.push_str("@media (prefers-color-scheme:dark){:root{--bg:#13161a;--fg:#e7e9ec;--muted:#98a0aa;--line:#2b3138;--card:#181c21;--link:#8ab4f8;");
+    out.push_str("--ok-bg:#12291a;--ok-fg:#6fce83;--info-bg:#16233a;--info-fg:#8ab4f8;--warn-bg:#2e2510;--warn-fg:#e3c469;--err-bg:#331b19;--err-fg:#f0a3a0}}");
+    out.push_str("body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}");
+    out.push_str("main{max-width:64rem;margin:0 auto;padding:1.5rem 1.25rem 3rem}");
+    out.push_str("h1{font-size:1.35rem;font-weight:650;margin:0 0 .75rem}");
+    out.push_str("h2{font-size:1.02rem;font-weight:650;margin:0 0 .35rem}");
+    out.push_str("p{margin:.35rem 0}");
+    out.push_str(".meta{color:var(--muted);font-size:13px}");
+    out.push_str(".sub{display:block;color:var(--muted);font-size:12.5px;margin-top:.2rem}");
+    out.push_str("a{color:var(--link)}");
+    out.push_str("code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}");
+    out.push_str(".num{font-variant-numeric:tabular-nums;font-weight:600}");
+    out.push_str(".muted{color:var(--muted)}");
+    out.push_str(".err{color:var(--err-fg);font-size:13.5px}");
+    out.push_str("section.card{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:.8rem 1rem;margin:1rem 0}");
+    out.push_str("table{width:100%;border-collapse:collapse;margin-top:.6rem}");
+    out.push_str("th{font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);text-align:left;padding:.3rem .55rem;border-bottom:1px solid var(--line)}");
+    out.push_str("td{padding:.55rem;border-bottom:1px solid var(--line);vertical-align:top;font-size:14px}");
+    out.push_str("tbody tr:last-child td{border-bottom:none}");
+    out.push_str(".tag{display:block;color:var(--muted);font-size:12px;margin-top:.15rem}");
+    out.push_str(".badge{display:inline-block;font-size:12px;font-weight:600;border-radius:999px;padding:.08rem .55rem;white-space:nowrap}");
+    out.push_str(".badge.ok{background:var(--ok-bg);color:var(--ok-fg)}");
+    out.push_str(".badge.info{background:var(--info-bg);color:var(--info-fg)}");
+    out.push_str(".badge.warn{background:var(--warn-bg);color:var(--warn-fg)}");
+    out.push_str(".badge.err{background:var(--err-bg);color:var(--err-fg)}");
+    out.push_str(".badge.muted{background:var(--line);color:var(--muted)}");
+    out.push_str(".model{margin-top:.6rem;padding-top:.5rem;border-top:1px solid var(--line)}");
+    out.push_str(".model code{font-weight:600}");
+    out.push_str(".facts{margin:.25rem 0 0;color:var(--muted);font-size:13px}");
+    out.push_str(".facts span+span{margin-left:.9rem}");
+    out.push_str(".facts b{font-weight:600;color:var(--fg)}");
+    // Narrow screens: the table becomes one card per row, and the column name is
+    // printed above each value. No JavaScript, and no width the phone has to shrink.
+    out.push_str("@media (max-width:44rem){");
+    out.push_str("thead{display:none}");
+    out.push_str("table,tbody,tr,td{display:block}");
+    out.push_str("tr{border:1px solid var(--line);border-radius:10px;margin:.6rem 0;padding:.15rem .8rem .4rem}");
+    out.push_str("td{border-bottom:1px solid var(--line);padding:.45rem 0}");
+    out.push_str("tbody tr:last-child td{border-bottom:none}");
+    out.push_str("td::before{content:attr(data-label);display:block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:.1rem}");
+    out.push_str("td.no-label::before{content:none}");
+    out.push_str("td.no-label{padding-bottom:.5rem}");
+    out.push('}');
+    out.push_str("</style></head><body>\n<main>\n");
     out.push_str("<h1>Space LLMs</h1>\n");
-    out.push_str("<p class=src>Every measured number here is read from the engine that serves it, at ");
-    out.push_str("the time that card was asked, and the line under each one names the field it came out of. ");
-    out.push_str("Two columns on this page are not measured: a model's parameter count and the cost of ");
-    out.push_str("switching a card to it are facts no engine reports, so they are declared in ");
-    out.push_str("<code>common/llm-plans.nix</code> and the cell names the document that measured them.</p>\n");
     out.push_str(&menu_table(rows, now));
     if hub.cards.is_empty() {
         // The one state that is not about any engine: this hub has never written a
@@ -333,20 +451,18 @@ pub fn render(hub: &Hub, rows: &[Row]) -> String {
         out.push_str("<code>systemctl status llm-hub-probe.service</code>.</p>\n");
     }
     for c in hub.cards.iter() {
-        out.push_str("<section>\n");
+        out.push_str("<section class=card>\n");
         out.push_str(&card_head(c, now));
         if c.models.is_empty() {
-            out.push_str("<p class=muted>No model reported, and no earlier answer to carry over.</p>\n");
+            out.push_str("<p class=sub>No model reported, and no earlier answer to carry over.</p>\n");
         }
         for m in c.models.iter() {
-            out.push_str(&model_block(m));
+            out.push_str(&model_line(m));
         }
         out.push_str("</section>\n");
     }
-    out.push_str("<p class=src><a href=/state>/state</a> is the same facts as JSON, with the ");
-    out.push_str("same source fields — machine-readable by design, because a page a person ");
-    out.push_str("reads and a file a check reads must not be able to disagree.</p>\n");
-    out.push_str("</body></html>\n");
+    out.push_str("<p class=meta><a href=/state>/state</a> — the same facts as JSON, with every source field.</p>\n");
+    out.push_str("</main>\n</body></html>\n");
     out
 }
 
@@ -365,10 +481,10 @@ mod tests {
             base_url: "https://strata-services2.int.leighhack.org/v1".to_string(),
             models_url: "https://strata-services2.int.leighhack.org/v1/models".to_string(),
             props_url: "https://strata-services2.int.leighhack.org/props".to_string(),
-            models_http: "502".to_string(),
-            props_http: "200".to_string(),
             metrics_url: "https://x.int/metrics".to_string(),
             metrics_http: "200".to_string(),
+            models_http: "502".to_string(),
+            props_http: "200".to_string(),
             speed: None,
             error: Some("upstream refused".to_string()),
             asked_unix: 1000000600,
@@ -396,7 +512,9 @@ mod tests {
     fn a_number_and_the_field_it_came_from_are_asserted_together() {
         // The two strings a reader needs together. A page that keeps the number and
         // drops the source is the hand-written config with extra steps; one that keeps
-        // the source and drops the number answers nothing.
+        // the source and drops the number answers nothing. The source now travels in
+        // a `title` attribute instead of a printed line — still in the markup, still
+        // beside the number, and no longer competing with it.
         let body = render(&hub(card()), &[]);
         assert!(body.contains("262,144"), "{body}");
         assert!(body.contains("v1/models meta.n_ctx"), "{body}");
@@ -514,9 +632,10 @@ mod tests {
             measured_unix: 1000000300,
         };
         let body = render(&Hub { generated_unix: 1000000600, cards: Vec::new() }, &[menu_row(Some(live))]);
-        // The id a client has to type, the window, the size, and *both* throughput claims:
-        // the engine's own measurement of the turn it served, and the row's declared
-        // expectation. A table without the source line is a second list nobody can distrust.
+        // The id a client has to type, the window, the size, and *both* throughput
+        // claims: the engine's own measurement of the turn it served is the value, and
+        // the row's declared expectation travels with it in the hover. A table without
+        // the source is a second list nobody can distrust.
         assert!(body.contains("services2/qwen3.8-flash-next-q2_0"), "{body}");
         assert!(body.contains("262,144"), "{body}");
         assert!(body.contains("180B params, 61.9 GiB of pack at 2-bit"), "{body}");
@@ -562,7 +681,7 @@ mod tests {
         };
         let body = render(&Hub { generated_unix: 1000000600, cards: Vec::new() }, &[menu_row(Some(live))]);
         // The number is the number. The turn it came from — 40 out, 65 tokens read out of a
-        // 65-token prompt — sits in the source line under it, where it can be checked without
+        // 65-token prompt — sits in the hover under it, where it can be checked without
         // making the column unreadable, and the missing prefill is named as missing rather
         // than silently dropped: 65 tokens read is the engine's fixed cost, not a rate.
         assert!(body.contains("19.3 tok/s decode"), "{body}");
@@ -588,5 +707,29 @@ mod tests {
         let body = render(&Hub { generated_unix: 1000000600, cards: Vec::new() }, &[menu_row(Some(live))]);
         assert!(body.contains("24.4 tok/s decode · 86.1 tok/s prefill"), "{body}");
         assert!(body.contains("1,576 out, 844 of 45,247 prompt tokens read, 44,403 reused"), "{body}");
+    }
+
+    #[test]
+    fn the_page_declares_a_viewport_and_a_column_label_per_cell() {
+        // The two facts the mobile redesign rests on. A page without the viewport meta
+        // renders at a desktop width and the phone shrinks it — the fault the operator
+        // reported. A cell without its `data-label` stacks on a phone with no name,
+        // and a bare number with no column is the blank this whole crate refuses.
+        let body = render(&Hub { generated_unix: 1000000600, cards: Vec::new() }, &[menu_row(None)]);
+        assert!(body.contains("name=viewport"), "{body}");
+        assert!(body.contains("data-label=\"speed\""), "{body}");
+        assert!(body.contains("data-label=\"context\""), "{body}");
+        assert!(body.contains("data-label=\"switch\""), "{body}");
+    }
+
+    #[test]
+    fn a_state_is_a_badge_and_a_dead_box_is_red() {
+        // The verdict carries colour, and the word stays the crate's own: a page that
+        // painted `absent` green would be lying with its palette.
+        let mut r = menu_row(None);
+        r.state = "absent".to_string();
+        let body = render(&Hub { generated_unix: 1000000600, cards: Vec::new() }, &[r]);
+        assert!(body.contains("badge err"), "{body}");
+        assert!(body.contains(">absent<"), "{body}");
     }
 }
