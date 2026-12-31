@@ -116,7 +116,7 @@ let
     };
 
     # **The GSQ-RCO GGUF row.** The main CUDA engine uses `q4_lite` geometry. The measured
-    # config has 131072 context, int8 KV and a three-token MTP window. Four fresh serve-layer
+    # config has 131072 context, k8v4 KV and a three-token MTP window. Four fresh serve-layer
     # runs measured 119.30-148.80 tok/s, and the answer key passed 9/9 twice. The Unsloth row
     # remains the boot pack, so the current generation is unchanged until someone selects this
     # row.
@@ -124,7 +124,7 @@ let
       box = "services2";
       pack = "qwen4-35b-a3b-gsq-rco-iq3_xxs";
       title = "Qwen4-35B-A3B (GSQ-RCO IQ3_XXS) on the RTX 3060 — the fast GGUF row";
-      note = "The prepared GSQ-RCO IQ3_XXS GGUF pack with the main CUDA engine at q4_lite geometry, 131072 context, int8 KV and a three-token MTP window. The Unsloth row remains the boot pack. `machines/services2/llm-node.nix` owns the argv.";
+      note = "The prepared GSQ-RCO IQ3_XXS GGUF pack with the main CUDA engine at q4_lite geometry, 131072 context, k8v4 KV and a three-token MTP window. The Unsloth row remains the boot pack. `machines/services2/llm-node.nix` owns the argv.";
       switchable = true;
       via = "strata-services2.int.leighhack.org";
       loadMs = 120000;

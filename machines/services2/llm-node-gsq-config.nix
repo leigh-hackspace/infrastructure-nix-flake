@@ -29,7 +29,7 @@ pkgs.writeText "llm-node-qwen4-gsq-iq3_xxs.json" (
       "--max-context"
       "131072"
       "--kv"
-      "int8"
+      "k8v4"
       "--mtp"
       gsq.mtp
       "--spec"
