@@ -157,6 +157,36 @@
     doneFile=${spoolDir}/pushed
     : > "$doneFile"
 
+    # Ask the hub before doing any local work: a hub that is not answering must cost one
+    # failed ssh, not a full run. The hub's own free space, asked of the hub (or read here,
+    # if this box *is* the hub).
+    if [ "${lib.boolToString selfIsHub}" = "true" ]; then
+      hub_free_mb=$(df --output=avail -BM / 2>/dev/null | tail -1 | tr -dc 0-9)
+    else
+      hub_free_mb=$(timeout 60 ${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=5 \
+        -o IdentitiesOnly=yes leigh-admin@${cfg.hub} 'df --output=avail -BM / | tail -1 | tr -dc 0-9' 2>/dev/null)
+    fi
+    # An empty probe means the hub is not answering at all. Stopping here costs one failed
+    # ssh; running on costs the `path-info` pass below, which asks the hub's substituter for
+    # every path this box lacks and spends its whole 300 s on retries (measured 2026-12-31:
+    # still running at 2 m 17 s, one ssh per path), then the copy, which holds the big lock
+    # for its whole timeout. 582 dead-hub runs in twelve days, and every nix command on the
+    # box queued behind the copy — which reads as "evaluation is just slow". The header's
+    # promise (a box that cannot reach the hub loses the sharing and nothing else) needs the
+    # script to stop here. Trim the spool the way the copy-failure path does, so a hub that
+    # stays down does not grow it.
+    if [ "${lib.boolToString selfIsHub}" != "true" ] && [ -z "$hub_free_mb" ]; then
+      printf 'cache push: hub %s did not answer the free-space probe — not publishing\n' "${cfg.hub}"
+      tail -n ${toString spoolMax} ${spoolFile} > ${spoolFile}.new && mv ${spoolFile}.new ${spoolFile}
+      exit 0
+    fi
+
+    if [ -n "$hub_free_mb" ] && [ "$hub_free_mb" -lt ${toString cfg.hubMinFreeMegabytes} ]; then
+      printf 'cache push: hub has %sM free, under the %sM floor — not publishing\n' \
+        "$hub_free_mb" "${toString cfg.hubMinFreeMegabytes}"
+      exit 0
+    fi
+
     # Publish only what is worth shipping, and never when the hub is tight. This is a
     # measurement, not a hedge: on the first day this was live aibox went from 71 G free to
     # 14 G (99% of a 907 G root) while `nix-store --gc --print-dead` could name only 611 paths
@@ -179,32 +209,6 @@
     fi
     rm -f "$overcap"
     [ ''${#paths[@]} -gt 0 ] || exit 0
-
-    # The hub's own free space, asked of the hub (or read here, if this box *is* the hub).
-    if [ "${lib.boolToString selfIsHub}" = "true" ]; then
-      hub_free_mb=$(df --output=avail -BM / 2>/dev/null | tail -1 | tr -dc 0-9)
-    else
-      hub_free_mb=$(timeout 60 ${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=5 \
-        -o IdentitiesOnly=yes leigh-admin@${cfg.hub} 'df --output=avail -BM / | tail -1 | tr -dc 0-9' 2>/dev/null)
-    fi
-    # An empty probe means the hub is not answering at all, and the copy below would then
-    # spend its whole timeout failing and hold the big lock for the duration. Measured
-    # 2026-12-31 with aibox down: every run held it ~22 minutes failing, 582 runs in twelve
-    # days, and every nix command on the box queued behind it — which reads as "evaluation
-    # is just slow". The header's promise (a box that cannot reach the hub loses the sharing
-    # and nothing else) needs the script to stop here, not at the copy. Trim the spool the
-    # way the copy-failure path does, so a hub that stays down does not grow it.
-    if [ "${lib.boolToString selfIsHub}" != "true" ] && [ -z "$hub_free_mb" ]; then
-      printf 'cache push: hub %s did not answer the free-space probe — not publishing\n' "${cfg.hub}"
-      tail -n ${toString spoolMax} ${spoolFile} > ${spoolFile}.new && mv ${spoolFile}.new ${spoolFile}
-      exit 0
-    fi
-
-    if [ -n "$hub_free_mb" ] && [ "$hub_free_mb" -lt ${toString cfg.hubMinFreeMegabytes} ]; then
-      printf 'cache push: hub has %sM free, under the %sM floor — not publishing\n' \
-        "$hub_free_mb" "${toString cfg.hubMinFreeMegabytes}"
-      exit 0
-    fi
 
     hold_roots() {
       # $1: "local" to link here, anything else to link over the hop. One ssh round trip
