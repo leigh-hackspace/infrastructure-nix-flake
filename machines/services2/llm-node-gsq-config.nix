@@ -27,7 +27,7 @@ pkgs.writeText "llm-node-qwen4-gsq-iq3_xxs.json" (
       "--prefill"
       "512"
       "--max-context"
-      "32768"
+      "131072"
       "--kv"
       "int8"
       "--mtp"
