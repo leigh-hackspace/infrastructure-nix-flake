@@ -104,7 +104,7 @@ let
       box = "services2";
       pack = "qwen4-35b-a3b-gsq-rco-iq3_xxs";
       title = "Qwen4-35B-A3B (GSQ-RCO IQ3_XXS) on the RTX 3060 — the fast GGUF row";
-      note = "The prepared GSQ-RCO IQ3_XXS GGUF pack with the main CUDA engine at q4_lite geometry, 200000 context, k8v4 KV and a three-token MTP window. GSQ is the services2 boot pack. `machines/services2/llm-node.nix` owns the argv.";
+      note = "The prepared GSQ-RCO IQ3_XXS GGUF pack with the main CUDA engine at q4_lite geometry, 262144 context, k8v4 KV and a three-token MTP window. GSQ is the services2 boot pack. `machines/services2/llm-node.nix` owns the argv.";
       switchable = true;
       via = "strata-services2.int.leighhack.org";
       loadMs = 120000;

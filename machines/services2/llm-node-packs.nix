@@ -112,7 +112,7 @@
     */
 
     # **Qwen4-35B-A3B GSQ-RCO IQ3_XXS — the fast GGUF row and the boot pack.** The prepared pack
-    # lives outside the store. The main CUDA engine uses `q4_lite` geometry, 200000 context,
+    # lives outside the store. The main CUDA engine uses `q4_lite` geometry, 262144 context,
     # k8v4 KV and a three-token MTP window. Fresh serve-layer runs measured 119.30, 148.80,
     # 127.04 and 140.43 tok/s. The answer key passed 9/9 twice.
     "qwen4-35b-a3b-gsq-rco-iq3_xxs" = {
