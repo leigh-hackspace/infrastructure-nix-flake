@@ -608,6 +608,14 @@
         stdenv = pkgsCuda.cudaPackages_13_0.backendStdenv;
         cudaPackages = pkgsCuda.cudaPackages_13_0;
       };
+      # The main GGUF engine at Qwen4-35B-A3B's geometry. The standalone
+      # `strata-q4lite-cuda` reads .strata packs; this reads the GSQ-RCO GGUF pack.
+      strata-cuda-q4lite = pkgsCuda.callPackage ./machines/services2/strata-package.nix {
+        src = flakeInputs.strata;
+        geometry = "q4_lite";
+        stdenv = pkgsCuda.cudaPackages_13_0.backendStdenv;
+        cudaPackages = pkgsCuda.cudaPackages_13_0;
+      };
 
       # `nix build .#strata-q4lite-cuda` — the SAME `strata` input and the SAME
       # `engine/src/q4lite` project as `.#strata-q4lite`, but on the **CUDA** backend for

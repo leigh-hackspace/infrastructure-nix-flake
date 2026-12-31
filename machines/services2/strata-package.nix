@@ -63,6 +63,9 @@
   # The upstream Strata source tree (the flake's `strata` input; `flake = false`
   # since upstream deleted its root flake.nix, so this is the tree's store path).
   src,
+  # The compiled model geometry. The default is the Coder/Flash-Next shape; Qwen4 GGUF
+  # packs use `q4_lite` (2048-wide hidden state, 512-wide experts, 40 trunk layers).
+  geometry ? null,
   # Serve-layer patches, applied to a copy of `terminal/serve`+`terminal/tools` (see
   # `serveRoot` below).  Empty - the default - leaves the Python layer exactly upstream's,
   # and because Nix hashes the *resolved* installPhase string, an instantiation that passes
@@ -213,15 +216,17 @@ in
       cudaPackages.libcublas
     ];
 
-    cmakeFlags = [
-      "-DSTRATA_ENABLE_CUDA=ON"
-      "-DSTRATA_ENABLE_HIP=OFF"
-      "-DSTRATA_BUILD_TESTS=OFF"
-      "-DCMAKE_BUILD_TYPE=Release"
-      # GA106 = Ampere = sm_86 (RTX 3060).
-      "-DCMAKE_CUDA_ARCHITECTURES=86"
-      "-DCMAKE_CUDA_COMPILER=${cudaPackages.cuda_nvcc}/bin/nvcc"
-    ];
+    cmakeFlags =
+      [
+        "-DSTRATA_ENABLE_CUDA=ON"
+        "-DSTRATA_ENABLE_HIP=OFF"
+        "-DSTRATA_BUILD_TESTS=OFF"
+        "-DCMAKE_BUILD_TYPE=Release"
+        # GA106 = Ampere = sm_86 (RTX 3060).
+        "-DCMAKE_CUDA_ARCHITECTURES=86"
+        "-DCMAKE_CUDA_COMPILER=${cudaPackages.cuda_nvcc}/bin/nvcc"
+      ]
+      ++ lib.optionals (geometry != null) ["-DSTRATA_GEOMETRY=${geometry}"];
 
     # Upstream has no install() rules for `strata`; install the binary, the
     # card-check tool, the Python serve layer and the pack tools by hand, plus the
