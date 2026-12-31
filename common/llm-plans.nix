@@ -19,7 +19,7 @@
 #
 # ## What the menu carries today (2026-12-20), and where the rest is
 #
-# Four rows since 2026-12-29: the services2 Unsloth UD-IQ2_XS performance row, Muse Glimmer, and the same Q2_0 pack on services2 and services3. The pair still illustrates why the key is `<box>/<pack>`: one pack id, one engine, one model, two cards, and a bare name is a 404 naming both.
+# Five rows as of 2026-12-31: services2's Unsloth, Muse Glimmer and GSQ-RCO rows, plus the same Q2_0 pack on services2 and services3. The pair still illustrates why the key is `<box>/<pack>`: one pack id, one engine, one model, two cards, and a bare name is a 404 naming both.
 #
 # The rows that came off on 2026-12-20 were `services2/qwen4-35b-a3b-balanced`, `services2/qwen4-35b-a3b-ik-iq4_xs` and `aibox/qwen3.8-flash-next-iq2xs`. The IK row is back as the services2 boot pack. A row is added to both `order` and `combos`, because `common/check-llm-plans.nix` refuses an `order` that omits a `combos` key. Their earlier full text is `git show cea5c8a -- common/llm-plans.nix`.
 #
@@ -79,15 +79,17 @@ let
     # page: a bare `qwen3.8-flash-next-q2_0` is a 404 naming both boxes, and `<box>/<pack>` is
     # the only way to name one — the collision `docs/llm-hub.md` §8 is built on.
     "services2/qwen3.8-flash-next-q2_0"
+    "services2/qwen4-35b-a3b-gsq-rco-iq3_xxs"
     "services3/qwen3.8-flash-next-q2_0"
   ];
 
   combos = {
     # ── services2, the RTX 3060 ─────────────────────────────────────────────────────────
     #
-    # The box's controller still declares five packs (`machines/services2/llm-node-packs.nix`: this one, Balanced, the ik_llama.cpp row, the 1-bit Coder pack and Inkling's SQ-10),
-    # and `llm-node ensure` can still move the card to any of them — only one of them is on the
-    # menu as of 2026-12-20. That is not the box's shape changing: two of the fleet's boxes are
+    # The box's controller declares six packs (`machines/services2/llm-node-packs.nix`), and
+    # `llm-node ensure` can move the card to any of them. The menu offers four services2 rows.
+    # A pack without a row is still loadable, but it is not routable through the menu. That is
+    # not the box's shape changing: two of the fleet's boxes are
     # switchable, and for the same reason — one card, packs that each want all of it. services2's
     # Coder pack and Inkling's SQ-10 pack each want the whole 12 GiB (measured 2026-11-30 with an
     # ad-hoc CUDA build of `strata-inkling` at the `strata-inkling` input: SQ-10 loads all 3,072
@@ -111,6 +113,24 @@ let
       params = "35B params total, ~3B active per token; Unsloth Dynamic v3.5 UD-IQ2_XS GGUF, 24.0 GB across two shards; 36 MoE layers on the host";
       speed = "871.88 tok/s prefill at 131000 tokens; 58.37 tok/s decode at 131072";
       speedSource = "services2 llama-bench, 2026-12-29; Unsloth Dynamic v3.5 UD-IQ2_XS, -ncmoe 36, 5120 MiB classlru cache, q4_0 K/V";
+    };
+
+    # **The GSQ-RCO GGUF row.** The main CUDA engine uses `q4_lite` geometry. The measured
+    # config has 32768 context, int8 KV and a three-token MTP window. Four fresh serve-layer
+    # runs measured 119.30-148.80 tok/s, and the answer key passed 9/9 twice. The Unsloth row
+    # remains the boot pack, so the current generation is unchanged until someone selects this
+    # row.
+    "services2/qwen4-35b-a3b-gsq-rco-iq3_xxs" = {
+      box = "services2";
+      pack = "qwen4-35b-a3b-gsq-rco-iq3_xxs";
+      title = "Qwen4-35B-A3B (GSQ-RCO IQ3_XXS) on the RTX 3060 — the fast GGUF row";
+      note = "The prepared GSQ-RCO IQ3_XXS GGUF pack with the main CUDA engine at q4_lite geometry, 32768 context, int8 KV and a three-token MTP window. The Unsloth row remains the boot pack. `machines/services2/llm-node.nix` owns the argv.";
+      switchable = true;
+      via = "strata-services2.int.leighhack.org";
+      loadMs = 120000;
+      params = "35B params total, ~3B active per token; GSQ-RCO IQ3_XXS GGUF with a native expert pack";
+      speed = "119.30-148.80 tok/s decode in four fresh serve-layer runs";
+      speedSource = "machines/services2/STRATA.md, measured 2026-12-31; answer key 9/9 twice";
     };
 
     # **Muse Glimmer on the fast agentic card.** Betelgeuse's `agent + mix` profile is the

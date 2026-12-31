@@ -34,6 +34,7 @@
     "qwen3.8-flash-next-q2_0"
     # "qwen4-35b-a3b-balanced"
     "qwen4-35b-a3b-unsloth-ud-iq2_xs"
+    "qwen4-35b-a3b-gsq-rco-iq3_xxs"
     "qwen3.8-flash-next-coder-iq1m"
     "inkling-2-mini"
   ];
@@ -112,6 +113,24 @@
       sha256Mtp = "sha256-qIwV0nsnG7N5/wN1XEm+p2HVwX7FXdsLPvNuGj7ry8I=";
     };
     */
+
+    # **Qwen4-35B-A3B GSQ-RCO IQ3_XXS — the fast GGUF row.** The prepared pack lives outside the
+    # store. The main CUDA engine uses `q4_lite` geometry, 32768 context, int8 KV and a three-token
+    # MTP window. Fresh serve-layer runs measured 119.30, 148.80, 127.04 and 140.43 tok/s. The
+    # answer key passed 9/9 twice. The Unsloth row remains the boot pack.
+    "qwen4-35b-a3b-gsq-rco-iq3_xxs" = {
+      title = "Qwen4-35B-A3B (GSQ-RCO IQ3_XXS) — the fast GGUF row";
+      default = false;
+      loadMs = 120000;
+      log = "/var/lib/llm-node/qwen4-gsq-iq3_xxs.log";
+      packDir = "/home/leigh-admin/Strata/gsq-iq3_xxs/pack";
+      nativeGguf = "/home/leigh-admin/Strata/gsq-iq3_xxs/trunk/trunk40.gguf";
+      nativeDenseGguf = "/home/leigh-admin/Strata/gsq-iq3_xxs/trunk/trunk40.gguf";
+      pleGguf = "/home/leigh-admin/Models/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-ngram-Q8_0.gguf";
+      expertProfile = "/home/leigh-admin/Strata/gsq-iq3_xxs/expert-profile.bin";
+      mtp = "/home/leigh-admin/Strata/gsq-iq3_xxs/mtp/rt";
+      mtpDraftVocab = "/home/leigh-admin/Strata/gsq-iq3_xxs/mtp/draft_vocab.bin";
+    };
 
     # **Qwen4-35B-A3B (Unsloth Dynamic v3.5 UD-IQ2_XS) — the 131K performance row.** The engine is
     # `ik_llama.cpp` at 294604f, built by `./ik-llama-package.nix` for sm_86 / CUDA 13.0,

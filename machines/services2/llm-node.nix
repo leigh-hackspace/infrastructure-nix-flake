@@ -99,6 +99,7 @@
   q20 = P."qwen3.8-flash-next-q2_0";
   ik = P."qwen4-35b-a3b-unsloth-ud-iq2_xs";
   muse = P."muse-glimmer-1.5-30b";
+  gsq = P."qwen4-35b-a3b-gsq-rco-iq3_xxs";
 
   # The pinned Betelgeuse release, packaged from the release archive rather than a
   # moving source branch. Its model files stay in `./llm-node-packs.nix`.
@@ -254,6 +255,21 @@
       # thinking. Both call sites name the same three patches so the package builds once.
       ./patches/strata-qwen4-loop-recovery.patch
     ];
+  };
+
+  # The main GGUF engine at Qwen4's geometry. This is a separate instantiation from
+  # `strataPkg`: the Coder engine keeps its default geometry, and the GSQ pack needs
+  # `q4_lite`. The serve layer is upstream's, without the standalone q4-lite patches.
+  strataQ4Pkg = pkgs.callPackage ./strata-package.nix {
+    src = flakeInputs.strata;
+    geometry = "q4_lite";
+    stdenv = pkgs.cudaPackages_13_0.backendStdenv;
+    cudaPackages = pkgs.cudaPackages_13_0;
+  };
+
+  gsqConfig = import ./llm-node-gsq-config.nix {
+    inherit lib pkgs strataQ4Pkg apiKey;
+    gsq = gsq;
   };
 
   # The Qwen4 run config. `arch = "qwen4exp_q4_lite"` is what routes the start through the
@@ -732,6 +748,25 @@
       ];
       log = q20.log;
       loadMs = q20.loadMs;
+    }
+    {
+      id = "qwen4-35b-a3b-gsq-rco-iq3_xxs";
+      argv = [
+        "${strataPkg}/bin/strata-server"
+        "--engine"
+        "strata"
+        "--config"
+        "${gsqConfig}"
+        "--host"
+        "${HOSTS.services2}"
+        "--port"
+        "8080"
+      ];
+      stopUnits = [
+        "strata.service"
+      ];
+      log = gsq.log;
+      loadMs = gsq.loadMs;
     }
     {
       id = "inkling-2-mini";

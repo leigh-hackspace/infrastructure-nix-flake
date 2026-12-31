@@ -1011,3 +1011,11 @@ The pinned engine now carries the upstream #8097 conversation-cache port. `strat
 The new Unsloth GGUF pair is at `/home/leigh-admin/Models/Qwen4-35B-A3B-Unsloth/UD-IQ2_XS`. The boot row is `qwen4-35b-a3b-unsloth-ud-iq2_xs`, served by `ik_llama.cpp` with `-ncmoe 36`, q4_0 K/V, a 5120 MiB `classlru` cache and `GGML_CUDA_NO_PINNED=1`.
 
 `llama-bench` measured **871.88 tok/s** for a 131000-token prompt and **58.37 tok/s** for 32 generated tokens at `-c 131072`. `/v1/models` reported `max_model_len: 131072`. The row is text-only; no `mmproj` is passed.
+
+## GSQ-RCO IQ3_XXS GGUF row (2026-12-31)
+
+The prepared pack is at `/home/leigh-admin/Strata/gsq-iq3_xxs/pack`. It is switchable, not the boot pack. `strata-cuda-q4lite` builds the main CUDA engine with `STRATA_GEOMETRY=q4_lite`; the existing Coder and Inkling instantiations keep their default geometry.
+
+The measured config uses 32768 context, int8 KV, a three-token MTP window and a 26000 MiB memory limit. Fresh serve-layer runs measured **119.30, 148.80, 127.04 and 140.43 tok/s**. The answer key passed **9/9 twice**. Greedy output varies between runs, so repeated runs and the answer key are the quality check.
+
+The Unsloth row remains the default. `llm-node ensure qwen4-35b-a3b-gsq-rco-iq3_xxs` switches to this row. The current pack remains available for rollback.
