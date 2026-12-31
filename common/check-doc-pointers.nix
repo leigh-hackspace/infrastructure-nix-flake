@@ -283,9 +283,18 @@ let
   #
   # A doc counts as read when its filename appears in an entry point, in another doc, or
   # in a machine's README — but not merely in itself, which is why the haystack is built
-  # per file.
+  # per file.  `docs/` may hold a subdirectory (today: `follow-ups/`, the backlog's topic
+  # files); a write-up there is read by the index that points at it, so the scan walks one
+  # level down and checks each file by its path under `docs/`.
   docsDir = builtins.readDir ../docs;
-  docFiles = builtins.filter (f: docsDir.${f} or null == "regular") (builtins.attrNames docsDir);
+  topLevelDocs = builtins.filter (f: docsDir.${f} or null == "regular") (builtins.attrNames docsDir);
+  docSubdirs = builtins.filter (d: docsDir.${d} or null == "directory") (builtins.attrNames docsDir);
+  subDocs = builtins.concatLists (map (sd: let
+      subDir = builtins.readDir (root + "/docs/${sd}");
+    in
+      map (f: "${sd}/${f}") (builtins.filter (f: subDir.${f} or null == "regular") (builtins.attrNames subDir)))
+    docSubdirs);
+  docFiles = topLevelDocs ++ subDocs;
   machinesDir = builtins.readDir ../machines;
   machineNames = builtins.filter (m: machinesDir.${m} or null == "directory") (builtins.attrNames machinesDir);
   machineReadmes = builtins.filter builtins.pathExists (map (m: root + "/machines/${m}/README.md") machineNames);

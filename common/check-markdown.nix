@@ -28,11 +28,20 @@ carries no opinion about a column count, and `.editorconfig` says the same thing
 two-space and trailing-backslash "hard break" syntaxes are banned by the same rule: they are
 wrapping with a hidden dependency on a wrap column.
 
+THE SECOND LENGTH RULE — `doc-length`: a file's line count, which is a different axis from the line
+length above.  A document that grows past a few hundred lines has stopped being a doc and started
+being a log — the same signal `just check-source-size` gives a source file over 1000 lines and the
+AGENTS.md budget gives the rules file.  The cap is 600 lines; the files already over it are named in
+`docLengthBaseline` below, and that baseline can only go down, the shape `just check-source-size`
+uses.  This is not a wrap column and not an opinion about how long a sentence runs: it counts lines,
+and a finding means the file should be split by topic.
+
 What it deliberately does NOT check:
 
   * **line length.**  No cap, and no rule will add one: a maximum is the same mistake as a
     minimum, measured against a wrap column that is a property of whoever is looking.  These lines
-    are long on purpose.
+    are long on purpose.  (File *length* — the number of lines — is the different axis `doc-length`
+    checks; the two are not the same thing.)
   * **fence info strings.**  ~250 fenced blocks here have no language tag, and adding 250 tags in
     one commit is a diff nobody can review — some of them wrong.  A new fenced block should still
     name its language (`bash`, `nix`, `text`).
@@ -95,6 +104,19 @@ let
       ) (builtins.attrNames dir));
   in
     walk "";
+
+  # ---------------------------------------------------------------- the doc-length budget
+  #
+  # A ceiling on how many lines a `.md` may hold, and a named baseline for the files already over
+  # it.  The baseline is a ratchet: a ceiling may only be lowered, never raised, so an over-long file
+  # that is split has its ceiling brought down in the same pass.  Cap and baseline live together so a
+  # reader sees the offenders next to the number.
+  docLengthCap = 600;
+  docLengthBaseline = {
+    "machines/services2/STRATA.md" = 1021;
+    "machines/aibox/STRATA.md" = 880;
+    "docs/nix-dev-workflow.md" = 645;
+  };
 
   # ---------------------------------------------------------------- builtins-only helpers
   #
@@ -440,8 +462,17 @@ let
       blankRun = 0;
       findings = optional (lines != [] && (kind firstLine != "head" || headLevel firstLine != 1)) (at rel 1 "first-line-h1" "a document starts with a single # heading");
     };
+  in let
+    lineCount = builtins.length lines;
+    ceiling =
+      if builtins.hasAttr rel docLengthBaseline
+      then docLengthBaseline.${rel}
+      else docLengthCap;
   in
-    (go 1 initial lines) ++ eofFindings;
+    (go 1 initial lines)
+    ++ eofFindings
+    ++ optional (lineCount > ceiling) (at rel 1 "doc-length" "${toString lineCount} lines, over the ceiling of ${toString ceiling}: a doc this size is a log, not a doc — split it by topic, or keep it named in `docLengthBaseline` with the reason it must stay long")
+    ++ optional (builtins.hasAttr rel docLengthBaseline && lineCount * 5 < ceiling * 4) (at rel 1 "doc-length" "${toString lineCount} lines is now more than a fifth under its baseline ceiling of ${toString ceiling}: lower the ceiling to ${toString lineCount}, or the baseline is a number nobody maintains");
 in
   if mdFiles == []
   then throw "check-markdown: found no .md files, so the walk is broken — a gate that checks nothing is not a gate"
